@@ -2,8 +2,8 @@
 //!
 //! One binary WebSocket message carries one frame: a channel tag byte, then
 //! MessagePack with named fields. The control and replication channels carry
-//! a [`wire::Frame`]; the blob channel carries a [`BlobChunk`] of a file being
-//! uploaded or fetched. Call media is QUIC (ADR-010) and has no tag here.
+//! a [`wire::Frame`](crate::remote::wire::Frame); the blob channel carries a
+//! [`BlobChunk`] of a file being uploaded or fetched. Call media is QUIC (ADR-010) and has no tag here.
 //!
 //! Limits are checked on the length alone before anything is parsed:
 //! [`MAX_FRAME`] for a frame, [`BLOB_CHUNK`] of bytes for a chunk. [`encode`]

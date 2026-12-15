@@ -12,4 +12,9 @@ pub mod classify;
 #[cfg(any(feature = "remote", feature = "server"))]
 pub mod codec;
 pub mod convert;
+#[cfg(any(feature = "remote", feature = "server"))]
+pub mod transport;
 pub mod wire;
+
+#[cfg(test)]
+mod loopback_tests;
