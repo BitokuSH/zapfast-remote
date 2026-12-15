@@ -8,7 +8,9 @@ and serves several clients over pinned TLS (ADR-004, 005, 013, 014).
 ### 2.1 Headless worker
 
 - Apply the fixes listed by spike 0.3 so `backend::worker` compiles and runs
-  under `server` without `gui`.
+  under `server` without `gui`, as the ten ordered commits of its write-up
+  ([spike 0.3](spike-0.3-headless-worker.md)). Until Phase 6 the null call
+  media leaves every call ringing on the phone only.
 - A `KeyStore` choice for the archive key: the OS keyring on desktops, the key
   file on the server (ADR-013). A missing key stops the account.
 - Server paths: a data directory with the desktop's `accounts/<id>/` layout.

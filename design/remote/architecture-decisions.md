@@ -28,7 +28,7 @@ speaks to a server where the same `Worker` runs headless.
 
 ## ADR-001: The fork relaxes "no hosted backend" and keeps "no automation"
 
-Status: Accepted (needs the `AGENTS.md` edit in Phase 0)
+Status: Accepted (stated in `AGENTS.md`, "Fork: remote mode")
 
 Upstream's `AGENTS.md` forbids a hosted backend and any API that reads or
 sends messages for another program. This fork needs a server and a protocol.
@@ -112,8 +112,9 @@ Status: Accepted
 - The client trusts exactly one certificate: the one whose SHA-256 fingerprint
   the pairing secret carried. No certificate authority, no hostname check.
 - Inside TLS: WebSocket binary messages. One connection per client per server,
-  multiplexing all accounts, with logical channels for control, replication,
-  blobs and (see ADR-010) call media.
+  multiplexing all accounts, with logical channels for control, replication
+  and blobs. Call media runs beside it over QUIC on a UDP port with the same
+  certificate (ADR-010), falling back to this WebSocket where UDP is blocked.
 - `rustls` and `tokio-websockets` are already dependencies; the server adds
   the server side of the latter and `rcgen` for the certificate.
 
@@ -174,43 +175,48 @@ phone gets its own push notifications, which is the behaviour asked for.
 
 ## ADR-007: Full replica by shipping archive changesets
 
-Status: Proposed (Phase 0 spike decides the capture method)
-
-The client must hold a full copy (decision of the maintainer) without the
-server and client growing two implementations of the archive.
+Status: Accepted (spike 0.4, see [the write-up](plan/spike-0.4-archive-replication.md))
 
 Decision:
 
 - The server's `archive.db` is the single source of truth. Only the server's
   worker writes it.
-- The worker already commits in batches (`Archive::begin_batch`). Each
-  committed batch is captured as a SQLite **changeset** (session extension),
-  numbered, and appended to a per-account change log on the server.
-- A client holds the same schema in its own SQLCipher database, keyed from its
-  own keyring. It applies changesets in order and records the last number.
-- A new client, or one that fell behind the retained log, takes a snapshot
-  (`VACUUM INTO` of a consistent copy, streamed as a blob), then follows.
+- In the server build, each turn of the worker's loop, and its startup work,
+  runs in one outer archive batch. A SQLite session (rusqlite `session`,
+  enabled only by the `remote` and `server` features) is attached to every
+  table except `change_log` and the client-local tables. Just before the
+  outermost batch commits, its changeset is inserted into `change_log (seq,
+  epoch, changeset)` in the same `archive.db` and transaction, and the session
+  is restarted. A separate log file is not used: it could not commit
+  atomically with a WAL archive.
+- A client holds the same schema in its own SQLCipher file, keyed from its
+  own keyring, opened without `Archive::prepare`'s migrations or data fixups.
+  It applies changesets in order, each in one transaction that also stores
+  its `seq`. NOTFOUND on a delete (rows the replica's own triggers already
+  removed) is omitted. Any other conflict, a gap in `seq`, or a schema epoch
+  unlike its own aborts the apply and triggers a snapshot.
+- The schema epoch is a hash of the archive's `sqlite_master` (tables,
+  indexes, triggers). Schema changes, derived-content backfills and `clear`
+  mark the log "snapshot required" instead of shipping their changes.
+- A new client, or one that fell behind the retained log, takes a snapshot:
+  `sqlcipher_export` into a staging file under a transport key, inside one
+  read transaction with the `seq` it reflects, streamed as a blob. The client
+  re-keys it to its own key, verifies it, and replaces the replica atomically.
+- Columns that hold machine-local paths move to client-local tables that are
+  never replicated (`media_files`, `sticker_files`, download-folder names).
+  Replicated `content` carries no path.
+- `messages` gains an explicit arrival order column. rowid is never a
+  replicated value or a wire cursor.
 - Broadcast events are tagged with the change number they follow. The client
-  applies the changeset first and delivers the events after, so a view never
-  sees an event about a row it does not have.
+  applies the changeset first and delivers the events after.
 - Queries (ADR-003) run against the replica with the worker's existing read
   code, moved into a module that compiles without whatsapp-rust.
-- The replica is read-only for everything but replication. Client-only state
-  (app lock, window settings, device preferences) stays in `settings`.
+- The replica is read-only for everything but replication and its local
+  tables. Raw protobufs, poll secrets and sticker actions are replicated; the
+  replica is as sensitive as the server archive and is encrypted the same way.
+- Every archive table must have a primary key; a test enforces it.
 
-Things the spike must settle:
-
-1. The session extension works with `bundled-sqlcipher-vendored-openssl`, and
-   every archive table has a usable primary key.
-2. Columns that hold machine-local paths (downloaded media) are either made
-   relative to the media root or moved to a client-local table, so a path from
-   the server never reaches a client.
-3. Schema migrations: a change in `user_version` forces a new snapshot.
-4. Raw protobufs (which hold media keys) are replicated; the replica is as
-   sensitive as the server archive and is encrypted the same way.
-
-Fallback if the session extension is unusable: a trigger-fed change table
-with the same numbering.
+Fallback (not needed): a trigger-fed change table with the same numbering.
 
 Rejected: replaying model-level events into a second writer (two archive
 writers that drift); CRDTs or multi-writer sync (no offline writes are wanted,
@@ -249,7 +255,7 @@ An outbox can be added later without changing the replica design.
 
 ## ADR-010: Calls split between server and client
 
-Status: Proposed (Phase 0 prototype decides the media channel)
+Status: Accepted (spike 0.5, see [the write-up](plan/spike-0.5-call-media.md))
 
 - **Server:** `Client::voip()`, signaling, keys, relay, jitter handling and the
   call phase machine's protocol inputs.
@@ -267,11 +273,27 @@ Status: Proposed (Phase 0 prototype decides the media channel)
   answered elsewhere. If that connection drops, the hub hangs up.
 - **No client connected:** the server sends WhatsApp nothing for the offer, so
   the phone rings as usual, as `ring_on_phone_only` does for group offers.
-- **Media channel:** start with a dedicated WebSocket over the same TLS
-  listener, with a drop-oldest queue on both ends so a stall never builds
-  delay. The prototype measures added delay and loss behaviour; if TCP
-  head-of-line blocking is unacceptable, move call media to QUIC datagrams
-  (`quinn`, same pinned certificate) on a UDP port.
+- **Seam:** a `CallMedia` trait (spike 0.5, section 2). Local accounts use
+  the in-process implementation, which is today's devices unchanged; remote
+  accounts bridge the engine's four ports (microphone in, speaker out, video
+  out, video in) and the control signals over the media channel. The RTCP
+  round trip is computed on the server and forwarded.
+- **Media channel:** call media uses QUIC on a UDP port of the server, with
+  the same pinned certificate and device-key authentication as the control
+  channel. Audio travels as QUIC datagrams, one 20 ms Opus packet each with a
+  sequence number and capture time; the client keeps a small playout buffer
+  with concealment, and the server feeds the engine at once, dropping frames
+  older than a bound. Video travels as one QUIC stream per access unit, reset
+  past a deadline, and a reset unit counts as a dropped frame that asks the
+  encoder for a keyframe. The connection uses a congestion controller that
+  does not treat random loss as congestion, and audio is sent before video.
+  Where UDP is blocked, media falls back to a WebSocket on the control
+  listener with drop-oldest queues, and the call says it is degraded.
+- **Evidence:** spike 0.5 measured TCP at 1% loss delivering 10 to 17% of
+  audio more than 100 ms late with BBR, and shedding a fifth of it with Cubic,
+  while QUIC datagrams with BBR delivered audio within 5 ms of the path delay
+  at 1% and 3% loss. Real networks, bursty loss and NAT are still to be
+  measured by the maintainer.
 
 Group calls follow the same split and keep their experimental status.
 
@@ -298,9 +320,13 @@ Status: Accepted (the maintainer asked for feature flags)
 Why one crate: a workspace split would move most upstream files and make every
 merge a conflict. Feature gates on modules keep diffs small.
 
-Cost: the worker and `backend.rs` reference GUI types in places (for example
-`egui::ColorImage` in `Event::CallVideo`). Phase 0 lists them; each gets a
-small neutral type or a `cfg`.
+Cost, measured by spike 0.3 ([write-up](plan/spike-0.3-headless-worker.md)):
+41 dependencies become optional under `gui`, about 18 upstream files change by
+400 to 550 lines, mostly `cfg` attributes and small moves. The server build
+then needs 477 crates against 829 for the desktop and links no egui, winit,
+audio or camera crates. Two seams need a trait: the archive key store
+(keyring-core's `CredentialStoreApi` with a key-file store, ADR-013) and call
+media (`CallMedia`, ADR-010). A general `Host` trait is not needed.
 
 ## ADR-012: Versioning
 
@@ -369,4 +395,4 @@ pairing codes or device keys. Wire types that hold secrets hide them from
 | Q4 | Should drafts sync between clients live? | Yes, they are already in the archive |
 | Q5 | May a remote account be converted from an existing local one (move the session to the server)? | Later; first release links fresh |
 | Q6 | Which clients ring for a call: all, or only those with a window in use? | All connected, as a phone and a desktop both ring today |
-| Q7 | Call media over TCP or QUIC | Decided by the Phase 0 prototype |
+| Q7 | Call media over TCP or QUIC | Answered: QUIC (datagrams for audio, a stream per video access unit), with a WebSocket fallback (spike 0.5) |

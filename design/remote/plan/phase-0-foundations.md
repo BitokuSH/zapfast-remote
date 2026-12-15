@@ -72,3 +72,17 @@ Question: can call media run through one more hop without hurting (ADR-010)?
 - The three spike write-ups are in this folder with a decision each, and the
   ADRs marked "Proposed" that depend on them are updated.
 - Spike code that is not kept is deleted, not left in the tree.
+
+## Outcome
+
+| Step | Result |
+| --- | --- |
+| 0.1 | Done: "Fork: remote mode" section in `AGENTS.md` |
+| 0.2 | Done: features `gui`, `engine`, `local`, `remote`, `server`; `src/remote/`; `zapfast-server` stub; CI checks `remote`, `server` and both |
+| 0.3 | Go for one crate with features. [Write-up](spike-0.3-headless-worker.md) |
+| 0.4 | Session changesets work with SQLCipher; no fallback needed. [Write-up](spike-0.4-archive-replication.md) |
+| 0.5 | QUIC for call media, WebSocket fallback. [Write-up](spike-0.5-call-media.md) |
+
+ADR-007, ADR-010 and ADR-011 were updated from these results. No spike code
+remains in the tree. Not verified anywhere in Phase 0: Windows and macOS
+builds, real networks, real accounts.

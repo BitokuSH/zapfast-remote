@@ -11,26 +11,35 @@ extension and note where the fallback differs.
 
 ### 5.1 Local paths out of replicated rows
 
-- Change the archive so no replicated column holds a machine-local absolute
-  path (relative to the media root, or a client-local side table, as the
-  spike chose). This is an archive migration and applies to local mode too,
+- Move every machine-local path out of replicated rows into client-local
+  tables that are never replicated (`media_files`, `sticker_files`,
+  download-folder names), as spike 0.4 recommends: today they sit in
+  `messages.content`, `statuses.content`, `stickers.path` and `meta`.
+- Give `messages` an explicit arrival-order column and stop using rowid to
+  break timestamp ties, since rowids are not replicated.
+- A test checks that every archive table has a primary key. This is an archive migration and applies to local mode too,
   so it gets its own tests with fixtures of the old layout.
 
 ### 5.2 Change capture on the server
 
-- Attach a session to each `Archive::begin_batch` commit; on commit, store
-  the changeset with the next change number in a per-account log (a separate
-  SQLite file, encrypted the same way).
-- Retention and compaction (Q2). Schema `user_version` is stored with each
-  entry.
+- Enable rusqlite's `session` feature for `remote` and `server` only.
+- In the server build, run each turn of the worker loop, and its startup
+  work, in one outer archive batch: today most commands, tick pumps and
+  backfills commit on their own (spike 0.4, "Writes outside a batch").
+- Attach a session to every replicated table; just before the outermost
+  batch commits, insert its changeset into `change_log (seq, epoch,
+  changeset)` in the same `archive.db` and transaction, then restart the
+  session.
+- The schema epoch is a hash of `sqlite_master`. Schema changes,
+  derived-content backfills and `clear` mark the log "snapshot required".
+- Retention and compaction (Q2).
 - The hub tags each broadcast with the change number it follows.
-- (Fallback: triggers write row images into a change table inside the same
-  transaction.)
 
 ### 5.3 Snapshot
 
-- A consistent copy (`VACUUM INTO`, re-keyed for transport) streamed as a
-  blob with its change number, resumable by offset.
+- A consistent copy made with `sqlcipher_export` into a staging file under a
+  transport key, inside one read transaction with the `seq` it reflects,
+  streamed as a blob, resumable by offset.
 - The client writes it to a staging file under its own key, verifies it, and
   replaces the replica atomically, as the plaintext migration does today.
 
