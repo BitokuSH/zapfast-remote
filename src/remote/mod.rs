@@ -6,3 +6,5 @@
 
 /// Version of the wire protocol between a remote client and the server.
 pub const PROTOCOL_VERSION: u32 = 1;
+
+pub mod classify;
