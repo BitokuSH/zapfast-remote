@@ -185,6 +185,44 @@ conversion checks the class of what it built against the wire body.
   `Command → wire → Command` and `Event → wire → Event` with the existing
   `Backend::recording_with_events` helpers.
 
+#### Step 1.5 outcome
+
+`src/remote/transport.rs` (remote or server builds): a `Transport` trait
+(`send`, `receive`, `close`, async, one codec `Message` per call, encoded on
+send and decoded on receive) and `Loopback`, two ends over bounded tokio
+channels of encoded bytes (`LOOPBACK_CAPACITY` 32 per direction). A full
+queue makes `send` wait; `Loopback::try_send` fails with `Full` instead,
+without sending, as the hub will do to a slow client (ADR-014). A closed
+or dropped end makes the other's receive return `Closed` once its queue is
+drained, and sends from either end fail. `TransportError` holds no payload.
+Phase 2 adds the WebSocket implementation behind the same trait.
+
+`src/remote/loopback_tests.rs` (tests only) runs a test server (a recording
+`Backend` as the worker; events injected through its event sender come out
+of `poll` and are converted to notices, replies and unrequested frames) and
+test clients (commands to requests with fresh ids, frames back to `Event`s
+on the window's `std::sync::mpsc` channel, `Waker` woken). Thirteen tests:
+
+- handshake: `Hello`/`Welcome`, and a version one above or below refused
+  with `VersionMismatch` naming the side to update, surfaced by the client
+  as an error, the link then closed. Device authentication is not checked
+  (fixed test identity) until Phase 2.
+- commands from every group (text, reaction, edit, mark read, online,
+  composing, two group admin, answer and hang up, status, poll vote, a
+  query, a picked file as an upload) reach the worker unchanged;
+  `ListAccounts` is answered by the server alone; a window flag set on a
+  `StartCall` sends `Cancel { id }`, which sets the worker's fresh flag
+  from `Converted::wiring`.
+- broadcasts (link, typing, chat removed, me, call state) and replies (poll
+  vote, status posted, group permission, error) reach the window unchanged;
+  an invite link crosses hidden from the frame's `Debug` and arrives whole;
+  a media path crosses as a blob and arrives as the client's cached copy.
+- two clients: a broadcast reaches both, a reply only the asker, an
+  unrequested error both.
+- a 1 MiB blob in four 256 KiB chunks reassembles byte for byte; a full link
+  waits and drops nothing; closing and dropping close the other end; bytes
+  that do not decode are a codec error and an oversized chunk never leaves.
+
 ## Exit criteria
 
 - The classification table is reviewed and committed.
@@ -192,3 +230,41 @@ conversion checks the class of what it built against the wire body.
   is classified (shown once, not committed).
 - Round-trip, fuzz and loopback tests pass for `remote`, `server` and both.
 - No change in behaviour or dependencies for default features.
+
+## Phase 1 outcome
+
+Checked on 2026-12-15, Linux (x86_64) only. Windows and macOS were neither
+built nor tested in this phase.
+
+- Classification reviewed and committed: the maintainer accepted every
+  recommendation (`phase-1-classification.md`, "Decisions for the
+  maintainer"), and `remote::classify::tests::table_matches_the_design_folder`
+  holds the table to the code.
+- A made-up variant does not compile until classified. Adding
+  `MadeUpForExitCheck` to `Command` (not committed) and running
+  `cargo check --locked --features remote --lib` gave
+  `error[E0004]: non-exhaustive patterns: &backend::Command::MadeUpForExitCheck not covered`
+  at `src/remote/classify.rs:86` and `:95` (and the worker's own match);
+  the same for `Event` gave
+  `error[E0004]: non-exhaustive patterns: &backend::Event::MadeUpForExitCheck not covered`
+  at the same two lines (and `app.rs`'s match).
+- Round-trip, fuzz-style and loopback tests pass:
+  `cargo test --locked --features remote --lib remote::`, the same with
+  `server` and with `remote,server`, each
+  `test result: ok. 64 passed; 0 failed`.
+- Default features unchanged: `cargo tree --locked -e normal --prefix none |
+  sort -u` lists the same 829 lines at the base commit `1926cd8` and now,
+  except the checkout's own path. `cargo test --locked --lib` passes
+  (2890 passed, 25 ignored).
+- Full checks: `cargo fmt --all --check`, both `cargo clippy` runs, and
+  `RUSTDOCFLAGS='-D warnings' cargo doc --locked --all-features --no-deps`
+  pass (the doc run caught a broken link in `codec.rs`, fixed);
+  `cargo test --locked --all-targets` (lib 2890 passed, 25 ignored) and
+  `--all-features` (lib 2954 passed, 25 ignored) pass with every other test
+  binary. `clippy --lib --tests` also passes with `remote` and `server`
+  alone.
+
+Left for Phase 2: the WebSocket transport over TLS, device authentication
+and pairing in the handshake, the hub (fan-out queues, reply routing by
+request id, cancels mapped to wiring, the blob store and uploads), and
+sending large images encoded or as uploads rather than one control frame.
