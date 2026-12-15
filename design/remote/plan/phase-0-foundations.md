@@ -83,6 +83,12 @@ Question: can call media run through one more hop without hurting (ADR-010)?
 | 0.4 | Session changesets work with SQLCipher; no fallback needed. [Write-up](spike-0.4-archive-replication.md) |
 | 0.5 | QUIC for call media, WebSocket fallback. [Write-up](spike-0.5-call-media.md) |
 
+Exit criteria met, with one deferred: CI builds the `remote`, `server` and
+`remote,server` combinations, but each still includes the default features.
+The true `--no-default-features` builds (server without `gui`, client
+without `engine`) arrive with Phase 2.1 and Phase 3, which make the features
+gate code.
+
 ADR-007, ADR-010 and ADR-011 were updated from these results. No spike code
 remains in the tree. Not verified anywhere in Phase 0: Windows and macOS
 builds, real networks, real accounts.

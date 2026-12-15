@@ -17,8 +17,9 @@ extension and note where the fallback differs.
   `messages.content`, `statuses.content`, `stickers.path` and `meta`.
 - Give `messages` an explicit arrival-order column and stop using rowid to
   break timestamp ties, since rowids are not replicated.
-- A test checks that every archive table has a primary key. This is an archive migration and applies to local mode too,
-  so it gets its own tests with fixtures of the old layout.
+- A test checks that every archive table has a primary key.
+- This is an archive migration and applies to local mode too, so it gets its
+  own tests with fixtures of the old layout.
 
 ### 5.2 Change capture on the server
 
