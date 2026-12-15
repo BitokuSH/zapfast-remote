@@ -49,6 +49,8 @@ pub mod paths;
 pub mod privacy;
 pub mod proxy;
 pub mod qr;
+#[cfg(any(feature = "remote", feature = "server"))]
+pub mod remote;
 pub mod safety;
 pub mod settings;
 pub mod single_instance;

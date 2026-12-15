@@ -1,0 +1,8 @@
+//! Remote mode: a ZapFast client that talks to a `zapfast-server` over the
+//! network instead of running the WhatsApp engine in its own process.
+//! The server owns the account, the archive, and the connection to WhatsApp;
+//! the client draws the interface and sends the person's actions.
+//! Both sides must speak the same [`PROTOCOL_VERSION`].
+
+/// Version of the wire protocol between a remote client and the server.
+pub const PROTOCOL_VERSION: u32 = 1;

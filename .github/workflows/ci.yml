@@ -71,6 +71,11 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: mbx doc --locked --all-features --no-deps
+      - name: Check remote and server feature combinations
+        run: |
+          mbx check --locked --features remote
+          mbx check --locked --features server --bin zapfast-server
+          mbx check --locked --features remote,server --all-targets
 
   test:
     name: test (${{ matrix.os }})

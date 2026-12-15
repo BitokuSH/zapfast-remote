@@ -18,6 +18,11 @@ path = "src/lib.rs"
 name = "zapfast"
 path = "src/main.rs"
 
+[[bin]]
+name = "zapfast-server"
+path = "src/bin/zapfast-server.rs"
+required-features = ["server"]
+
 [dependencies]
 anyhow = "1"
 # Hashes saved stickers by content. Already included through wacore.
@@ -380,6 +385,19 @@ name = "macos_menu"
 harness = false
 
 [features]
+# Remote mode skeleton: these features gate nothing yet.
+# The default build is the desktop client that talks to WhatsApp directly.
+default = ["gui", "local"]
+# The egui window and everything drawn in it.
+gui = []
+# The WhatsApp engine: protocol, archive, and the worker.
+engine = []
+# The client's own engine in this process (the classic build).
+local = ["engine"]
+# The client side of remote mode: talk to a zapfast-server instead.
+remote = []
+# The headless zapfast-server binary, which runs the engine.
+server = ["engine"]
 # Sample data, layout tests, and screenshots. Not used in release builds.
 demo = []
 
