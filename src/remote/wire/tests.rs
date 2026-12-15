@@ -5,7 +5,12 @@ use super::*;
 use crate::remote::classify::{COMMANDS, CommandClass, EVENTS, EventClass};
 
 /// Encodes, decodes and encodes again; the two encodings must agree.
-fn round_trip<T: Serialize + DeserializeOwned>(value: &T) {
+fn round_trip<T: Serialize + DeserializeOwned + 'static>(value: &T) {
+    // Every frame built here crosses the MessagePack codec as well.
+    #[cfg(any(feature = "remote", feature = "server"))]
+    if let Some(frame) = (value as &dyn std::any::Any).downcast_ref::<Frame>() {
+        crate::remote::codec::tests::exercise(frame);
+    }
     let encoded = serde_json::to_value(value).expect("encodes");
     let decoded: T = serde_json::from_value(encoded.clone()).expect("decodes");
     assert_eq!(

@@ -156,6 +156,12 @@ fn event_trip(event: Event, files: &mut Files) -> (Converted<Event>, serde_json:
     let root = files.server_root();
     match out.value {
         Outbound::Broadcast(body) => {
+            #[cfg(any(feature = "remote", feature = "server"))]
+            through_codec(wire::Frame::Notice(wire::Notice {
+                account: RemoteAccountId("1".into()),
+                after_change: None,
+                body: body.clone(),
+            }));
             let (body, json) = through_json(&body);
             assert_no_path(&json, &root, name);
             let back = event_from_broadcast(body, &mut files.client())
@@ -163,6 +169,11 @@ fn event_trip(event: Event, files: &mut Files) -> (Converted<Event>, serde_json:
             (back, json)
         }
         Outbound::Reply(body) => {
+            #[cfg(any(feature = "remote", feature = "server"))]
+            through_codec(wire::Frame::Reply(wire::Reply {
+                id: RequestId(1),
+                body: body.clone(),
+            }));
             let (body, json) = through_json(&body);
             assert_no_path(&json, &root, name);
             let back = event_from_reply(body, &mut files.client())
@@ -170,6 +181,13 @@ fn event_trip(event: Event, files: &mut Files) -> (Converted<Event>, serde_json:
             (back, json)
         }
     }
+}
+
+/// The same wire value through the MessagePack codec: it must round trip,
+/// and survive the codec's mutation pass.
+#[cfg(any(feature = "remote", feature = "server"))]
+fn through_codec(frame: wire::Frame) {
+    crate::remote::codec::tests::exercise(&frame);
 }
 
 fn json_round<T: Serialize + DeserializeOwned>(value: &mut T) {
@@ -1468,6 +1486,12 @@ fn every_action_and_query_from_the_demo_survives_the_wire() {
         let body = request_body(original, &mut files.client())
             .unwrap_or_else(|error| panic!("{error}"))
             .value;
+        #[cfg(any(feature = "remote", feature = "server"))]
+        through_codec(wire::Frame::Request(wire::Request {
+            id: RequestId(1),
+            account: None,
+            body: body.clone(),
+        }));
         let (body, json) = through_json(&body);
         // Neither side's paths cross.
         assert_no_path(&json, &root, name);

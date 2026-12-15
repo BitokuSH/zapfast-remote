@@ -129,6 +129,54 @@ conversion checks the class of what it built against the wire body.
   offsets, and a channel tag per frame (control, replication, blob, media).
 - Fuzz the decoder (truncated, oversized and random frames must fail cleanly).
 
+#### Step 1.4 outcome
+
+`src/remote/codec.rs` (with `bytes.rs`), built only with `remote` or `server`.
+
+- Encoding: MessagePack with named fields through `rmp-serde` 1.3.1 (new
+  optional dependency, with `rmp` 0.8.15; nothing else in `Cargo.lock`
+  changes, and the default build does not contain it). A decoder skips a
+  field it does not know (tested). Nesting is limited to 64 levels.
+- Byte fields: `remote::bytes` (a small serde adapter, no `serde_bytes`) makes
+  `rgba`, JPEGs, thumbnails and the voice waveform MessagePack `bin`. Wire
+  types use it directly. The model's `thumbnail` and `waveform` fields use it
+  through `cfg_attr(any(remote, server), ...)`, because the archive stores
+  those types as JSON: in JSON the adapter still writes an array of numbers,
+  so stored rows read and write as before (tested), and the default build is
+  untouched. A decoder also reads a plain sequence where bytes are expected.
+  Measured: a notice with one message and a 4 KiB thumbnail of every byte
+  value is 4454 bytes encoded, against 6502 as a sequence (JPEG-like bytes
+  above 127 cost two bytes each as a sequence, one as bin).
+- Framing: one binary WebSocket message is one tag byte (`Control` 0,
+  `Replication` 1, `Blob` 2) and a MessagePack body. Control and replication
+  carry a `wire::Frame` (`Channel::of`: notices replicate, the rest control).
+  Blob carries `BlobChunk { stream, offset, total: Option<u64>, bytes }`.
+  Media is QUIC (ADR-010) and has no tag. `MAX_FRAME` is 1 MiB; a chunk holds
+  at most `BLOB_CHUNK` (256 KiB) and its message `MAX_BLOB_MESSAGE`.
+  `decode` checks length and tag before parsing, then refuses truncated and
+  trailing data; `encode` refuses what `decode` would. `CodecError` holds
+  sizes and tags only.
+- `chunks` splits a file; `Reassembler` takes chunks in order and refuses a
+  gap, an overlap, a chunk past the total, a changed or withdrawn total, a
+  file over its limit, another stream and a chunk after the end.
+- Tests: the frames of the wire and conversion tests (every demo scene's
+  events and commands) are each encoded, decoded, compared as JSON and
+  re-encoded to the same bytes, then truncated and bit-flipped; separate
+  loops with a fixed xorshift seed feed random bytes under every tag, headers
+  claiming huge lengths, 100 000 nested arrays and every truncation of the
+  samples. The whole `remote::` suite runs in about 9 s. `cargo fuzz` would
+  be the better long-term tool for coverage-guided input; not added.
+- Version: `Hello::new` sets `PROTOCOL_VERSION` (still 1) and
+  `Hello::version_check` gives the `VersionMismatch` refusal naming the older
+  side. What breaks the encoding in ADR-012 terms, bumping the version:
+  renaming or removing a field or variant, changing a field's type, or
+  turning a required field optional the other way round. Adding an optional
+  field (`#[serde(default)]`) does not.
+- Known limit: a control frame over 1 MiB is refused, so a pasted image as
+  `rgba` (8 MB at 1080p) and a very long page of messages cannot cross as one
+  frame. Phase 2 and 3 must send images encoded or as an upload, and page
+  history smaller; step 1.5 and the hub decide which.
+
 ### 1.5 In-memory link
 
 - A `Transport` trait with a loopback implementation (two channels).

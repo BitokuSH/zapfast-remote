@@ -176,6 +176,42 @@ pub struct Hello {
     pub device_name: Option<String>,
 }
 
+impl Hello {
+    /// A hello carrying this build's [`PROTOCOL_VERSION`](super::PROTOCOL_VERSION).
+    pub fn new(
+        app_version: impl Into<String>,
+        device: DeviceAuth,
+        locale: crate::i18n::Locale,
+        device_name: Option<String>,
+    ) -> Self {
+        Self {
+            protocol: super::PROTOCOL_VERSION,
+            app_version: app_version.into(),
+            device,
+            locale,
+            device_name,
+        }
+    }
+
+    /// What the server answers when the client's protocol is not its own
+    /// (ADR-012): the refusal names the side that should update.
+    pub fn version_check(&self) -> Result<(), Refusal> {
+        let server = super::PROTOCOL_VERSION;
+        if self.protocol == server {
+            return Ok(());
+        }
+        Err(Refusal::VersionMismatch {
+            server,
+            client: self.protocol,
+            update: if self.protocol < server {
+                Side::Client
+            } else {
+                Side::Server
+            },
+        })
+    }
+}
+
 /// How a client proves who it is (ADR-005).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum DeviceAuth {

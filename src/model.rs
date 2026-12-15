@@ -656,6 +656,10 @@ pub struct Message {
     pub forwarded: bool,
     /// JPEG preview sent with an attachment or link.
     #[serde(default)]
+    #[cfg_attr(
+        any(feature = "remote", feature = "server"),
+        serde(with = "crate::remote::bytes::option")
+    )]
     pub thumbnail: Option<Vec<u8>>,
 }
 
@@ -678,6 +682,10 @@ pub struct LinkPreview {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ComposedPreview {
     pub preview: LinkPreview,
+    #[cfg_attr(
+        any(feature = "remote", feature = "server"),
+        serde(default, with = "crate::remote::bytes::option")
+    )]
     pub thumbnail: Option<Vec<u8>>,
 }
 
@@ -864,6 +872,10 @@ pub enum Content {
         voice_note: bool,
         /// Sender-provided 64-bar voice waveform.
         #[serde(default)]
+        #[cfg_attr(
+            any(feature = "remote", feature = "server"),
+            serde(with = "crate::remote::bytes")
+        )]
         waveform: Vec<u8>,
     },
     Document {
@@ -1085,6 +1097,10 @@ pub struct InteractiveCard {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carousel: Vec<InteractiveCard>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        any(feature = "remote", feature = "server"),
+        serde(with = "crate::remote::bytes::option")
+    )]
     pub thumbnail: Option<Vec<u8>>,
 }
 
@@ -1268,6 +1284,10 @@ pub struct MediaItem {
     /// `None` until the attachment is downloaded.
     pub path: Option<std::path::PathBuf>,
     /// The stored thumbnail, drawn instead of decoding the file.
+    #[cfg_attr(
+        any(feature = "remote", feature = "server"),
+        serde(default, with = "crate::remote::bytes::option")
+    )]
     pub thumbnail: Option<Vec<u8>>,
     /// The message's sender, carried so the viewer's header can name them
     /// even when the message is no longer loaded in memory.

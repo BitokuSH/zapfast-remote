@@ -42,6 +42,7 @@ pub enum Unsent {
     Image {
         width: u32,
         height: u32,
+        #[serde(with = "crate::remote::bytes")]
         rgba: Vec<u8>,
         view_once: bool,
         caption: Option<String>,

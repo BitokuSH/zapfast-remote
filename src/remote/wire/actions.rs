@@ -72,6 +72,7 @@ wire_enum! {
             chat: ChatId,
             width: u32,
             height: u32,
+            #[serde(with = "crate::remote::bytes")]
             rgba: Vec<u8>,
             view_once: bool,
             caption: Option<String>,
@@ -286,7 +287,7 @@ wire_enum! {
             about: Option<String>,
         },
         /// The picture the client picked and cropped, as JPEG.
-        SetProfilePicture(Vec<u8>),
+        SetProfilePicture(#[serde(with = "crate::remote::bytes")] Vec<u8>),
 
         // Groups, communities and invites.
         SetGroupName {
@@ -299,6 +300,7 @@ wire_enum! {
         },
         SetGroupPicture {
             chat: ChatId,
+            #[serde(with = "crate::remote::bytes::option")]
             jpeg: Option<Vec<u8>>,
         },
         CreateGroup {
