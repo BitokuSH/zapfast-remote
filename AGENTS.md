@@ -4,6 +4,36 @@ ZapFast is a small native WhatsApp client: Rust, egui, and the
 [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) library for the
 protocol. These notes are for coding agents and new contributors.
 
+## Fork: remote mode
+
+This repository is a fork whose one addition is remote mode: the WhatsApp
+connection can run on a server the user hosts, shared by several desktop
+apps. The design is in `design/remote/`. This section takes precedence over
+the product boundaries below where they differ, and only there.
+
+- A self-hosted server (`zapfast-server`) is in scope. A server operated by
+  the project, an account system and telemetry stay out. Message content
+  goes only to the user's own server.
+- The client-server protocol is private to ZapFast's own desktop app:
+  authenticated by a paired device key, versioned with the app, and not an
+  integration surface. Never document it as an API or promise it stable.
+- The automation ban below is unchanged. No bot, script, webhook, scheduler
+  or server command reads, exports or sends messages. Every outgoing
+  message, receipt and presence change starts from a person at a window.
+- The server never announces presence, typing or read state on its own. It
+  has no setting, flag or command that keeps an account online.
+- The logging rule applies to the server and the wire: no message content,
+  phone numbers, JIDs, keys, QR payloads, pairing codes or device keys in
+  logs. Wire types that hold secrets hide them from `Debug`.
+- Cargo features select the build: `gui` and `local` are the default and
+  must keep building upstream's app unchanged; `remote` adds the remote
+  client; `server` builds the headless binary. Checks run for each
+  combination a change touches.
+- New code goes in new modules (`src/remote/`, `src/bin/`). Keep edits to
+  upstream files small and mechanical so upstream keeps merging.
+- This fork develops on its own working branch and follows upstream `main`;
+  the trunk rules under Branches describe upstream.
+
 ## Product boundaries
 
 - Keep it a small native client. No browser engine, no telemetry, no
