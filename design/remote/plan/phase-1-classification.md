@@ -430,8 +430,24 @@ How the classes were decided:
 
 ## Decisions for the maintainer
 
-Each question names the rows flagged in the Decision column. The table holds
-the recommended answer.
+Answered by the maintainer on 2026-12-15: every recommendation below is
+accepted, so the table stands as generated. In short:
+
+- Shared across the account (Actions): drafts (last write wins), labels,
+  voice speed, keep chats archived, and the WhatsApp-synced stars, mute,
+  lock, favorites and disappearing timer, with no per-computer override.
+- Per computer (Local): chat sound, local sticker packs, chat export (from
+  the replica), link previews, GIF search. `SendGif` stays an Action.
+- The WhatsApp proxy is the server's own configuration; a client's proxy
+  only reaches the server. The client keeps its locale and sends it when it
+  connects, and the server words its replies in it.
+- Removing a remote account is two separate actions: "remove from this
+  computer" deletes only the local replica and cache; "unlink WhatsApp"
+  removes the account on the server for every desktop and asks for its own
+  confirmation.
+
+The questions as they were asked follow. Each names the rows flagged in the
+Decision column.
 
 1. **Drafts** (`SaveDraft`, `Drafts`): should a draft typed on one desktop
    appear on the others? Recommended: yes, an Action into the server archive,
