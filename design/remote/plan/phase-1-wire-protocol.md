@@ -75,6 +75,54 @@ newtypes (`RequestId`, `RemoteAccountId`, `DeviceId`, `ChangeSeq`, `UploadId`,
 - Round-trip property test: every Action and Broadcast built from the demo
   sample data survives encode, decode and conversion unchanged.
 
+#### Step 1.3 outcome
+
+`src/remote/convert.rs` and `convert/` hold the four directions:
+`request_body` (client, `Command` to `RequestBody`), `command` and
+`command_for` (server, back), `outbound` (server, `Event` to a `Broadcast` or
+`ReplyBody`), `event_from_broadcast` and `event_from_reply` (client, back),
+plus `TryFrom` impls for all of them that run with no files. `classify` gains
+`command_name` and `event_name` from the same macro; a Local or Internal
+variant is refused as `ConvertError::WrongClass` with its name, and each
+conversion checks the class of what it built against the wire body.
+`ConvertError` prints variant names and counts only, never fields.
+
+- Paths go through traits passed in: the server's `BlobResolver` (publish a
+  path under a blob, name a sticker's path, resolve a blob an action names)
+  and `UploadedFiles` (upload to stored path, path back to its upload, stage
+  a pack folder); the client's `MediaCache` (blob to cached copy, cached copy
+  back to its blob) and `Uploads` (picked path to upload, pack folder to
+  uploads, upload back to its path). In-memory versions live in
+  `convert/memory.rs` for tests.
+- Paths nested in rows (`Content`'s attachment, motion clip and card images,
+  `MediaItem::path`, a status's media) are cleared on the server and
+  published under a blob derived from the row (account, chat, message or
+  status id, kind), and filled on the client from its cache under the same
+  blob, else left empty. A chat's custom notification sound becomes `None`;
+  the client keeps its own. A path an event carries itself (`Avatar`,
+  `Media`, `Motion`, `Stickers`, a pack preview, refused files) that the
+  server cannot name is an error, and one the client has not cached yet is
+  `NotCached` with the blobs to fetch before converting again.
+- Cancel flags and upload gates are listed in `Converted::wiring`: on the
+  client the window's flag or a fresh gate to watch, on the server a fresh
+  flag (`command_for` names its `RequestId`) or the worker's gate to cancel.
+  `CallUpdate` rebuilds `started` from `active_for_ms` and leaves the devices
+  and silenced speaker for the client to merge. A GIF's tiles stay on the
+  client. An invite link that fails `InviteLink::new` on arrival reads as
+  `Failure::Failed`.
+- Tests run every event the demo account's state gives across seventeen
+  scenes, plus one of every other Broadcast and Reply variant, through
+  `to wire, JSON, from wire` and compare it to the original after the same
+  substitutions; one command of every Action and Query variant from the
+  demo's chats does the same, and a test checks both lists against
+  `COMMANDS` and `EVENTS`. The wire JSON is walked for any local path.
+  Secrets cross without appearing in `Debug`. 118 of the 130 Local and
+  Internal commands and 21 of the 25 Local events are built and refused;
+  the rest carry window, picture, update or send-turn types.
+- Deferred to 1.4 and 1.5: fetching blobs and streaming uploads, the hub's
+  mapping of `Cancel` to the wiring, and merging the client's own packs,
+  sounds and call devices (Phase 3 and 6).
+
 ### 1.4 Codec and framing
 
 - MessagePack with named fields. Maximum frame size, chunked blob frames with

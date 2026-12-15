@@ -70,6 +70,8 @@ macro_rules! classify {
     (
         $(#[$fn_meta:meta])*
         fn $function:ident($value:ident: &$enum:ident) -> $class:ident;
+        $(#[$name_meta:meta])*
+        fn $name_fn:ident;
         $(#[$table_meta:meta])*
         const $table:ident;
         $(
@@ -84,6 +86,15 @@ macro_rules! classify {
             match $value {
                 $(
                     $owner::$variant $({ $($fields)* })? $(( $($items)* ))? => $class::$which,
+                )*
+            }
+        }
+
+        $(#[$name_meta])*
+        pub fn $name_fn($value: &$enum) -> &'static str {
+            match $value {
+                $(
+                    $owner::$variant $({ $($fields)* })? $(( $($items)* ))? => stringify!($variant),
                 )*
             }
         }
@@ -105,6 +116,9 @@ macro_rules! classify {
 classify! {
     /// The class of a command in remote mode.
     fn command_class(command: &Command) -> CommandClass;
+    /// The command's variant name, as [`COMMANDS`] lists it. Never prints a
+    /// field, so it is safe to log.
+    fn command_name;
     /// Every command variant with its class, reason and open decision.
     const COMMANDS;
 
@@ -371,6 +385,9 @@ classify! {
 classify! {
     /// The class of an event in remote mode.
     fn event_class(event: &Event) -> EventClass;
+    /// The event's variant name, as [`EVENTS`] lists it. Never prints a
+    /// field, so it is safe to log.
+    fn event_name;
     /// Every event variant with its class, reason and open decision.
     const EVENTS;
 
