@@ -70,7 +70,7 @@ const RESYNC_GAP: std::time::Duration = std::time::Duration::from_millis(500);
 /// Every value except [`CallPhase::Placing`] and the terminal ones comes from the backend: the
 /// offer that was sent or received, the peer's `<preaccept>` and `<accept>`, and the media plane
 /// reporting itself live. Nothing past placing is inferred from the button that started the call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CallPhase {
     /// The call button was pressed and our offer has not gone out yet: the devices are being
     /// checked and the peer's devices looked up. Local only: the window draws it the moment the
@@ -131,7 +131,7 @@ impl CallPhase {
 pub use crate::model::CallStatus as CallOutcome;
 
 /// Why the peer's audio is not becoming sound, as the engine names the reason.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SilenceReason {
     /// This build has no decoder for the codec the call settled on.
     NoDecoder,
@@ -148,7 +148,7 @@ pub enum SilenceReason {
 }
 
 /// What the engine reports about the peer's audio when it is not arriving.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PeerAudio {
     /// Audio is arriving and none of it is becoming sound.
     Silent(SilenceReason),
@@ -199,7 +199,7 @@ pub struct CallUpdate {
 /// The roster is the call service's own: who it says has joined, and who it says was asked. The
 /// ids are the library's until the worker files them under the chat ids the rest of the app uses
 /// (`Worker::canonical`), and our own entry is left out there.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GroupCall {
     /// Who rang us: the person who started the call, or who added us to one already running.
     pub caller: Option<String>,
@@ -210,7 +210,7 @@ pub struct GroupCall {
 }
 
 /// One person on a group call's roster.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Participant {
     pub id: String,
     /// Whether the call service counts them as in the call, rather than only asked to it.

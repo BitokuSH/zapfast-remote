@@ -1884,7 +1884,7 @@ pub struct ChannelPicture {
     pub preview: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ArchiveFailure {
     Offline,
     Read,
@@ -1893,7 +1893,7 @@ pub enum ArchiveFailure {
 }
 
 /// Why the worker refused a send.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Refusal {
     Blocked,
     /// There is no WhatsApp connection.

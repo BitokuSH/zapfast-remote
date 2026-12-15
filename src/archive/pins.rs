@@ -29,7 +29,7 @@ CREATE INDEX IF NOT EXISTS message_pins_by_chat ON message_pins (chat, pinned_at
 pub const MAX_ACTIVE: usize = 3;
 
 /// Who pinned a message, for the notice the chat shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Pinner {
     /// Whether this account made the pin.
     pub by_me: bool,
@@ -48,7 +48,7 @@ impl Pinner {
 }
 
 /// One pinned message, as the line under the chat header shows it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Pinned {
     pub chat: String,
     pub id: String,

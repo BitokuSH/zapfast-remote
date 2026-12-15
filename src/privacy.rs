@@ -14,7 +14,7 @@ use whatsapp_rust::wacore::iq::privacy::{PrivacyCategory, PrivacySettingsRespons
 use crate::i18n::{Locale, gettext, pgettext};
 
 /// Account privacy category shown in Settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PrivacyKind {
     LastSeen,
     Online,
@@ -121,7 +121,7 @@ impl PrivacyKind {
 }
 
 /// One account privacy value. Not every value is valid for every category.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PrivacyChoice {
     Everyone,
     Contacts,

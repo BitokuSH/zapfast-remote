@@ -33,7 +33,7 @@ CREATE INDEX IF NOT EXISTS stars_by_time ON stars (starred_at);
 ";
 
 /// One starred message, as the list shows it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Starred {
     /// The message itself, whole. Personal data: never logged.
     pub message: crate::model::Message,

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub type ChatId = String;
 
 /// Live activity another participant is performing in a chat.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChatActivity {
     Typing,
     RecordingAudio,
@@ -60,7 +60,7 @@ impl From<&str> for AccountId {
 }
 
 /// A composer quote, optionally from a different chat (a private group reply).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplyTarget {
     pub id: String,
     pub chat: Option<ChatId>,
@@ -291,7 +291,7 @@ impl CallFilter {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Chat {
     pub id: ChatId,
     /// Best known address-book, push, or phone-number name.
@@ -379,7 +379,7 @@ pub struct GroupSettings {
     pub super_admins: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LastMessage {
     pub from_me: bool,
     pub sender: String,
@@ -720,7 +720,7 @@ impl Message {
 }
 
 /// A web link in a chat's messages, for the info panel's Links tab.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChatLink {
     /// The message it was written in.
     pub message: String,
@@ -737,7 +737,7 @@ pub const MEDIA_LIST_LIMIT: usize = 500;
 
 /// What the info panel lists for one chat: its pictures and videos, its
 /// documents, and the web links in its text, each newest first.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChatMedia {
     pub chat: ChatId,
     pub media: Vec<Message>,
@@ -1145,7 +1145,7 @@ pub struct PollVoter {
     pub choices: Vec<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PollDraft {
     pub question: String,
     pub options: Vec<String>,
@@ -1256,7 +1256,7 @@ pub const LIVE_LOCATION_LIMIT: i64 = 8 * 60 * 60;
 /// full-window viewer's album (`Command::LoadChatMedia`): what it is, when it
 /// arrived, and what a strip or grid needs to draw it before the file itself
 /// is loaded. Any view that lists a chat's photos and clips reads these.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MediaItem {
     pub id: String,
     /// For an interactive message's picture, which one: `None` for the
@@ -2171,7 +2171,7 @@ pub struct DecodedImage {
 }
 
 /// Contact names from app-state sync and message push names.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Contact {
     pub id: String,
     pub full_name: Option<String>,
@@ -2280,7 +2280,7 @@ impl StatusUpdate {
 pub const STATUS_LIFE_SECS: i64 = 24 * 60 * 60;
 
 /// Which side of a call this account was on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CallDirection {
     Incoming,
     Outgoing,
@@ -2826,7 +2826,7 @@ pub enum Dialog {
 }
 
 /// One recipient's receipts for one of our group messages.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Recipient {
     pub id: String,
     /// Named in the audience saved when the message was sent.
@@ -2838,7 +2838,7 @@ pub struct Recipient {
 
 /// Per-recipient receipts for one of our group messages, as far as they are
 /// known. Receipts are only kept from when ZapFast began recording them.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MessageReceipts {
     pub chat: ChatId,
     pub message: String,
@@ -2911,7 +2911,7 @@ pub enum InviteState {
 }
 
 /// What an invite link says about its group, without joining it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InviteInfo {
     pub id: ChatId,
     pub subject: String,

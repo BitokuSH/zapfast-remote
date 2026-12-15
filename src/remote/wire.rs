@@ -1,0 +1,326 @@
+//! The types that cross the wire between a remote client and the server
+//! (ADR-003): the handshake, the envelopes of one connection, and the bodies
+//! that mirror every [`Command`](crate::backend::Command) classified Action or
+//! Query and every [`Event`](crate::backend::Event) classified Broadcast or
+//! Reply in [`classify`](super::classify).
+//!
+//! The protocol is private to ZapFast's own desktop app and versioned with it
+//! ([`PROTOCOL_VERSION`](super::PROTOCOL_VERSION), ADR-012). It is not an API
+//! and promises no stability.
+//!
+//! Body variants keep the names of the `Command` and `Event` variants they
+//! mirror, so converting between them stays mechanical. Where a field means
+//! nothing on another machine it is replaced on the wire, and a comment on the
+//! field says so: a media path becomes a [`BlobRef`], a file the client sends
+//! becomes an [`UploadId`], a cancel flag becomes a [`Cancel`] of the request,
+//! a channel back becomes the request's [`RequestId`].
+//!
+//! Secrets (pairing codes, device keys, invite codes and links, QR payloads,
+//! pair codes, call link tokens, the phone number being paired) travel as
+//! [`Secret`], whose `Debug` prints `<redacted>` (ADR-015).
+//!
+//! Every struct and struct variant has named fields, which the MessagePack
+//! codec of step 1.4 keeps by name (ADR-003).
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::ChatId;
+
+/// Defines a wire enum and `NAMES`, its variants' names, which a test holds
+/// against the classification so the wire cannot drift from `Command` and
+/// `Event`.
+macro_rules! wire_enum {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $(
+                $(#[$variant_meta:meta])*
+                $variant:ident $({ $($fields:tt)* })? $(( $($items:tt)* ))?
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        pub enum $name {
+            $(
+                $(#[$variant_meta])*
+                $variant $({ $($fields)* })? $(( $($items)* ))?,
+            )*
+        }
+
+        impl $name {
+            /// The name of every variant, in declaration order.
+            pub const NAMES: &'static [&'static str] = &[$(stringify!($variant)),*];
+        }
+    };
+}
+
+mod actions;
+mod notices;
+mod replies;
+
+pub use actions::{Action, GifChoice, QueryBody};
+pub use notices::{Broadcast, CallState, LinkState};
+pub use replies::{ReplyBody, RequestFailure, Unsent, ViewedPack};
+
+/// A secret on the wire. Its `Debug` never prints it, so a wire value logged
+/// by mistake cannot leak it (ADR-015).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// The secret itself, for the code that must use it. Never log it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for Secret {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("<redacted>")
+    }
+}
+
+/// Numbers a request on one connection; its reply and its cancel name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RequestId(pub u64);
+
+/// An account as the server names it, which is not the client's own
+/// [`AccountId`](crate::model::AccountId) folder.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RemoteAccountId(pub String);
+
+/// A paired desktop, as the server names it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DeviceId(pub String);
+
+/// The number of an archive changeset in the account's change log (ADR-007).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ChangeSeq(pub u64);
+
+/// A file the client streamed to the server, which an action then names
+/// (ADR-008). Uploads expire if no action uses them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct UploadId(pub u64);
+
+/// A file held by the server that a client may fetch (ADR-008), in place of
+/// the server's own path.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BlobRef {
+    pub account: RemoteAccountId,
+    /// The chat of the message the file belongs to; `None` for avatars and
+    /// the account's stickers.
+    pub chat: Option<ChatId>,
+    /// The message id; the avatar's chat id; the sticker's hash; the status
+    /// post's id.
+    pub id: String,
+    pub kind: BlobKind,
+}
+
+/// Which of a message's (or an account's) files a [`BlobRef`] names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BlobKind {
+    /// The message's own attachment.
+    Attachment,
+    /// An interactive message's card image, by the index downloads use.
+    CardImage { card: usize },
+    /// The stored thumbnail.
+    Thumbnail,
+    /// A motion photo's clip or an audio sticker's sound.
+    MotionClip,
+    /// One of the account's favorite, recent or received stickers.
+    Sticker,
+    /// One sticker of a pack shared in a chat, by its place in the pack.
+    PackSticker { index: usize },
+    /// A profile picture, the info dialog's size when `full`.
+    Avatar { full: bool },
+    /// A status post's picture or video.
+    StatusMedia,
+}
+
+/// A sticker an action names: one the server already holds, or one the
+/// client made or keeps in its own packs and uploaded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StickerFile {
+    Known { blob: BlobRef },
+    Uploaded { upload: UploadId },
+}
+
+/// The client's first frame on a connection.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Hello {
+    /// The client's [`PROTOCOL_VERSION`](super::PROTOCOL_VERSION).
+    pub protocol: u32,
+    pub app_version: String,
+    pub device: DeviceAuth,
+    /// The client's language, in which the server words its replies.
+    pub locale: crate::i18n::Locale,
+    /// The name the server lists the device under, sent when pairing.
+    pub device_name: Option<String>,
+}
+
+/// How a client proves who it is (ADR-005).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum DeviceAuth {
+    /// The one-time code from `zapfast-server pair`.
+    Pairing { code: Secret },
+    /// A paired device's id and key.
+    Device { device_id: DeviceId, key: Secret },
+}
+
+/// The server's answer to a [`Hello`] it accepts.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Welcome {
+    pub protocol: u32,
+    pub server_version: String,
+    pub device_id: DeviceId,
+    /// The device key issued to a client that paired; `None` otherwise.
+    pub device_key: Option<Secret>,
+    pub accounts: Vec<AccountSummary>,
+}
+
+/// One account the server runs, as the account switcher lists it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AccountSummary {
+    pub account: RemoteAccountId,
+    /// Our own name on the account, once known.
+    pub name: Option<String>,
+    /// Whether the account is linked to a phone.
+    pub linked: bool,
+}
+
+/// The server's answer to a [`Hello`] it refuses; the connection then closes.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Refusal {
+    /// The protocol versions differ (ADR-012).
+    VersionMismatch {
+        server: u32,
+        client: u32,
+        /// The side with the older version, which should update.
+        update: Side,
+    },
+    /// No paired device has this id and key.
+    UnknownDevice,
+    /// The device was revoked with `zapfast-server devices revoke`.
+    Revoked,
+    /// The pairing code is wrong, expired or used; which one is not said.
+    BadPairingCode,
+    /// Too many failed attempts from this address.
+    RateLimited { retry_after_secs: u32 },
+}
+
+/// One end of the connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Side {
+    Client,
+    Server,
+}
+
+/// A client's request: an action, or a query until the replica exists.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Request {
+    pub id: RequestId,
+    /// The account it is for; `None` for the server-wide actions
+    /// ([`Action::is_server_wide`]).
+    pub account: Option<RemoteAccountId>,
+    pub body: RequestBody,
+}
+
+/// What a [`Request`] asks.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum RequestBody {
+    Action(Action),
+    /// Answered from the client's replica from Phase 5, when it stops
+    /// crossing the wire.
+    Query(QueryBody),
+}
+
+/// The server's answer to one request, sent only to the connection that
+/// made it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Reply {
+    pub id: RequestId,
+    pub body: ReplyBody,
+}
+
+/// A reply-class event raised with no request in flight, such as an archive
+/// or sync failure's `Error`; the server sends it to every connection of the
+/// account.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Unrequested {
+    pub account: RemoteAccountId,
+    pub body: ReplyBody,
+}
+
+/// A change to the account's state, sent to every connection of the account.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Notice {
+    pub account: RemoteAccountId,
+    /// The changeset the client applies before this notice, if any (ADR-007).
+    pub after_change: Option<ChangeSeq>,
+    pub body: Broadcast,
+}
+
+/// Stops a request still running: a call being placed, a call link being
+/// joined, an upload.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Cancel {
+    pub id: RequestId,
+}
+
+/// A heartbeat; the other side answers with a [`Pong`] of the same `seq`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Ping {
+    pub seq: u64,
+}
+
+/// The answer to a [`Ping`].
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Pong {
+    pub seq: u64,
+}
+
+/// Why a frame was not taken; the connection closes after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FrameError {
+    /// The frame did not decode.
+    Malformed,
+    /// The frame came at the wrong time, such as a request before `Hello`.
+    Unexpected,
+}
+
+/// Everything one channel of a connection carries.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Frame {
+    Hello(Hello),
+    Welcome(Welcome),
+    Refused(Refusal),
+    Request(Request),
+    Reply(Reply),
+    Unrequested(Unrequested),
+    Notice(Notice),
+    Cancel(Cancel),
+    Ping(Ping),
+    Pong(Pong),
+    Error(FrameError),
+}
+
+#[cfg(test)]
+mod tests;

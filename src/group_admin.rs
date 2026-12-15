@@ -11,7 +11,7 @@ use crate::i18n::{Locale, gettext};
 use crate::model::{Chat, ChatId};
 
 /// One of WhatsApp's "Group permissions".
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Permission {
     /// Edit group settings: the name, photo, description and timer.
     EditInfo,
@@ -84,7 +84,7 @@ impl Permission {
 }
 
 /// What a member may be made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum MemberChange {
     Promote,
     Demote,
@@ -176,7 +176,7 @@ pub enum LinkState {
 }
 
 /// Why a change to a group did not happen, in the window's terms.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Failure {
     /// There is no link to WhatsApp.
     Offline,
@@ -234,7 +234,7 @@ impl Failure {
 }
 
 /// Why WhatsApp would not add one person, from its per-person error code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Refusal {
     /// Their privacy settings let only some people add them (403).
     Privacy,
@@ -258,7 +258,7 @@ impl Refusal {
 }
 
 /// What WhatsApp did with an Add members request.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Added {
     pub chat: ChatId,
     /// The people now in the group, by canonical chat id.

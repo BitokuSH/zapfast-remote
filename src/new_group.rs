@@ -148,7 +148,7 @@ impl Draft {
 }
 
 /// Why a group was not created, in the terms the window explains it in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CreateFailure {
     NoName,
     NameTooLong,
@@ -233,7 +233,7 @@ impl CreateFailure {
 }
 
 /// A group WhatsApp created, as the window hears of it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Created {
     pub chat: ChatId,
     /// The people picked whom WhatsApp did not add (their privacy settings

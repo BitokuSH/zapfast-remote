@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use crate::model::ChatId;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Failure {
     Offline,
     Refused,
@@ -37,7 +37,7 @@ pub(crate) fn localize_error(locale: crate::i18n::Locale, error: String) -> Stri
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Blocklist {
     /// `None` until a successful read; an empty set is a confirmed empty list.
     pub ids: Option<HashSet<ChatId>>,
