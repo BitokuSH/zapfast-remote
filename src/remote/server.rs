@@ -18,6 +18,7 @@ pub mod identity;
 pub mod listener;
 pub mod rate_limit;
 pub mod routes;
+pub mod uploads;
 
 #[cfg(test)]
 mod tests;
