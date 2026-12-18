@@ -45,7 +45,8 @@ jobs:
   quality:
     name: quality
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The server build without gui is a build of its own.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -74,8 +75,14 @@ jobs:
       - name: Check remote and server feature combinations
         run: |
           mbx check --locked --features remote
-          mbx check --locked --features server --bin zapfast-server
           mbx check --locked --features remote,server --all-targets
+      # The server as it ships: no window, no devices, no OS keyring. The
+      # remote-only client (gui,remote without the engine) follows in Phase 3.
+      - name: Server build (no gui)
+        run: |
+          mbx check --locked --no-default-features --features server --all-targets
+          mbx clippy --locked --no-default-features --features server --all-targets -- -D warnings
+          mbx test --locked --no-default-features --features server --all-targets
 
   test:
     name: test (${{ matrix.os }})

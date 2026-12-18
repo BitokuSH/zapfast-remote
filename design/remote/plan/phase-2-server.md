@@ -15,6 +15,53 @@ and serves several clients over pinned TLS (ADR-004, 005, 013, 014).
   file on the server (ADR-013). A missing key stops the account.
 - Server paths: a data directory with the desktop's `accounts/<id>/` layout.
 
+#### Step 2.1 outcome
+
+`cargo check --no-default-features --features server --all-targets` builds
+the library, `zapfast-server` (still a stub that prints its version) and the
+tests without `gui`; clippy passes with `-D warnings` and the library's 1,229
+tests pass there. The default build is unchanged: `cargo tree -e normal`
+still lists 829 crates, the server build 479 on Linux (485 for macOS and
+Windows targets), with no egui, eframe, winit, cpal, rodio, nokhwa,
+linuxvideo, rfd, fastframe-audio, sonora or OS keyring store.
+
+- Moved, re-exported from the old paths: `PAGE`, `AttachmentId`, `SPEEDS` and
+  `supported_speed` to `model`, `fill` to `i18n`, the view-once check to
+  `util`. A sent video's poster decodes in `mp4_poster`, with RGBA frames.
+- `model::Rgba` (premultiplied, the layout egui uploads) replaces
+  `egui::ColorImage` in `PicturePreviewReady`, `CallVideo` and `VideoTick`;
+  the window takes the pixels without a copy.
+- Without `gui` the `Waker` is `remote::waker::Waker`, which calls what its
+  owner asked for (the hub, in step 2.2).
+- `calls::media` is the call's devices: the real microphone, speaker, camera
+  and picture conversion with `gui`, stand-ins otherwise. Without devices
+  (`media::AVAILABLE` false) every offer rings on the phone only through
+  `ring_on_phone_only`, as group offers do while group calls are off, and
+  placing or joining a call is refused. Phase 6 replaces the stand-ins.
+- Archive keys (ADR-013): `local` keeps the OS keyring; otherwise
+  `remote::key_file::Store`, a keyring-core `CredentialStoreApi` over the file
+  `ZAPFAST_KEY_FILE` names: one line per archive identity, created on first
+  use with mode 0600, rewritten atomically, refused when open to others. A
+  missing variable, file or key stops the archive exactly as a missing
+  keyring entry does. Adding an account writes its key, so the file must be
+  writable then; a read-only mounted secret works once every key is in it.
+- `cfg(gui)` on the Local-class commands that open dialogs, the opener, the
+  wallpaper and updates (21 commands, 2 events, their worker arms and
+  helpers), on `Action`, the window's `Settings`, the logo raster and GNOME's
+  clock, and on the tests that need the window or devices (the remote
+  conversion tests build the demo app, so they run with `gui` only).
+- `Cargo.toml`: 41 dependencies optional under `gui`, the 3 OS keyring stores
+  under `local`, `demo` implies `gui`; the `zapfast` binary, `update_flags`,
+  `packaging_macos`, `macos_menu` and the `aec_replay` example require `gui`.
+- CI's quality job checks, lints and tests the server build.
+
+Deferred: the remote-only client (`gui,remote` without the engine) is
+Phase 3; a build with neither `local` nor `server` has no key store. macOS
+and Windows were only resolved (`cargo tree --target`), not compiled. The
+key file's entries follow the archive folder's path, as the keyring's do, so
+moving the data directory needs its keys copied (`copy_archive_key`). The
+server's data directory layout (ADR-013) comes with the hub in step 2.2.
+
 ### 2.2 Hub
 
 - `remote::server::Hub`: owns one worker per account, a bounded queue per
