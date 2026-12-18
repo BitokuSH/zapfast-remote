@@ -1,0 +1,223 @@
+//! The remote connection's [`Transport`] over a WebSocket (ADR-004): one
+//! binary WebSocket message per encoded [`Message`], at most [`MAX_MESSAGE`]
+//! bytes, inside TLS.
+//!
+//! Heartbeats: each side must hear a message at least every
+//! [`IDLE_TIMEOUT`], or [`Transport::receive`] fails with
+//! [`TransportError::Idle`] and the caller closes. A client with nothing else
+//! to say sends a [`Ping`](super::wire::Ping) every [`HEARTBEAT`], which the
+//! server answers with a `Pong`, so both sides hear from each other. The 30
+//! seconds are ADR-006's: a desktop that has gone quiet that long no longer
+//! holds its accounts online. WebSocket-level pings and pongs do not count;
+//! they are answered by the library and never reach the caller.
+
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time::Instant;
+
+use super::codec::{self, CodecError, MAX_BLOB_MESSAGE, MAX_FRAME, Message};
+use super::transport::{Transport, TransportError};
+
+/// How long a connection may stay silent before it is closed.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How often a client with nothing else to send sends a `Ping`.
+pub const HEARTBEAT: Duration = Duration::from_secs(10);
+
+/// The largest WebSocket message either side accepts: the codec's largest
+/// message on any channel. A longer one closes the connection before it is
+/// read into memory.
+pub const MAX_MESSAGE: usize = if MAX_FRAME > MAX_BLOB_MESSAGE {
+    MAX_FRAME
+} else {
+    MAX_BLOB_MESSAGE
+};
+
+/// How long closing waits for the other end to acknowledge.
+const CLOSE_GRACE: Duration = Duration::from_secs(2);
+
+/// The WebSocket limits both sides use.
+pub fn limits() -> tokio_websockets::Limits {
+    tokio_websockets::Limits::default().max_payload_len(Some(MAX_MESSAGE))
+}
+
+/// One end of a remote connection over a WebSocket on `S`.
+pub struct WebSocket<S> {
+    stream: tokio_websockets::WebSocketStream<S>,
+    idle: Option<Duration>,
+    deadline: Option<Instant>,
+}
+
+impl<S> std::fmt::Debug for WebSocket<S> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WebSocket")
+            .field("idle", &self.idle)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S> WebSocket<S>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    /// Wraps an open WebSocket. `idle` is how long a receive waits for the
+    /// next message before failing with [`TransportError::Idle`]; `None`
+    /// waits forever.
+    pub fn new(stream: tokio_websockets::WebSocketStream<S>, idle: Option<Duration>) -> Self {
+        Self {
+            stream,
+            idle,
+            deadline: idle.map(|idle| Instant::now() + idle),
+        }
+    }
+
+    /// Sends bytes that skipped the codec, to test what a receiver does with
+    /// them.
+    #[cfg(test)]
+    pub(crate) async fn send_raw(&mut self, bytes: Vec<u8>) -> Result<(), TransportError> {
+        self.stream
+            .send(tokio_websockets::Message::binary(bytes))
+            .await
+            .map_err(|_| TransportError::Closed)
+    }
+}
+
+impl<S> Transport for WebSocket<S>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    async fn send(&mut self, message: Message) -> Result<(), TransportError> {
+        let bytes = codec::encode(&message)?;
+        self.stream
+            .send(tokio_websockets::Message::binary(bytes))
+            .await
+            .map_err(|_| TransportError::Closed)
+    }
+
+    async fn receive(&mut self) -> Result<Message, TransportError> {
+        loop {
+            let next = match self.deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline, self.stream.next())
+                    .await
+                    .map_err(|_| TransportError::Idle)?,
+                None => self.stream.next().await,
+            };
+            let message = match next {
+                None => return Err(TransportError::Closed),
+                Some(Err(tokio_websockets::Error::PayloadTooLong { len, max_len })) => {
+                    return Err(TransportError::Codec(CodecError::TooLarge {
+                        len,
+                        max: max_len,
+                    }));
+                }
+                Some(Err(_)) => return Err(TransportError::Closed),
+                Some(Ok(message)) => message,
+            };
+            if message.is_binary() {
+                self.deadline = self.idle.map(|idle| Instant::now() + idle);
+                return Ok(codec::decode(message.as_payload())?);
+            }
+            if message.is_text() {
+                return Err(TransportError::Codec(CodecError::Malformed));
+            }
+            if message.is_close() {
+                return Err(TransportError::Closed);
+            }
+            // A WebSocket ping or pong, which the library has answered.
+        }
+    }
+
+    async fn close(&mut self) {
+        let _ = tokio::time::timeout(CLOSE_GRACE, self.stream.close()).await;
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+    use crate::remote::codec::Channel;
+    use crate::remote::wire::{Frame, Ping};
+
+    type Duplex = WebSocket<tokio::io::DuplexStream>;
+
+    /// A client and a server end over memory, without TLS.
+    fn pair(idle: Option<Duration>) -> (Duplex, Duplex) {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let client = tokio_websockets::ClientBuilder::new()
+            .limits(limits())
+            .take_over(client);
+        let server = tokio_websockets::ServerBuilder::new()
+            .limits(limits())
+            .serve(server);
+        (WebSocket::new(client, idle), WebSocket::new(server, idle))
+    }
+
+    fn ping(seq: u64) -> Message {
+        let frame = Frame::Ping(Ping { seq });
+        Message::Frame {
+            channel: Channel::of(&frame),
+            frame,
+        }
+    }
+
+    #[tokio::test]
+    async fn messages_cross_both_ways() {
+        let (mut client, mut server) = pair(None);
+        client.send(ping(1)).await.unwrap();
+        assert!(matches!(
+            server.receive().await,
+            Ok(Message::Frame {
+                frame: Frame::Ping(Ping { seq: 1 }),
+                ..
+            })
+        ));
+        server.send(ping(2)).await.unwrap();
+        assert!(matches!(
+            client.receive().await,
+            Ok(Message::Frame {
+                frame: Frame::Ping(Ping { seq: 2 }),
+                ..
+            })
+        ));
+        let closing = tokio::spawn(async move { client.close().await });
+        assert_eq!(server.receive().await.unwrap_err(), TransportError::Closed);
+        closing.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_message_over_the_limit_is_refused_unread() {
+        let (mut client, mut server) = pair(None);
+        let sending = tokio::spawn(async move {
+            let _ = client.send_raw(vec![0; MAX_MESSAGE + 1]).await;
+            client
+        });
+        assert_eq!(
+            server.receive().await.unwrap_err(),
+            TransportError::Codec(CodecError::TooLarge {
+                len: MAX_MESSAGE + 1,
+                max: MAX_MESSAGE
+            })
+        );
+        drop(server);
+        let _ = sending.await;
+    }
+
+    #[tokio::test]
+    async fn silence_past_the_idle_timeout_fails_the_receive() {
+        let idle = Duration::from_millis(50);
+        let (mut client, mut server) = pair(Some(idle));
+        client.send(ping(1)).await.unwrap();
+        assert!(server.receive().await.is_ok());
+        let started = Instant::now();
+        assert_eq!(server.receive().await.unwrap_err(), TransportError::Idle);
+        assert!(started.elapsed() >= idle);
+    }
+
+    #[test]
+    fn the_limit_is_the_largest_codec_message() {
+        assert_eq!(MAX_MESSAGE, MAX_FRAME.max(MAX_BLOB_MESSAGE));
+    }
+}

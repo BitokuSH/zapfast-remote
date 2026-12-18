@@ -11,14 +11,20 @@ pub mod bytes;
 pub mod classify;
 #[cfg(any(feature = "remote", feature = "server"))]
 pub mod codec;
+#[cfg(any(feature = "remote", all(test, feature = "server")))]
+pub mod connector;
 pub mod convert;
 #[cfg(feature = "server")]
 pub mod key_file;
 #[cfg(feature = "server")]
 pub mod server;
 #[cfg(any(feature = "remote", feature = "server"))]
+pub mod tls;
+#[cfg(any(feature = "remote", feature = "server"))]
 pub mod transport;
 pub mod waker;
+#[cfg(any(feature = "remote", feature = "server"))]
+pub mod websocket;
 pub mod wire;
 
 #[cfg(test)]

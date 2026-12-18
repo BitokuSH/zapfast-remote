@@ -7,9 +7,9 @@
 //! whatever crosses a transport has passed the codec's limits and checks.
 //!
 //! [`loopback`] connects two ends in memory through bounded channels, for
-//! tests and for linking the two halves inside one process. Phase 2 adds a
-//! WebSocket implementation over TLS (ADR-004) behind the same trait, one
-//! binary WebSocket message per encoded message; it is not implemented here.
+//! tests and for linking the two halves inside one process.
+//! [`websocket`](super::websocket) is the network's, over TLS (ADR-004), one
+//! binary WebSocket message per encoded message.
 
 use std::fmt;
 use std::future::Future;
@@ -36,6 +36,9 @@ pub enum TransportError {
     Full,
     /// The message did not encode, or what arrived did not decode.
     Codec(CodecError),
+    /// Nothing arrived for longer than the connection allows; the other end
+    /// counts as gone ([`websocket`](super::websocket) only).
+    Idle,
 }
 
 impl fmt::Display for TransportError {
@@ -44,6 +47,7 @@ impl fmt::Display for TransportError {
             Self::Closed => formatter.write_str("connection closed"),
             Self::Full => formatter.write_str("connection queue full"),
             Self::Codec(error) => write!(formatter, "codec: {error}"),
+            Self::Idle => formatter.write_str("connection silent too long"),
         }
     }
 }

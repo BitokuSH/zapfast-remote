@@ -46,6 +46,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # MessagePack with named fields for the remote wire (ADR-003); remote and server only.
 rmp-serde = { version = "1", optional = true }
+# The remote connection (ADR-004): TLS over the rustls below, and the
+# WebSocket's stream and sink. Remote and server only; both crates are
+# already in the tree at these versions.
+tokio-rustls = { version = "0.26", default-features = false, optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["sink"], optional = true }
+# The server's self-signed certificate (ADR-004). Server only; already in the
+# tree through the call stack's DTLS at this version.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"], optional = true }
 phonenumber = "0.3.10"
 log = "0.4"
 directories = "6"
@@ -462,9 +470,16 @@ local = [
     "dep:windows-native-keyring-store",
 ]
 # The client side of remote mode: talk to a zapfast-server instead.
-remote = ["dep:rmp-serde"]
+remote = ["dep:rmp-serde", "dep:tokio-rustls", "dep:futures-util"]
 # The headless zapfast-server binary, which runs the engine.
-server = ["engine", "dep:rmp-serde"]
+server = [
+    "engine",
+    "dep:rmp-serde",
+    "dep:tokio-rustls",
+    "dep:futures-util",
+    "dep:rcgen",
+    "tokio-websockets/server",
+]
 # Sample data, layout tests, and screenshots. Not used in release builds.
 demo = ["gui"]
 
