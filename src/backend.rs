@@ -1935,7 +1935,11 @@ pub enum Unsent {
     Gif,
 }
 
+/// Cross-thread wake handle of a build without a window.
+#[cfg(not(feature = "gui"))]
+pub use crate::remote::waker::Waker;
 /// Cross-thread window wake handle: repaints whichever window exists.
+#[cfg(feature = "gui")]
 pub use fastframe_shell::Waker;
 
 /// UI handle to the backend runtime.

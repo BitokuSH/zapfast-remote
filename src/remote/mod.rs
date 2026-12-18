@@ -14,6 +14,7 @@ pub mod codec;
 pub mod convert;
 #[cfg(any(feature = "remote", feature = "server"))]
 pub mod transport;
+pub mod waker;
 pub mod wire;
 
 #[cfg(test)]
