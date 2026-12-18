@@ -351,7 +351,7 @@ pub struct Notice {
 }
 
 /// Stops a request still running: a call being placed, a call link being
-/// joined, an upload.
+/// joined, a file the worker is sending, a blob being fetched or uploaded.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Cancel {
     pub id: RequestId,

@@ -8,6 +8,7 @@
 
 use std::fmt;
 
+pub mod blobs;
 pub mod data;
 pub mod device_store;
 pub mod devices;

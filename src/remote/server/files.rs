@@ -1,12 +1,13 @@
-//! The server's side of a conversion's files until the blob store and
-//! uploads of step 2.5: published blobs are remembered so a later action can
-//! name them, and no upload is known yet.
+//! The blobs an account's events published: each names a file of the
+//! worker's, so a later action can name it and a client can fetch it
+//! ([`blobs`](super::blobs)). Only the worker's events add to it; a client
+//! names a blob, never a path. Uploads are [`uploads`](super::uploads).
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
-use crate::remote::convert::{BlobResolver, UploadedFiles};
-use crate::remote::wire::{BlobKind, BlobRef, RemoteAccountId, UploadId};
+use crate::remote::convert::BlobResolver;
+use crate::remote::wire::{BlobKind, BlobRef, RemoteAccountId};
 
 /// How many blobs an account remembers; the oldest are forgotten first.
 pub const MAX_PUBLISHED: usize = 65_536;
@@ -79,23 +80,6 @@ impl BlobResolver for Published {
 
     fn resolve(&self, blob: &BlobRef) -> Option<PathBuf> {
         self.paths.get(blob).cloned()
-    }
-}
-
-/// No uploads until step 2.5: an action naming one fails as unknown.
-pub struct NoUploads;
-
-impl UploadedFiles for NoUploads {
-    fn path(&self, _: UploadId) -> Option<PathBuf> {
-        None
-    }
-
-    fn upload_of(&self, _: &Path) -> Option<UploadId> {
-        None
-    }
-
-    fn stage_pack(&mut self, _: &str, _: &[UploadId]) -> Option<PathBuf> {
-        None
     }
 }
 

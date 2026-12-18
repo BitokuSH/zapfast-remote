@@ -161,22 +161,6 @@ pub enum Written {
     Unknown,
 }
 
-/// Why the upload folder could not be prepared at startup. Names no path.
-#[derive(Debug)]
-pub struct UploadStoreError(std::io::Error);
-
-impl std::fmt::Display for UploadStoreError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "the upload folder could not be prepared: {}",
-            self.0.kind()
-        )
-    }
-}
-
-impl std::error::Error for UploadStoreError {}
-
 /// The uploads of every connection, shared by the hub and the connections'
 /// tasks.
 pub struct UploadStore {
@@ -187,19 +171,19 @@ pub struct UploadStore {
 
 impl UploadStore {
     /// The store in `root`, emptied of whatever an earlier run left there
-    /// and made private to the server's user.
-    pub fn open(root: &Path, limits: UploadLimits) -> Result<Self, UploadStoreError> {
+    /// and made private to the server's user. An error names no path.
+    pub fn open(root: &Path, limits: UploadLimits) -> std::io::Result<Self> {
         let leftovers = match std::fs::read_dir(root) {
             Ok(entries) => entries.count(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-            Err(error) => return Err(UploadStoreError(error)),
+            Err(error) => return Err(error),
         };
         match std::fs::remove_dir_all(root) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(UploadStoreError(error)),
+            Err(error) => return Err(error),
         }
-        make_private_dir(root).map_err(UploadStoreError)?;
+        make_private_dir(root)?;
         if leftovers > 0 {
             log::info!("removed {leftovers} uploads left by an earlier run");
         }
@@ -470,6 +454,9 @@ async fn store(
         }
     };
     file.write_all(bytes).await?;
+    // tokio's file writes in the background; waiting here surfaces an error
+    // with the chunk that caused it.
+    file.flush().await?;
     if last {
         file.sync_all().await?;
         return Ok(None);

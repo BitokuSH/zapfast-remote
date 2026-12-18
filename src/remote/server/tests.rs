@@ -85,7 +85,12 @@ impl Harness {
     }
 
     fn with_config(accounts: &[&str], config: HubConfig) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        Self::over(tempfile::tempdir().unwrap(), accounts, config)
+    }
+
+    /// A hub over the data directory at `root`, which may hold files
+    /// already.
+    fn over(root: tempfile::TempDir, accounts: &[&str], config: HubConfig) -> Self {
         let data = DataDir::at(root.path());
         for id in accounts {
             data.account(&AccountId((*id).into())).ensure().unwrap();
@@ -106,9 +111,13 @@ impl Harness {
     }
 
     async fn attach(&self, client: Loopback, server: Loopback) -> Client {
+        self.attach_as("test-device", client, server).await
+    }
+
+    async fn attach_as(&self, device: &str, client: Loopback, server: Loopback) -> Client {
         let connection = self
             .handle
-            .attach(server, DeviceId("test-device".into()))
+            .attach(server, DeviceId(device.into()))
             .await
             .unwrap();
         Client {
@@ -369,7 +378,13 @@ async fn an_error_with_no_request_reaches_everyone() {
 
 #[tokio::test]
 async fn a_slow_client_is_disconnected_and_the_others_keep_receiving() {
-    let hub = Harness::with_config(&["1"], HubConfig { queue: 4 });
+    let hub = Harness::with_config(
+        &["1"],
+        HubConfig {
+            queue: 4,
+            ..HubConfig::default()
+        },
+    );
     let mut fast = hub.client().await;
     // A client that never reads, behind a link that holds one message.
     let (slow_end, server_end) = crate::remote::transport::loopback_with_capacity(1);
@@ -614,3 +629,5 @@ async fn the_account_is_online_while_any_connection_says_so() {
     drop(two);
     assert!(matches!(hub.command("1").await, Command::SetOnline(false)));
 }
+
+mod blobs;

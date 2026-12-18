@@ -22,9 +22,16 @@
 //! goes away, so the server never holds an account online on its own
 //! (ADR-006). Heartbeats, typing and the rest of Phase 4 build on this.
 //!
+//! Files (ADR-008): a blob a client fetches streams from a task of its own
+//! into the connection's blob queue, which its task sends only when no
+//! control frame waits ([`blobs`](super::blobs)); a file a client uploads is
+//! written by its connection's task into the shared upload store
+//! ([`uploads`](super::uploads)), the one thing here behind a lock. Both
+//! answer by request id, and a `Cancel` stops either.
+//!
 //! Logs name connections, devices and accounts by the hub's numbers, and
 //! requests and events by their variant names; never a chat, a message, a
-//! number, a key or a QR code (ADR-015).
+//! number, a key, a QR code or a file's name (ADR-015).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -36,20 +43,25 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::AbortHandle;
 
 use super::ConnectionId;
+use super::blobs::{self, BLOB_QUEUE, BLOB_STALL, FetchEnd, MAX_FETCHES};
 use super::data::DataDir;
 use super::engine::Engine;
-use super::files::{NoUploads, Published};
+use super::files::Published;
 use super::routes::{Route, Routed, Routes};
+use super::uploads::{UploadLimits, UploadStore, Written, remove_dirs};
 use crate::backend::{Backend, Command, Event, LinkStatus, Waker};
 use crate::model::{AccountId, UploadGate};
 use crate::paths::AccountDirs;
 use crate::remote::classify::{EventClass, event_class, event_name};
 use crate::remote::codec::{Channel, Message};
-use crate::remote::convert::{ConvertError, Outbound, ServerFiles, Wiring, command_for, outbound};
+use crate::remote::convert::{
+    BlobResolver, ConvertError, Outbound, ServerFiles, Wiring, command_for, outbound,
+};
 use crate::remote::transport::Transport;
 use crate::remote::wire::{
-    AccountSummary, Action, Broadcast, DeviceId, Frame, FrameError, LinkState, Notice, Pong,
-    RemoteAccountId, Reply, ReplyBody, Request, RequestBody, RequestFailure, Unrequested,
+    AccountSummary, Action, BlobRef, BlobRequest, Broadcast, DeviceId, Frame, FrameError,
+    LinkState, Notice, Pong, RemoteAccountId, Reply, ReplyBody, Request, RequestBody,
+    RequestFailure, Unrequested,
 };
 
 /// How many messages wait for a connection before it counts as too slow
@@ -72,12 +84,18 @@ const POLL_WITHOUT_WAKER: Option<Duration> = None;
 pub struct HubConfig {
     /// Each connection's outgoing queue, in messages, at least one.
     pub queue: usize,
+    /// What the upload store holds.
+    pub uploads: UploadLimits,
+    /// How long a download waits for its client to take a chunk.
+    pub blob_stall: Duration,
 }
 
 impl Default for HubConfig {
     fn default() -> Self {
         Self {
             queue: OUTGOING_QUEUE,
+            uploads: UploadLimits::default(),
+            blob_stall: BLOB_STALL,
         }
     }
 }
@@ -90,7 +108,7 @@ impl std::fmt::Display for StartError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "the data directory could not be read: {}",
+            "the data directory could not be read or prepared: {}",
             self.0.kind()
         )
     }
@@ -104,11 +122,19 @@ enum Input {
         connection: ConnectionId,
         device: DeviceId,
         queue: mpsc::Sender<Message>,
+        blobs: mpsc::Sender<Message>,
         task: AbortHandle,
         start: oneshot::Sender<()>,
         registered: oneshot::Sender<()>,
     },
     Frame(ConnectionId, Frame),
+    /// A chunk of an upload was written.
+    Uploaded(ConnectionId, Written),
+    /// A download ended.
+    Fetched {
+        route: Route,
+        outcome: Result<(), FetchEnd>,
+    },
     Closed(ConnectionId),
     Accounts(oneshot::Sender<Vec<AccountSummary>>),
     /// Devices that were revoked: their connections are dropped.
@@ -135,6 +161,7 @@ pub struct HubHandle {
     notify: Arc<Notify>,
     next_connection: Arc<AtomicU64>,
     queue: usize,
+    uploads: Arc<UploadStore>,
 }
 
 impl HubHandle {
@@ -148,14 +175,22 @@ impl HubHandle {
     {
         let connection = ConnectionId(self.next_connection.fetch_add(1, Ordering::Relaxed));
         let (queue, outgoing) = mpsc::channel(self.queue.max(1));
+        let (blobs, chunks) = mpsc::channel(BLOB_QUEUE);
         let (start, started) = oneshot::channel();
         let (registered, known) = oneshot::channel();
-        let inputs = self.inputs.clone();
-        let task = tokio::spawn(serve(connection, transport, outgoing, inputs, started));
+        let link = Link {
+            connection,
+            outgoing,
+            chunks,
+            inputs: self.inputs.clone(),
+            uploads: self.uploads.clone(),
+        };
+        let task = tokio::spawn(serve(link, transport, started));
         let attached = Input::Attached {
             connection,
             device,
             queue,
+            blobs,
             task: task.abort_handle(),
             start,
             registered,
@@ -197,18 +232,26 @@ impl HubHandle {
     }
 }
 
-/// One connection's own task: its frames into the hub, its queue out.
-async fn serve<T: Transport>(
+/// What a connection's own task holds besides its transport.
+struct Link {
     connection: ConnectionId,
-    mut transport: T,
-    mut outgoing: mpsc::Receiver<Message>,
+    /// Control and replication frames, from the hub.
+    outgoing: mpsc::Receiver<Message>,
+    /// Chunks of the blobs the connection fetches.
+    chunks: mpsc::Receiver<Message>,
     inputs: mpsc::Sender<Input>,
-    started: oneshot::Receiver<()>,
-) {
+    uploads: Arc<UploadStore>,
+}
+
+/// One connection's own task: its frames into the hub and its uploads into
+/// the store; its queue out, and its downloads' chunks whenever no frame
+/// waits.
+async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot::Receiver<()>) {
+    let connection = link.connection;
     if started.await.is_ok() {
-        loop {
+        'serving: loop {
             tokio::select! {
-                message = outgoing.recv() => match message {
+                message = link.outgoing.recv() => match message {
                     Some(message) => {
                         if transport.send(message).await.is_err() {
                             break;
@@ -216,39 +259,68 @@ async fn serve<T: Transport>(
                     }
                     None => break,
                 },
+                chunk = link.chunks.recv() => {
+                    // Frames already waiting overtake the chunk.
+                    while let Ok(message) = link.outgoing.try_recv() {
+                        if transport.send(message).await.is_err() {
+                            break 'serving;
+                        }
+                    }
+                    match chunk {
+                        Some(chunk) => {
+                            if transport.send(chunk).await.is_err() {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                },
                 received = transport.receive() => match received {
                     Ok(Message::Frame { frame, .. }) => {
-                        if inputs.send(Input::Frame(connection, frame)).await.is_err() {
+                        if link.inputs.send(Input::Frame(connection, frame)).await.is_err() {
                             break;
                         }
                     }
-                    // Uploads are step 2.5; until then a chunk is unexpected.
-                    Ok(Message::Blob(_)) => {
-                        let frame = Frame::Error(FrameError::Unexpected);
-                        let channel = Channel::of(&frame);
-                        let _ = transport.send(Message::Frame { channel, frame }).await;
-                        break;
-                    }
+                    Ok(Message::Blob(chunk)) => match link.uploads.write(connection, chunk).await {
+                        Written::More => {}
+                        Written::Unknown => {
+                            log::debug!("connection {connection} sent a chunk of no upload of its own");
+                        }
+                        written => {
+                            if link.inputs.send(Input::Uploaded(connection, written)).await.is_err() {
+                                break;
+                            }
+                        }
+                    },
                     Err(_) => break,
                 },
             }
         }
     }
     transport.close().await;
-    let _ = inputs.send(Input::Closed(connection)).await;
+    let _ = link.inputs.send(Input::Closed(connection)).await;
 }
 
 /// A connection as the hub keeps it.
 struct Connection {
     device: DeviceId,
     queue: mpsc::Sender<Message>,
+    /// Its downloads' chunks, which the download tasks wait to queue.
+    blobs: mpsc::Sender<Message>,
     task: AbortHandle,
 }
 
 /// What a `Cancel` of a request stops.
 enum Cancellable {
     Flag(Arc<AtomicBool>),
-    Gate { upload: u64, gate: UploadGate },
+    Gate {
+        upload: u64,
+        gate: UploadGate,
+    },
+    /// A download's task.
+    Fetch(AbortHandle),
+    /// An upload still being written; the request's id finds it.
+    Upload,
 }
 
 /// One account and its worker.
@@ -317,6 +389,8 @@ pub struct Hub {
     connections: BTreeMap<ConnectionId, Connection>,
     routes: Routes,
     cancels: HashMap<Route, Vec<Cancellable>>,
+    uploads: Arc<UploadStore>,
+    blob_stall: Duration,
     notify: Arc<Notify>,
     inputs: mpsc::Sender<Input>,
 }
@@ -330,6 +404,8 @@ pub fn start(
 ) -> Result<(HubHandle, tokio::task::JoinHandle<()>), StartError> {
     data.ensure().map_err(StartError)?;
     let ids = data.accounts().map_err(StartError)?;
+    let uploads =
+        Arc::new(UploadStore::open(&data.uploads_dir(), config.uploads).map_err(StartError)?);
     let notify = Arc::new(Notify::new());
     let (inputs, received) = mpsc::channel(INPUT_QUEUE);
     let mut hub = Hub {
@@ -340,6 +416,8 @@ pub fn start(
         connections: BTreeMap::new(),
         routes: Routes::default(),
         cancels: HashMap::new(),
+        uploads: uploads.clone(),
+        blob_stall: config.blob_stall,
         notify: notify.clone(),
         inputs: inputs.clone(),
     };
@@ -352,9 +430,16 @@ pub fn start(
         notify,
         next_connection: Arc::new(AtomicU64::new(1)),
         queue: config.queue,
+        uploads,
     };
     let task = tokio::spawn(hub.run(received));
     Ok((handle, task))
+}
+
+/// How often the hub looks for expired uploads: often enough that one
+/// outlives its expiry by at most a quarter of it, at most once a minute.
+fn sweep_every(expiry: Duration) -> Duration {
+    (expiry / 4).clamp(Duration::from_millis(10), Duration::from_secs(60))
 }
 
 /// A waker that has the hub look for this worker's events.
@@ -408,6 +493,8 @@ impl Hub {
     async fn run(mut self, mut inputs: mpsc::Receiver<Input>) {
         let notify = self.notify.clone();
         let mut poll = POLL_WITHOUT_WAKER.map(tokio::time::interval);
+        let mut sweep = tokio::time::interval(sweep_every(self.uploads.limits().expiry));
+        sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let tick = async {
                 match poll.as_mut() {
@@ -429,6 +516,7 @@ impl Hub {
                 },
                 () = notify.notified() => self.relay(),
                 () = tick => self.relay(),
+                _ = sweep.tick() => self.expire_uploads(),
             }
         }
         self.shutdown().await;
@@ -450,6 +538,7 @@ impl Hub {
                 connection,
                 device,
                 queue,
+                blobs,
                 task,
                 start,
                 registered,
@@ -460,6 +549,7 @@ impl Hub {
                     Connection {
                         device,
                         queue,
+                        blobs,
                         task,
                     },
                 );
@@ -483,6 +573,8 @@ impl Hub {
                 let _ = registered.send(());
             }
             Input::Frame(connection, frame) => self.frame(connection, frame),
+            Input::Uploaded(connection, written) => self.uploaded(connection, written),
+            Input::Fetched { route, outcome } => self.fetched(route, outcome),
             Input::Closed(connection) => {
                 if self.connections.contains_key(&connection) {
                     log::info!("connection {connection} closed");
@@ -579,8 +671,27 @@ impl Hub {
             );
         }
         self.routes.forget_connection(connection);
-        self.cancels
-            .retain(|route, _| route.connection != connection);
+        let gone: Vec<Route> = self
+            .cancels
+            .keys()
+            .filter(|route| route.connection == connection)
+            .copied()
+            .collect();
+        for route in gone {
+            for cancellable in self.cancels.remove(&route).unwrap_or_default() {
+                if let Cancellable::Fetch(task) = cancellable {
+                    task.abort();
+                }
+            }
+        }
+        let partial = self.uploads.discard_partial(connection);
+        if !partial.is_empty() {
+            log::debug!(
+                "connection {connection}: {} unfinished uploads discarded",
+                partial.len()
+            );
+            tokio::spawn(remove_dirs(partial));
+        }
         for slot in self.accounts.values_mut() {
             if slot.linking == Some(connection) {
                 slot.linking = None;
@@ -601,13 +712,25 @@ impl Hub {
                     connection,
                     request: cancel.id,
                 };
+                let mut answer = false;
                 for cancellable in self.cancels.remove(&route).unwrap_or_default() {
                     match cancellable {
                         Cancellable::Flag(flag) => flag.store(true, Ordering::SeqCst),
                         Cancellable::Gate { gate, .. } => {
                             gate.cancel();
                         }
+                        Cancellable::Fetch(task) => {
+                            task.abort();
+                            answer = true;
+                        }
+                        Cancellable::Upload => {
+                            tokio::spawn(remove_dirs(self.uploads.cancel(connection, cancel.id)));
+                            answer = true;
+                        }
                     }
+                }
+                if answer {
+                    self.reply(route, ReplyBody::Cancelled);
                 }
             }
             Frame::Ping(ping) => self.deliver(connection, Frame::Pong(Pong { seq: ping.seq })),
@@ -628,11 +751,20 @@ impl Hub {
         }
     }
 
-    fn request(&mut self, connection: ConnectionId, mut request: Request) {
+    fn request(&mut self, connection: ConnectionId, request: Request) {
         let route = Route {
             connection,
             request: request.id,
         };
+        let Request { id, account, body } = request;
+        let body = match body {
+            RequestBody::Blob(blob) => {
+                self.blob_request(route, account, blob);
+                return;
+            }
+            body => body,
+        };
+        let mut request = Request { id, account, body };
         if let RequestBody::Action(action) = &request.body
             && action.is_server_wide()
         {
@@ -670,8 +802,12 @@ impl Hub {
         let Some(slot) = self.accounts.get_mut(&id) else {
             return;
         };
+        let device = self
+            .connections
+            .get(&connection)
+            .map(|link| link.device.clone());
         let converted = {
-            let mut uploads = NoUploads;
+            let mut uploads = self.uploads.view(device.as_ref());
             let mut files = ServerFiles {
                 account: &remote,
                 blobs: &mut slot.blobs,
@@ -715,6 +851,185 @@ impl Hub {
                 }
                 slot.backend.send(command);
             }
+        }
+    }
+
+    /// Answers a request about a file: opens an upload, or starts a
+    /// download.
+    fn blob_request(
+        &mut self,
+        route: Route,
+        account: Option<RemoteAccountId>,
+        request: BlobRequest,
+    ) {
+        match request {
+            BlobRequest::Upload { name, size } => {
+                if account.is_some() {
+                    self.reply(route, ReplyBody::Failed(RequestFailure::WrongScope));
+                    return;
+                }
+                let Some(device) = self
+                    .connections
+                    .get(&route.connection)
+                    .map(|link| link.device.clone())
+                else {
+                    return;
+                };
+                let opened = self.uploads.begin(
+                    &device,
+                    route.connection,
+                    route.request,
+                    &name,
+                    size,
+                    Instant::now(),
+                );
+                match opened {
+                    Ok(upload) => {
+                        self.cancels
+                            .entry(route)
+                            .or_default()
+                            .push(Cancellable::Upload);
+                        self.reply(route, ReplyBody::UploadReady { upload });
+                    }
+                    Err(failure) => {
+                        log::info!(
+                            "connection {}: an upload of {size} bytes was refused: {failure:?}",
+                            route.connection
+                        );
+                        self.reply(route, ReplyBody::Failed(failure));
+                    }
+                }
+            }
+            BlobRequest::Fetch { blob } => {
+                if let Err(failure) = self.fetch(route, account, blob) {
+                    log::debug!(
+                        "connection {}: a fetch was refused: {failure:?}",
+                        route.connection
+                    );
+                    self.reply(route, ReplyBody::Failed(failure));
+                }
+            }
+        }
+    }
+
+    /// Starts streaming the file `blob` names to the connection that asked.
+    fn fetch(
+        &mut self,
+        route: Route,
+        account: Option<RemoteAccountId>,
+        blob: BlobRef,
+    ) -> Result<(), RequestFailure> {
+        let remote = account.ok_or(RequestFailure::WrongScope)?;
+        let id = AccountId::parse(&remote.0).ok_or(RequestFailure::UnknownAccount)?;
+        let slot = self
+            .accounts
+            .get(&id)
+            .filter(|slot| !slot.removing)
+            .ok_or(RequestFailure::UnknownAccount)?;
+        if blob.account != remote {
+            return Err(RequestFailure::UnknownBlob);
+        }
+        let path = slot
+            .blobs
+            .resolve(&blob)
+            .ok_or(RequestFailure::UnknownBlob)?;
+        let roots = blobs::roots(&slot.dirs);
+        let Some(link) = self.connections.get(&route.connection) else {
+            return Ok(());
+        };
+        let running = self
+            .cancels
+            .iter()
+            .filter(|(known, _)| known.connection == route.connection)
+            .flat_map(|(_, waiting)| waiting)
+            .filter(|cancellable| matches!(cancellable, Cancellable::Fetch(_)))
+            .count();
+        if running >= MAX_FETCHES {
+            return Err(RequestFailure::Busy);
+        }
+        let sink = link.blobs.clone();
+        let inputs = self.inputs.clone();
+        let stall = self.blob_stall;
+        let task = tokio::spawn(async move {
+            let outcome = blobs::stream(route.request.0, path, roots, sink, stall).await;
+            let _ = inputs.send(Input::Fetched { route, outcome }).await;
+        });
+        self.cancels
+            .entry(route)
+            .or_default()
+            .push(Cancellable::Fetch(task.abort_handle()));
+        log::debug!(
+            "connection {}: fetching a blob of account {id}",
+            route.connection
+        );
+        Ok(())
+    }
+
+    /// A download ended: a failure answers its request, a stalled client is
+    /// disconnected. One that was cancelled was answered then.
+    fn fetched(&mut self, route: Route, outcome: Result<(), FetchEnd>) {
+        if !self.take_cancellable(route, |known| matches!(known, Cancellable::Fetch(_))) {
+            return;
+        }
+        match outcome {
+            Ok(()) | Err(FetchEnd::Closed) => {}
+            Err(FetchEnd::Failed(failure)) => {
+                log::debug!(
+                    "connection {}: a fetch failed: {failure:?}",
+                    route.connection
+                );
+                self.reply(route, ReplyBody::Failed(failure));
+            }
+            Err(FetchEnd::Stalled) => {
+                log::warn!(
+                    "connection {} took no blob chunk for too long and was disconnected",
+                    route.connection
+                );
+                self.disconnect(route.connection);
+            }
+        }
+    }
+
+    /// A connection's upload is whole, or was discarded: answer the request
+    /// that opened it.
+    fn uploaded(&mut self, connection: ConnectionId, written: Written) {
+        let (request, body) = match written {
+            Written::Complete { request, upload } => (request, ReplyBody::Uploaded { upload }),
+            Written::Failed { request, .. } => {
+                (request, ReplyBody::Failed(RequestFailure::UploadBroken))
+            }
+            Written::More | Written::Unknown => return,
+        };
+        let route = Route {
+            connection,
+            request,
+        };
+        if self.take_cancellable(route, |known| matches!(known, Cancellable::Upload)) {
+            self.reply(route, body);
+        }
+    }
+
+    /// Removes what `which` matches from `route`'s cancellables; whether
+    /// there was any.
+    fn take_cancellable(&mut self, route: Route, which: impl Fn(&Cancellable) -> bool) -> bool {
+        let Some(waiting) = self.cancels.get_mut(&route) else {
+            return false;
+        };
+        let before = waiting.len();
+        waiting.retain(|known| !which(known));
+        let taken = waiting.len() != before;
+        if waiting.is_empty() {
+            self.cancels.remove(&route);
+        }
+        taken
+    }
+
+    /// Discards the uploads nobody used for the store's expiry.
+    fn expire_uploads(&mut self) {
+        let expired = self.uploads.expire(Instant::now());
+        if !expired.is_empty() {
+            log::debug!("{} uploads expired", expired.len());
+            tokio::spawn(remove_dirs(expired));
         }
     }
 
@@ -789,7 +1104,7 @@ impl Hub {
         let removed = matches!(event, Event::AccountRemoved);
         let remote = slot.remote.clone();
         let converted = {
-            let mut uploads = NoUploads;
+            let mut uploads = self.uploads.view(None);
             let mut files = ServerFiles {
                 account: &remote,
                 blobs: &mut slot.blobs,

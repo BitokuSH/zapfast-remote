@@ -110,6 +110,12 @@ impl DataDir {
         self.dirs.state.join("server")
     }
 
+    /// The folder of the files desktops upload ([`UploadStore`](super::uploads::UploadStore)),
+    /// emptied at every start.
+    pub fn uploads_dir(&self) -> PathBuf {
+        self.dirs.cache.join("server").join("uploads")
+    }
+
     /// Creates the state and cache folders, private to the server's user.
     pub fn ensure(&self) -> std::io::Result<()> {
         self.dirs.ensure()
