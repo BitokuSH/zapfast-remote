@@ -394,6 +394,131 @@ rename are std's on macOS and Windows, compiled for Linux only.
   worker's existing download and cache code.
 - Upload store with expiry and a size cap.
 
+#### Step 2.5 outcome
+
+Desktops can now fetch the files the server's events name and upload the
+files their actions send. Both are requests the hub answers itself; no
+worker sees them.
+
+- Wire: `RequestBody::Blob(BlobRequest)`, with `Fetch { blob }` (the
+  request names the blob's account) and `Upload { name, size }`
+  (server-wide). New replies `UploadReady { upload }` and `Uploaded {
+  upload }`, and new `RequestFailure`s `BlobGone`, `TooLarge`, `StoreFull`,
+  `UploadBroken` and `Busy`. Conversion refuses a blob request as
+  server-wide, reply routing drops the hub's own answers, and the wire test
+  lists the two replies as the wire's own.
+- Downloads (`server/blobs.rs`): the hub resolves the blob in the account's
+  table of published files (`files.rs`, filled only by the worker's
+  events), so a client names a blob, never a path. A task of its own then
+  resolves the path on disk (links and `..` included) and serves it only if
+  it lies inside the account's cache folder or its saved stickers; the
+  session, the archive, another account's files and folders are refused as
+  `UnknownBlob`, a file gone from disk is `BlobGone`. It reads one
+  `BLOB_CHUNK` (256 KiB) at a time into the connection's blob queue
+  (`BLOB_QUEUE`, 4 chunks), whose chunks carry the request id as their
+  stream and the file's length, so offset over total is the progress and
+  the chunk reaching the total is the last; an empty file is one empty
+  chunk. At most `MAX_FETCHES` (8) run per connection, else `Busy`. A
+  `Cancel` aborts the task and answers `Cancelled`; chunks already queued
+  may still arrive. Media not downloaded yet has no blob: the client sends
+  the existing `Download` (or `DownloadMotion`, `FetchAvatar`,
+  `FetchStatusMedia`) first, as ADR-008 now notes; nothing in the
+  worker's download code changed.
+- Slow consumers: the connection's task sends a chunk only after every
+  control frame already waiting, so replies, notices and pongs overtake a
+  download, and a download waits on its bounded queue instead of filling
+  the control queue, so the file is read only as fast as the client takes
+  it and at most one queue of chunks is in memory. The slow consumer policy
+  stays: a client that reads nothing fills its control queue with what else
+  it is sent and is disconnected, and a download whose chunk waits
+  `BLOB_STALL` (60 s) disconnects its connection as too slow. Other
+  connections are never held up, since the hub never waits on one.
+- Uploads (`server/uploads.rs`): `cache/server/uploads/` in the data
+  directory (`DataDir::uploads_dir`), emptied and made 0700 at every start,
+  since no upload id outlives the process. `Upload` reserves its size up
+  front: at most 2 GiB a file (`MAX_UPLOAD`, WhatsApp's document limit and
+  the size `attachment_deadline` is reckoned for; the app has no other
+  sending limit, the 64 MiB one is for automatic downloads), 4 GiB and 1,024
+  uploads in all, else `TooLarge` or `StoreFull`. The connection's task
+  writes the chunks, in order, from offset 0, each naming the size, into
+  `<id>/<name>` (folder 0700, file 0600, created on the first chunk),
+  flushing each and syncing the last, then the hub answers `Uploaded`. The
+  name keeps only its last component, control characters become `_`, and
+  it is cut to 200 bytes keeping the extension (`file` if nothing is left),
+  since a document is sent under its file name. A chunk out of order, past
+  the size or without it, or a failed write discards the upload with
+  `UploadBroken`; a chunk naming no upload of the connection's is dropped.
+  The table is shared by the hub and the connections' tasks behind a mutex
+  held only to look up and update entries, never across file I/O, the one
+  lock in the hub.
+- Actions resolve an `UploadId` through the store (`UploadedFiles`) only
+  for the device that uploaded it and only once whole; the uploading
+  device's other connections may name it, another device gets
+  `UnknownUpload`. A refused send's files map back to their uploads. An
+  upload expires after an hour (`UPLOAD_EXPIRY`) with no chunk written and
+  no action naming it; the hub sweeps every quarter of the expiry, at most
+  once a minute. Closing a connection discards its unfinished uploads, and
+  a `Cancel` of the `Upload` request discards it and answers `Cancelled`.
+  `HubConfig` gained `uploads` (`UploadLimits`) and `blob_stall` for tests.
+- Logs carry connection, upload and account numbers, sizes and failure
+  kinds; never a file name, path, chat or message.
+- No new dependency: tokio's `fs` and `io-util` were already enabled.
+  `cargo tree --locked -e normal --prefix none | sort -u` lists 829 lines
+  for the default build and 479 for the server build;
+  `check-dependency-sources.py` passes.
+
+Tests (fixture files in a temporary data directory, fixture names, no
+media): in the hub over loopback, a blob streams in three chunks with
+offsets 0, 256 KiB and 512 KiB and reassembles byte for byte to the asker
+only, and an empty file is one empty chunk; an unpublished blob, a blob
+asked under another account, no account and an unknown account are
+refused, and a published file deleted from disk is `BlobGone`; the
+archive, another account's media, a path climbing out with `..`, a link
+out of the media folder and the media folder itself are each refused with
+no chunk, while a link inside it is served; a cancel mid-download is
+answered `Cancelled`, fewer than all 16 chunks come and the connection
+carries on; while a client with a two-message link reads nothing during a
+4 MiB download, another client gets its pong and a notice within a second,
+and the slow client's notice overtakes every chunk not yet on its link; a
+client that takes no chunk for the stall time is disconnected; an upload
+of 260 KiB comes back as `SendFiles`' path under the upload folder with its
+name and bytes, 0600 in 0700 folders, another device's action naming it
+fails `UnknownUpload` and the same device's second connection may use it;
+uploads over the file and total caps and one naming an account are
+refused; a chunk with a gap breaks the upload; an upload unused past its
+expiry has its folder removed and cannot be named; closing a connection
+removes its partial upload and keeps its finished one; a cancel removes
+an upload and a later chunk goes nowhere; leftovers are removed at start.
+Over real sockets, a fetch and an upload of 512 KiB cross TLS whole. The
+store alone: name cleaning, privacy of folders and files, per-device
+naming, unfinished uploads, the empty file, caps by size, total and count,
+chunks that do not fit, another connection's chunks, discarding on close,
+expiry and naming that keeps an upload, startup cleanup. Wire: every new
+request, reply and failure round-trips through JSON and the codec.
+
+Checked on Linux (x86_64) only: `cargo fmt --all --check`; `cargo clippy
+--locked --all-targets -- -D warnings`, with `--all-features` and with
+`--no-default-features --features server`; `cargo test --locked
+--all-targets` (lib 2892 passed, 25 ignored), with `--all-features` (lib
+3053 passed, 25 ignored) and with `--no-default-features --features server`
+(lib 1320 passed, 7 ignored); `RUSTDOCFLAGS='-D warnings' cargo doc
+--locked --all-features --no-deps`.
+
+Deferred: sending a sticker pack from a desktop (`SendStickerPack`): the
+worker reads packs from its own pack folders, which uploads do not make
+yet, so it still fails `UnknownUpload`. A fetch does not resume from an
+offset, and an upload cannot continue on a new connection; both start
+again. Chunks of a cancelled download already queued still arrive (at most
+the blob queue and the link's buffer). A fetch of media not downloaded
+does not start the download itself; the client sends `Download`. An
+upload's space is reserved for its declared size until it is used up or
+expires, and a file named by an action may be deleted by expiry an hour
+after its last use even if the worker is still sending it (sends copy the
+file into the media cache when they start, so only a send held up for an
+hour is affected). Expired unfinished uploads leave their cancel entry
+until the connection closes. The desktop's side (fetching, caching and
+uploading) is Phase 3. Only Linux was run.
+
 ### 2.6 Packaging for development
 
 - A multi-stage `Dockerfile.server` and a compose example with a named volume

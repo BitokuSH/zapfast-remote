@@ -241,6 +241,10 @@ Status: Proposed
   client, as they are local work on local files.
 - Default: fetch on demand plus the existing automatic rule (pictures on
   arrival, 64 MiB limit).
+- As built (step 2.5): a fetch serves only a file the server already has;
+  for one it has not downloaded yet the client sends the existing
+  `Download` action first, whose broadcast names the blob. Uploads expire
+  after an hour unused.
 
 Open: whether "full copy" should also mirror every attachment ahead of time
 (Q1 below).
