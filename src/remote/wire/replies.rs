@@ -68,6 +68,18 @@ pub enum RequestFailure {
     Unsupported,
     /// The server could not create or remove the account's files.
     Storage,
+    /// The blob's file is no longer on the server's disk.
+    BlobGone,
+    /// The upload is larger than the server takes in one file.
+    TooLarge,
+    /// The server holds as many uploads as it allows; one must finish being
+    /// used or expire first.
+    StoreFull,
+    /// The upload's chunks did not fit it (out of order, past its size), or
+    /// the server could not write them; it was discarded.
+    UploadBroken,
+    /// The connection is already fetching as many blobs as it may.
+    Busy,
 }
 
 wire_enum! {
@@ -88,6 +100,14 @@ wire_enum! {
         Cancelled,
         /// The request was not run.
         Failed(RequestFailure),
+        /// Answers an upload: the id its chunks and the actions name.
+        UploadReady {
+            upload: UploadId,
+        },
+        /// The whole upload is stored; actions may name it now.
+        Uploaded {
+            upload: UploadId,
+        },
 
         // Answers to queries.
         Stars {

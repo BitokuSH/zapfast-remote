@@ -178,8 +178,8 @@ pub enum ConvertError {
     /// The conversion built a value whose class disagrees with the wire body
     /// it came from or went to. A bug in this module.
     Misclassified { name: &'static str },
-    /// A server-wide action or reply, which the hub answers itself and which
-    /// has no `Command` or `Event`.
+    /// A server-wide action or reply, or a blob request, which the hub
+    /// answers itself and which has no `Command` or `Event`.
     ServerWide { name: &'static str },
     /// A path this side cannot name for the wire: a file with no upload, a
     /// server file no blob names.

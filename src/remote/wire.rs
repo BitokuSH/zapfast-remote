@@ -289,6 +289,39 @@ pub enum RequestBody {
     /// Answered from the client's replica from Phase 5, when it stops
     /// crossing the wire.
     Query(QueryBody),
+    /// A file to fetch or to upload (ADR-008), which the hub answers itself.
+    Blob(BlobRequest),
+}
+
+/// A request about a file rather than an account's state (ADR-008). The hub
+/// answers it; no worker sees it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum BlobRequest {
+    /// Streams a file the server holds; the request names the blob's
+    /// account. The file comes as blob channel chunks whose `stream` is this
+    /// request's id, in order, each naming the file's length, so `offset`
+    /// over `total` is the progress and the chunk that reaches `total` is the
+    /// last. Control frames overtake chunks still queued. A blob the server
+    /// does not hold fails [`RequestFailure::UnknownBlob`], a file gone from
+    /// the server's disk [`RequestFailure::BlobGone`]. An attachment never
+    /// downloaded has no blob yet: the action that downloads it
+    /// ([`Action::Download`], [`Action::DownloadMotion`]) is answered by a
+    /// broadcast naming its blob. A [`Cancel`] stops the stream and is
+    /// answered [`ReplyBody::Cancelled`]; chunks already queued may still
+    /// arrive before it.
+    Fetch { blob: BlobRef },
+    /// Opens an upload of `size` bytes. Server-wide: the request names no
+    /// account. Answered [`ReplyBody::UploadReady`] with the id the client
+    /// then sends the file under, as blob channel chunks in order from offset
+    /// 0, each naming `size` as the total (an empty file is one empty
+    /// chunk), and [`ReplyBody::Uploaded`] once all of it is stored. Actions
+    /// of the same device may name it until it goes unused for an hour; a
+    /// connection that closes first discards it, and so does a [`Cancel`].
+    Upload {
+        /// The file's name, which a document is sent under. Never logged.
+        name: String,
+        size: u64,
+    },
 }
 
 /// The server's answer to one request, sent only to the connection that

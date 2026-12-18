@@ -9,7 +9,7 @@ use crate::backend::Command;
 use crate::model::Gif;
 use crate::remote::classify::{CommandClass, command_class, command_name};
 use crate::remote::wire::{
-    Action, GifChoice, QueryBody, Request, RequestBody, Secret, StickerFile, UploadId,
+    Action, BlobRequest, GifChoice, QueryBody, Request, RequestBody, Secret, StickerFile, UploadId,
 };
 
 /// The request a command the window sent becomes, on the client. A cancel
@@ -32,6 +32,7 @@ pub fn request_body(
     let built = match body {
         RequestBody::Action(_) => CommandClass::Action,
         RequestBody::Query(_) => CommandClass::Query,
+        RequestBody::Blob(_) => return Err(ConvertError::Misclassified { name }),
     };
     if built != class {
         return Err(ConvertError::Misclassified { name });
@@ -49,14 +50,18 @@ pub fn command(
     body: RequestBody,
     files: &mut ServerFiles<'_>,
 ) -> Result<Converted<Command>, ConvertError> {
-    let expected = match body {
-        RequestBody::Action(_) => CommandClass::Action,
-        RequestBody::Query(_) => CommandClass::Query,
-    };
     let mut wiring = Vec::new();
-    let command = match body {
-        RequestBody::Action(action) => from_action(action, files, &mut wiring)?,
-        RequestBody::Query(query) => from_query(query),
+    let (expected, command) = match body {
+        RequestBody::Action(action) => (
+            CommandClass::Action,
+            from_action(action, files, &mut wiring)?,
+        ),
+        RequestBody::Query(query) => (CommandClass::Query, from_query(query)),
+        RequestBody::Blob(blob) => {
+            return Err(ConvertError::ServerWide {
+                name: blob_request_name(&blob),
+            });
+        }
     };
     if command_class(&command) != expected {
         return Err(ConvertError::Misclassified {
@@ -81,6 +86,14 @@ pub fn command_for(
         }
     }
     Ok(converted)
+}
+
+/// The variant name of a blob request, which the hub answers itself.
+fn blob_request_name(request: &BlobRequest) -> &'static str {
+    match request {
+        BlobRequest::Fetch { .. } => "Fetch",
+        BlobRequest::Upload { .. } => "Upload",
+    }
 }
 
 fn upload(

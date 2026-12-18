@@ -884,6 +884,12 @@ fn from_reply(
         }
         ReplyBody::Cancelled => return Err(ConvertError::ServerWide { name: "Cancelled" }),
         ReplyBody::Failed(_) => return Err(ConvertError::ServerWide { name: "Failed" }),
+        ReplyBody::UploadReady { .. } => {
+            return Err(ConvertError::ServerWide {
+                name: "UploadReady",
+            });
+        }
+        ReplyBody::Uploaded { .. } => return Err(ConvertError::ServerWide { name: "Uploaded" }),
 
         ReplyBody::Stars { chat, ids } => Event::Stars { chat, ids },
         ReplyBody::ChatHits {

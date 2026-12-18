@@ -1649,6 +1649,23 @@ fn server_wide_bodies_have_no_command_or_event() {
         let error = Command::try_from(RequestBody::Action(action)).unwrap_err();
         assert!(matches!(error, ConvertError::ServerWide { .. }), "{error}");
     }
+    for blob in [
+        wire::BlobRequest::Fetch {
+            blob: BlobRef {
+                account: RemoteAccountId("1".into()),
+                chat: None,
+                id: "fixture".into(),
+                kind: wire::BlobKind::Sticker,
+            },
+        },
+        wire::BlobRequest::Upload {
+            name: "fixture.txt".into(),
+            size: 1,
+        },
+    ] {
+        let error = Command::try_from(RequestBody::Blob(blob)).unwrap_err();
+        assert!(matches!(error, ConvertError::ServerWide { .. }), "{error}");
+    }
     for reply in [
         ReplyBody::Accounts {
             accounts: Vec::new(),
@@ -1658,6 +1675,12 @@ fn server_wide_bodies_have_no_command_or_event() {
         },
         ReplyBody::Cancelled,
         ReplyBody::Failed(wire::RequestFailure::UnknownAccount),
+        ReplyBody::UploadReady {
+            upload: UploadId(1),
+        },
+        ReplyBody::Uploaded {
+            upload: UploadId(1),
+        },
     ] {
         let error = Event::try_from(reply).unwrap_err();
         assert!(matches!(error, ConvertError::ServerWide { .. }), "{error}");

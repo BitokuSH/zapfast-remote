@@ -177,7 +177,14 @@ fn every_wire_variant_mirrors_a_classified_variant_or_is_the_wire_s_own() {
         ReplyBody::NAMES,
         EVENTS,
         EventClass::Reply,
-        &["Accounts", "AccountAdded", "Cancelled", "Failed"],
+        &[
+            "Accounts",
+            "AccountAdded",
+            "Cancelled",
+            "Failed",
+            "UploadReady",
+            "Uploaded",
+        ],
     );
 }
 
@@ -272,6 +279,55 @@ fn server_wide_requests_round_trip() {
         reply(4, ReplyBody::Cancelled),
     ] {
         round_trip(&frame);
+    }
+}
+
+#[test]
+fn blob_requests_round_trip() {
+    let failures = [
+        RequestFailure::UnknownBlob,
+        RequestFailure::BlobGone,
+        RequestFailure::TooLarge,
+        RequestFailure::StoreFull,
+        RequestFailure::UploadBroken,
+        RequestFailure::Busy,
+    ];
+    let mut frames = vec![
+        request(
+            1,
+            Some(account()),
+            RequestBody::Blob(BlobRequest::Fetch {
+                blob: blob(BlobKind::Attachment),
+            }),
+        ),
+        request(
+            2,
+            None,
+            RequestBody::Blob(BlobRequest::Upload {
+                name: "fixture.pdf".into(),
+                size: 300 * 1024,
+            }),
+        ),
+        reply(
+            2,
+            ReplyBody::UploadReady {
+                upload: UploadId(7),
+            },
+        ),
+        reply(
+            2,
+            ReplyBody::Uploaded {
+                upload: UploadId(7),
+            },
+        ),
+    ];
+    frames.extend(
+        failures
+            .into_iter()
+            .map(|failure| reply(1, ReplyBody::Failed(failure))),
+    );
+    for frame in &frames {
+        round_trip(frame);
     }
 }
 
