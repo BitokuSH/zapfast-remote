@@ -1,0 +1,414 @@
+//! The listener on real sockets on 127.0.0.1, dialed by the client's own
+//! connector. The workers are recording stand-ins, the accounts empty
+//! folders in a temporary data directory, and every device id and key a
+//! fixture.
+
+use std::ffi::OsString;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use super::*;
+use crate::backend::{Backend, Command, Event, Waker};
+use crate::model::AccountId;
+use crate::paths::AccountDirs;
+use crate::remote::connector::{self, ConnectError, Connection};
+use crate::remote::server::devices::{Admitted, NoDevices};
+use crate::remote::server::{DataDir, Engine, HubConfig};
+use crate::remote::tls::Fingerprint;
+use crate::remote::websocket::MAX_MESSAGE;
+use crate::remote::wire::{
+    Action, DeviceAuth, DeviceId, Ping, Pong, Reply, ReplyBody, Request, RequestBody, RequestId,
+    Secret, Side,
+};
+
+/// How long a test waits for something that must happen.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+const DEVICE: &str = "desk-fixture";
+const KEY: &str = "device-key-fixture";
+const REVOKED: &str = "revoked-fixture";
+
+/// Workers that record and never speak.
+#[derive(Default)]
+struct Silent {
+    kept: Mutex<Vec<(UnboundedReceiver<Command>, std::sync::mpsc::Sender<Event>)>>,
+}
+
+impl Engine for Silent {
+    fn start(&self, _dirs: &AccountDirs, _waker: Waker) -> Backend {
+        let (backend, inbox, events) = Backend::recording_with_events();
+        self.kept.lock().unwrap().push((inbox, events));
+        backend
+    }
+
+    fn key_identity(&self, _dirs: &AccountDirs) -> Option<String> {
+        None
+    }
+
+    fn forget_key(&self, _identity: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// One paired device, one revoked.
+struct Fixture;
+
+impl DeviceVerifier for Fixture {
+    fn verify(&self, auth: &DeviceAuth, _peer: SocketAddr) -> Result<Admitted, Refusal> {
+        match auth {
+            DeviceAuth::Device { device_id, key } if device_id.0 == DEVICE => {
+                if key.expose() == KEY {
+                    Ok(Admitted {
+                        device: device_id.clone(),
+                        issued_key: None,
+                    })
+                } else {
+                    Err(Refusal::UnknownDevice)
+                }
+            }
+            DeviceAuth::Device { device_id, .. } if device_id.0 == REVOKED => Err(Refusal::Revoked),
+            DeviceAuth::Device { .. } => Err(Refusal::UnknownDevice),
+            DeviceAuth::Pairing { .. } => Err(Refusal::BadPairingCode),
+        }
+    }
+}
+
+struct Server {
+    data: DataDir,
+    hub: HubHandle,
+    listening: Listening,
+    fingerprint: Fingerprint,
+    _engine: Arc<Silent>,
+    _root: Option<tempfile::TempDir>,
+}
+
+impl Server {
+    async fn start() -> Self {
+        Self::with(ListenerConfig::default(), Arc::new(Fixture)).await
+    }
+
+    async fn with(config: ListenerConfig, verifier: Arc<dyn DeviceVerifier>) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let mut server = Self::on(DataDir::at(root.path()), config, verifier).await;
+        server._root = Some(root);
+        server
+    }
+
+    /// A server over `data`, whose account 1 is made if missing.
+    async fn on(data: DataDir, config: ListenerConfig, verifier: Arc<dyn DeviceVerifier>) -> Self {
+        data.account(&AccountId("1".into())).ensure().unwrap();
+        let engine = Arc::new(Silent::default());
+        let (hub, _task) =
+            crate::remote::server::start(data.clone(), engine.clone(), HubConfig::default())
+                .unwrap();
+        let (identity, _) = Identity::load_or_create(&data.identity_dir()).unwrap();
+        let listening = listen("127.0.0.1:0", &identity, hub.clone(), verifier, config)
+            .await
+            .unwrap();
+        Self {
+            data,
+            hub,
+            listening,
+            fingerprint: identity.fingerprint(),
+            _engine: engine,
+            _root: None,
+        }
+    }
+
+    fn address(&self) -> String {
+        self.listening.local_addr().to_string()
+    }
+
+    async fn connect(&self, hello: Hello) -> Result<(Connection, Welcome), ConnectError> {
+        connector::connect(&self.address(), self.fingerprint, hello).await
+    }
+
+    async fn stop(self) -> DataDir {
+        self.listening.stop();
+        self.hub.shutdown().await;
+        self.data
+    }
+}
+
+fn hello(device: &str, key: &str) -> Hello {
+    Hello::new(
+        "test",
+        DeviceAuth::Device {
+            device_id: DeviceId(device.into()),
+            key: Secret::new(key),
+        },
+        crate::i18n::Locale::default(),
+        None,
+    )
+}
+
+fn paired() -> Hello {
+    hello(DEVICE, KEY)
+}
+
+async fn send(link: &mut Connection, frame: Frame) {
+    link.send(super::frame(frame)).await.unwrap();
+}
+
+async fn next_frame(link: &mut Connection) -> Frame {
+    match tokio::time::timeout(PATIENCE, link.receive())
+        .await
+        .expect("a frame arrives")
+        .expect("the connection is open")
+    {
+        Message::Frame { frame, .. } => frame,
+        Message::Blob(_) => panic!("a frame, not a blob chunk"),
+    }
+}
+
+/// Waits for the server to close the connection.
+async fn closed(link: &mut Connection) -> TransportError {
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            match link.receive().await {
+                Ok(_) => continue,
+                Err(error) => return error,
+            }
+        }
+    })
+    .await
+    .expect("the server closes the connection")
+}
+
+#[tokio::test]
+async fn a_paired_device_is_welcomed_and_reaches_the_hub() {
+    let server = Server::start().await;
+    let (mut link, welcome) = server.connect(paired()).await.unwrap();
+    assert_eq!(welcome.protocol, crate::remote::PROTOCOL_VERSION);
+    assert_eq!(welcome.device_id, DeviceId(DEVICE.into()));
+    assert!(welcome.device_key.is_none());
+    let accounts: Vec<&str> = welcome
+        .accounts
+        .iter()
+        .map(|summary| summary.account.0.as_str())
+        .collect();
+    assert_eq!(accounts, ["1"]);
+
+    send(
+        &mut link,
+        Frame::Request(Request {
+            id: RequestId(4),
+            account: None,
+            body: RequestBody::Action(Action::ListAccounts),
+        }),
+    )
+    .await;
+    match next_frame(&mut link).await {
+        Frame::Reply(Reply {
+            id: RequestId(4),
+            body: ReplyBody::Accounts { accounts },
+        }) => assert_eq!(accounts.len(), 1),
+        other => panic!("the accounts, not {other:?}"),
+    }
+    send(&mut link, Frame::Ping(Ping { seq: 9 })).await;
+    assert!(matches!(
+        next_frame(&mut link).await,
+        Frame::Pong(Pong { seq: 9 })
+    ));
+    link.close().await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn the_client_refuses_a_certificate_it_did_not_pin() {
+    let server = Server::start().await;
+    let other = Server::start().await;
+    for pinned in [Fingerprint([0; 32]), other.fingerprint] {
+        let refused = connector::connect(&server.address(), pinned, paired()).await;
+        assert!(
+            matches!(refused, Err(ConnectError::WrongCertificate)),
+            "{refused:?}"
+        );
+    }
+    // The pinned one still works.
+    assert!(server.connect(paired()).await.is_ok());
+    server.stop().await;
+    other.stop().await;
+}
+
+#[tokio::test]
+async fn another_protocol_version_is_refused() {
+    let server = Server::start().await;
+    let mut newer = paired();
+    newer.protocol = crate::remote::PROTOCOL_VERSION + 1;
+    match server.connect(newer).await {
+        Err(ConnectError::Refused(Refusal::VersionMismatch {
+            server: version,
+            client,
+            update: Side::Server,
+        })) => {
+            assert_eq!(version, crate::remote::PROTOCOL_VERSION);
+            assert_eq!(client, crate::remote::PROTOCOL_VERSION + 1);
+        }
+        other => panic!("a version refusal, not {other:?}"),
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn unknown_and_revoked_devices_are_refused() {
+    let server = Server::start().await;
+    for (hello, expected) in [
+        (hello(DEVICE, "wrong-key-fixture"), "UnknownDevice"),
+        (hello("stranger-fixture", KEY), "UnknownDevice"),
+        (hello(REVOKED, KEY), "Revoked"),
+    ] {
+        match server.connect(hello).await {
+            Err(ConnectError::Refused(refusal)) => {
+                assert_eq!(format!("{refusal:?}"), expected);
+            }
+            other => panic!("{expected}, not {other:?}"),
+        }
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_server_without_devices_admits_nobody() {
+    let server = Server::with(ListenerConfig::default(), Arc::new(NoDevices)).await;
+    assert!(matches!(
+        server.connect(paired()).await,
+        Err(ConnectError::Refused(Refusal::UnknownDevice))
+    ));
+    let pairing = Hello::new(
+        "test",
+        DeviceAuth::Pairing {
+            code: Secret::new("pairing-code-fixture"),
+        },
+        crate::i18n::Locale::default(),
+        Some("fixture desk".into()),
+    );
+    assert!(matches!(
+        server.connect(pairing).await,
+        Err(ConnectError::Refused(Refusal::BadPairingCode))
+    ));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_silent_connection_is_closed_and_heartbeats_keep_one_open() {
+    let config = ListenerConfig {
+        idle: Duration::from_millis(300),
+        handshake: HANDSHAKE_TIMEOUT,
+    };
+    let server = Server::with(config, Arc::new(Fixture)).await;
+
+    let (mut silent, _) = server.connect(paired()).await.unwrap();
+    let started = tokio::time::Instant::now();
+    let (mut beating, _) = server.connect(paired()).await.unwrap();
+    for seq in 0..8 {
+        send(&mut beating, Frame::Ping(Ping { seq })).await;
+        assert!(matches!(
+            next_frame(&mut beating).await,
+            Frame::Pong(Pong { seq: answered }) if answered == seq
+        ));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(closed(&mut silent).await, TransportError::Closed);
+    assert!(started.elapsed() >= Duration::from_millis(300));
+
+    // The one that kept beating is still there.
+    send(&mut beating, Frame::Ping(Ping { seq: 99 })).await;
+    assert!(matches!(
+        next_frame(&mut beating).await,
+        Frame::Pong(Pong { seq: 99 })
+    ));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn an_oversized_message_closes_the_connection() {
+    let server = Server::start().await;
+    let (mut link, _) = server.connect(paired()).await.unwrap();
+    // The server may hang up before it has all of it.
+    let _ = link.send_raw(vec![0u8; MAX_MESSAGE + 1]).await;
+    assert_eq!(closed(&mut link).await, TransportError::Closed);
+
+    // The server itself carries on.
+    let (mut fresh, _) = server.connect(paired()).await.unwrap();
+    send(&mut fresh, Frame::Ping(Ping { seq: 1 })).await;
+    assert!(matches!(
+        next_frame(&mut fresh).await,
+        Frame::Pong(Pong { seq: 1 })
+    ));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn the_certificate_survives_a_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let first = Server::on(
+        DataDir::at(root.path()),
+        ListenerConfig::default(),
+        Arc::new(Fixture),
+    )
+    .await;
+    let pinned = first.fingerprint;
+    let data = first.stop().await;
+
+    let second = Server::on(data, ListenerConfig::default(), Arc::new(Fixture)).await;
+    assert_eq!(second.fingerprint, pinned);
+    assert!(
+        connector::connect(&second.address(), pinned, paired())
+            .await
+            .is_ok()
+    );
+    second.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_shared_identity_file_stops_the_listener() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let data = DataDir::at(root.path());
+    Identity::load_or_create(&data.identity_dir()).unwrap();
+    let path = data
+        .identity_dir()
+        .join(super::super::identity::IDENTITY_FILE);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        Identity::load_or_create(&data.identity_dir()).unwrap_err(),
+        IdentityError::OpenToOthers { mode: 0o644 }
+    );
+}
+
+#[test]
+fn the_listen_flag_names_the_address() {
+    let args = |list: &[&str]| -> Vec<OsString> { list.iter().map(OsString::from).collect() };
+    assert_eq!(
+        listen_address(args(&["--data-dir", "/srv/zapfast"])),
+        Ok(default_address())
+    );
+    assert_eq!(
+        listen_address(args(&["--listen", "127.0.0.1:9000"])),
+        Ok("127.0.0.1:9000".to_owned())
+    );
+    assert_eq!(
+        listen_address(args(&["--data-dir", "x", "--listen=[::]:9000"])),
+        Ok("[::]:9000".to_owned())
+    );
+    assert_eq!(
+        listen_address(args(&["--listen"])),
+        Err(ListenError::MissingValue)
+    );
+    assert_eq!(
+        listen_address(args(&["--listen="])),
+        Err(ListenError::MissingValue)
+    );
+    assert_eq!(default_address(), "0.0.0.0:47130");
+}
+
+#[test]
+fn listen_errors_name_no_address() {
+    let shown = ListenError::Bind(std::io::ErrorKind::AddrInUse).to_string();
+    assert!(!shown.contains("127.0.0.1"), "{shown}");
+}

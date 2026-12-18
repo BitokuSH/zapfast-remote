@@ -2,7 +2,7 @@
 //! what goes from one to the other.
 //!
 //! One task owns all of it, so nothing here is locked. Connections arrive
-//! already authenticated (the listener and its handshake are step 2.3) and
+//! already authenticated ([`listener`](super::listener)) and
 //! each gets a task of its own that reads its frames into the hub and writes
 //! its bounded queue out. The hub never waits on a client: a frame for a
 //! connection whose queue is full disconnects that connection, and the client
