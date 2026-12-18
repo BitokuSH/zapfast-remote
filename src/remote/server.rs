@@ -1,6 +1,6 @@
 //! The server's side of remote mode (Phase 2): the hub that runs every
 //! account's worker and serves the desktops connected to it, and the data
-//! directory it keeps them in.
+//! directory it keeps them in, with the server's TLS identity.
 //!
 //! The protocol is private to ZapFast's own desktop app (ADR-001): nothing
 //! here is an API for other programs, and no part of the server reads,
@@ -12,6 +12,7 @@ pub mod data;
 pub mod engine;
 pub mod files;
 pub mod hub;
+pub mod identity;
 pub mod routes;
 
 #[cfg(test)]
@@ -20,6 +21,7 @@ mod tests;
 pub use data::DataDir;
 pub use engine::{Engine, WhatsApp};
 pub use hub::{Hub, HubConfig, HubHandle, OUTGOING_QUEUE, start};
+pub use identity::Identity;
 
 /// A connection to the hub, numbered from one in the order they attach.
 /// Safe to log: it names no device key or address.

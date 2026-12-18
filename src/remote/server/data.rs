@@ -1,8 +1,9 @@
 //! The server's data directory (ADR-013): the desktop's layout under one
 //! folder, `state/accounts/<id>/` for each account's session, archive and
 //! stickers and `cache/accounts/<id>/` for its media and avatars, made by the
-//! same [`AppDirs`] the desktop uses. The archive keys stay outside it, in
-//! the key file `ZAPFAST_KEY_FILE` names.
+//! same [`AppDirs`] the desktop uses, plus `state/server/` for the server's
+//! TLS identity. The archive keys stay outside it, in the key file
+//! `ZAPFAST_KEY_FILE` names.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -100,6 +101,12 @@ impl DataDir {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The folder of the server's own files: its TLS identity
+    /// ([`Identity`](super::Identity)).
+    pub fn identity_dir(&self) -> PathBuf {
+        self.dirs.state.join("server")
     }
 
     /// Creates the state and cache folders, private to the server's user.
