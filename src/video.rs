@@ -1397,8 +1397,8 @@ pub(crate) fn rgb_image(
     size: (usize, usize),
     out: (usize, usize),
     turns: u8,
-) -> ColorImage {
-    convert(
+) -> crate::model::Rgba {
+    convert_rgba(
         &Planes {
             y,
             u,
@@ -1466,6 +1466,11 @@ struct Planes<'a> {
 /// one; when scaling, luma is averaged over the first two by two source
 /// pixels each output pixel covers, which keeps downscaled edges smooth.
 fn convert(planes: &Planes<'_>, out: (usize, usize), turns: u8) -> ColorImage {
+    convert_rgba(planes, out, turns).into()
+}
+
+/// [`convert`], as the pixels the engine hands over.
+fn convert_rgba(planes: &Planes<'_>, out: (usize, usize), turns: u8) -> crate::model::Rgba {
     let (width, height) = planes.size;
     let (out_width, out_height) = out;
     let turned = if turns % 2 == 1 {
@@ -1474,7 +1479,7 @@ fn convert(planes: &Planes<'_>, out: (usize, usize), turns: u8) -> ColorImage {
         [out_width, out_height]
     };
     let scaling = out != planes.size;
-    let mut pixels = vec![egui::Color32::BLACK; out_width * out_height];
+    let mut pixels = vec![[0, 0, 0, 255]; out_width * out_height];
     for oy in 0..out_height {
         let sy = (oy * height / out_height).min(height - 1);
         let below = if scaling {
@@ -1501,10 +1506,14 @@ fn convert(planes: &Planes<'_>, out: (usize, usize), turns: u8) -> ColorImage {
                 3 => (oy, out_width - 1 - ox),
                 _ => (ox, oy),
             };
-            pixels[ty * turned[0] + tx] = rgb(y as i32, i32::from(u[sx / 2]), i32::from(v[sx / 2]));
+            pixels[ty * turned[0] + tx] =
+                rgb(y as i32, i32::from(u[sx / 2]), i32::from(v[sx / 2])).to_array();
         }
     }
-    ColorImage::new(turned, pixels)
+    crate::model::Rgba {
+        size: turned,
+        pixels,
+    }
 }
 
 /// One limited-range BT.601 pixel in RGB.

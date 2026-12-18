@@ -1815,7 +1815,10 @@ mod tests {
         );
 
         // A member's picture reaches the window under their chat id, and turns their tile.
-        let image = std::sync::Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::BLACK));
+        let image = std::sync::Arc::new(crate::model::Rgba {
+            size: [2, 2],
+            pixels: vec![[0, 0, 0, 255]; 4],
+        });
         worker.call_frame(VideoTick::RemoteFrom {
             sender: "200000000000001:5@lid".parse().unwrap(),
             image,

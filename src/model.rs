@@ -2213,6 +2213,52 @@ pub struct DecodedImage {
     pub bytes: Vec<u8>,
 }
 
+/// A picture as premultiplied RGBA pixels, row by row from the top, the
+/// layout egui uploads: the engine hands pictures to the window in this, so
+/// it needs no egui, and the window takes the pixels without converting them.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Rgba {
+    /// Width and height in pixels.
+    pub size: [usize; 2],
+    pub pixels: Vec<[u8; 4]>,
+}
+
+impl Rgba {
+    /// One straight-alpha pixel premultiplied by its alpha, rounding as egui does.
+    pub fn premultiply([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+        let times = |value: u8| {
+            let product = u16::from(value) * u16::from(a) + 128;
+            ((product + (product >> 8)) >> 8) as u8
+        };
+        match a {
+            0 => [0; 4],
+            255 => [r, g, b, a],
+            _ => [times(r), times(g), times(b), a],
+        }
+    }
+}
+
+impl std::fmt::Debug for Rgba {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rgba")
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "gui")]
+impl From<Rgba> for egui::ColorImage {
+    /// Reuses the pixels' allocation: a `[u8; 4]` and a `Color32` share a layout.
+    fn from(image: Rgba) -> Self {
+        let pixels = image
+            .pixels
+            .into_iter()
+            .map(|[r, g, b, a]| egui::Color32::from_rgba_premultiplied(r, g, b, a))
+            .collect();
+        egui::ColorImage::new(image.size, pixels)
+    }
+}
+
 /// Contact names from app-state sync and message push names.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Contact {
@@ -5062,5 +5108,42 @@ mod tests {
         assert_eq!(listed.links.len(), MEDIA_LIST_LIMIT, "cut to what is shown");
         assert!(listed.links_truncated, "600 addresses do not fit");
         assert!(!listed.media_truncated && !listed.docs_truncated);
+    }
+}
+
+#[cfg(all(test, feature = "gui"))]
+mod rgba_tests {
+    use super::Rgba;
+
+    /// Premultiplying matches egui for every colour and alpha, so a picture
+    /// the engine prepares looks as it did when egui prepared it.
+    #[test]
+    fn premultiplying_matches_egui() {
+        for value in 0..=255u8 {
+            for alpha in 0..=255u8 {
+                let ours = Rgba::premultiply([value, value / 2, 255 - value, alpha]);
+                let egui =
+                    egui::Color32::from_rgba_unmultiplied(value, value / 2, 255 - value, alpha)
+                        .to_array();
+                assert_eq!(ours, egui, "{value} at {alpha}");
+            }
+        }
+    }
+
+    /// The window takes the pixels as they are.
+    #[test]
+    fn a_picture_reaches_egui_unchanged() {
+        let image = egui::ColorImage::from(Rgba {
+            size: [2, 1],
+            pixels: vec![[1, 2, 3, 4], [5, 6, 7, 255]],
+        });
+        assert_eq!(image.resolution(), [2, 1]);
+        assert_eq!(
+            image.pixels(),
+            [
+                egui::Color32::from_rgba_premultiplied(1, 2, 3, 4),
+                egui::Color32::from_rgb(5, 6, 7),
+            ]
+        );
     }
 }

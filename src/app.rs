@@ -4363,7 +4363,14 @@ impl App {
                 local,
                 remote,
                 from,
-            } => self.handle_call_video(local, remote, from),
+            } => {
+                let picture = |image| {
+                    std::sync::Arc::new(egui::ColorImage::from(std::sync::Arc::unwrap_or_clone(
+                        image,
+                    )))
+                };
+                self.handle_call_video(local.map(picture), remote.map(picture), from)
+            }
             Event::CallLog(entries) => {
                 self.call_log = entries;
                 self.call_log_loaded = true;
@@ -5503,7 +5510,7 @@ impl App {
                     && matches!(staged.item, Pending::Picture { .. })
                 {
                     staged.preview = Some(std::sync::Arc::new(
-                        image.unwrap_or_else(egui::ColorImage::example),
+                        image.map_or_else(egui::ColorImage::example, egui::ColorImage::from),
                     ));
                 }
             }
@@ -15247,7 +15254,10 @@ mod tests {
         app.apply_backend_event(
             Event::PicturePreviewReady {
                 target,
-                image: Some(egui::ColorImage::example()),
+                image: Some(crate::model::Rgba {
+                    size: [1, 1],
+                    pixels: vec![[0; 4]],
+                }),
             },
             false,
         );
@@ -15266,7 +15276,10 @@ mod tests {
         app.apply_backend_event(
             Event::PicturePreviewReady {
                 target,
-                image: Some(egui::ColorImage::example()),
+                image: Some(crate::model::Rgba {
+                    size: [1, 1],
+                    pixels: vec![[0; 4]],
+                }),
             },
             false,
         );

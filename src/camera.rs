@@ -510,6 +510,7 @@ impl Full {
                     *size,
                     0,
                 )
+                .into()
             }
             #[cfg(any(test, feature = "demo"))]
             Self::Image(image) => (**image).clone(),
@@ -630,7 +631,8 @@ fn view(shared: &Shared, repaint: &egui::Context) {
             size,
             preview,
             0,
-        );
+        )
+        .into();
         *locked(&shared.latest) = Some(Latest {
             preview: std::sync::Arc::new(image),
             full: Full::Yuv {
