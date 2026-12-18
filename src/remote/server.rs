@@ -11,10 +11,15 @@ use std::fmt;
 pub mod data;
 pub mod engine;
 pub mod files;
+pub mod hub;
 pub mod routes;
+
+#[cfg(test)]
+mod tests;
 
 pub use data::DataDir;
 pub use engine::{Engine, WhatsApp};
+pub use hub::{Hub, HubConfig, HubHandle, OUTGOING_QUEUE, start};
 
 /// A connection to the hub, numbered from one in the order they attach.
 /// Safe to log: it names no device key or address.

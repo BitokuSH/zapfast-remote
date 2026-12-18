@@ -66,6 +66,8 @@ pub enum RequestFailure {
     UnknownBlob,
     /// This server cannot run it.
     Unsupported,
+    /// The server could not create or remove the account's files.
+    Storage,
 }
 
 wire_enum! {
