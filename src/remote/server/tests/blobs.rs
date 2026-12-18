@@ -323,6 +323,8 @@ async fn a_cancel_stops_a_download() {
     received += 1;
     client.send(Frame::Cancel(Cancel { id })).await;
     loop {
+        // Read slowly, as a client on a slow link does.
+        tokio::time::sleep(Duration::from_millis(20)).await;
         match client.message().await {
             Message::Blob(chunk) => {
                 assert_eq!(chunk.stream, id.0);
@@ -360,8 +362,10 @@ async fn a_slow_blob_reader_does_not_hold_up_control_frames() {
     let blob = publish(&hub, "1", "big", &path, &mut [&mut slow, &mut other]).await;
 
     let id = slow.fetch("1", blob).await;
+    // The slow client reads nothing: its link holds two chunks, its task
+    // waits to send a third, its blob queue is full.
     tokio::time::sleep(QUIET).await;
-    // While the slow client reads nothing, the other is served at once.
+    // The other client is served at once.
     let started = Instant::now();
     other.sync().await;
     hub.emit("1", chat_removed("fixture-gone"));
@@ -371,35 +375,29 @@ async fn a_slow_blob_reader_does_not_hold_up_control_frames() {
     ));
     assert!(started.elapsed() < Duration::from_secs(1));
 
-    // The slow client's own frames overtake its download's chunks.
-    slow.send(Frame::Ping(Ping { seq: 77 })).await;
+    // The slow client's notice overtakes every chunk not yet on its link.
     let mut file = Reassembler::new(id.0, u64::MAX);
-    let mut chunks_before_pong = None;
+    let mut chunks_before_notice = None;
     let mut chunks = 0;
-    let mut notice = false;
-    while !file.is_complete() || chunks_before_pong.is_none() || !notice {
+    while !file.is_complete() || chunks_before_notice.is_none() {
         match slow.message().await {
             Message::Blob(chunk) => {
                 file.accept(chunk).unwrap();
                 chunks += 1;
             }
             Message::Frame {
-                frame: Frame::Pong(pong),
+                frame: Frame::Notice(notice),
                 ..
             } => {
-                assert_eq!(pong.seq, 77);
-                chunks_before_pong = Some(chunks);
+                assert!(matches!(notice.body, Broadcast::ChatRemoved { .. }));
+                chunks_before_notice = Some(chunks);
             }
-            Message::Frame {
-                frame: Frame::Notice(_),
-                ..
-            } => notice = true,
             Message::Frame { frame, .. } => panic!("{frame:?}"),
         }
     }
     assert_eq!(file.finish().unwrap(), bytes);
-    let before = chunks_before_pong.unwrap();
-    assert!(before < 10, "the pong waited behind {before} chunks");
+    let before = chunks_before_notice.unwrap();
+    assert!(before <= 3, "the notice waited behind {before} chunks");
 }
 
 #[tokio::test]

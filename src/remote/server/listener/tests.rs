@@ -414,3 +414,95 @@ fn listen_errors_name_no_address() {
 }
 
 mod pairing;
+
+#[tokio::test]
+async fn blobs_cross_real_sockets_both_ways() {
+    use crate::remote::codec::{BLOB_CHUNK, Reassembler, chunks};
+    use crate::remote::wire::{BlobRequest, Broadcast, UploadId};
+
+    let server = Server::start().await;
+    let (mut link, _) = server.connect(paired()).await.unwrap();
+    let bytes: Vec<u8> = (0..2 * BLOB_CHUNK + 77).map(|i| (i % 251) as u8).collect();
+    let media = server
+        .data
+        .account(&AccountId("1".into()))
+        .media_cache_dir();
+    std::fs::create_dir_all(&media).unwrap();
+    let path = media.join("fixture.bin");
+    std::fs::write(&path, &bytes).unwrap();
+    server._engine.kept.lock().unwrap()[0]
+        .1
+        .send(Event::Media {
+            card: None,
+            chat: "fixture-chat".into(),
+            message: "fixture-message".into(),
+            result: Ok(path),
+        })
+        .unwrap();
+    server.hub.wake();
+    let blob = loop {
+        if let Frame::Notice(notice) = next_frame(&mut link).await
+            && let Broadcast::Media {
+                result: Ok(blob), ..
+            } = notice.body
+        {
+            break blob;
+        }
+    };
+
+    send(
+        &mut link,
+        Frame::Request(Request {
+            id: RequestId(5),
+            account: Some(blob.account.clone()),
+            body: RequestBody::Blob(BlobRequest::Fetch { blob }),
+        }),
+    )
+    .await;
+    let mut file = Reassembler::new(5, u64::MAX);
+    while !file.is_complete() {
+        match tokio::time::timeout(PATIENCE, link.receive()).await {
+            Ok(Ok(Message::Blob(chunk))) => file.accept(chunk).unwrap(),
+            other => panic!("a chunk, not {other:?}"),
+        }
+    }
+    assert_eq!(file.finish().unwrap(), bytes);
+
+    send(
+        &mut link,
+        Frame::Request(Request {
+            id: RequestId(6),
+            account: None,
+            body: RequestBody::Blob(BlobRequest::Upload {
+                name: "fixture.bin".into(),
+                size: bytes.len() as u64,
+            }),
+        }),
+    )
+    .await;
+    let upload = match next_frame(&mut link).await {
+        Frame::Reply(Reply {
+            id: RequestId(6),
+            body: ReplyBody::UploadReady { upload },
+        }) => upload,
+        other => panic!("an upload id, not {other:?}"),
+    };
+    for chunk in chunks(upload.0, &bytes) {
+        link.send(Message::Blob(chunk)).await.unwrap();
+    }
+    assert!(matches!(
+        next_frame(&mut link).await,
+        Frame::Reply(Reply {
+            id: RequestId(6),
+            body: ReplyBody::Uploaded { upload: UploadId(done) },
+        }) if done == upload.0
+    ));
+    let stored = server
+        .data
+        .uploads_dir()
+        .join(upload.0.to_string())
+        .join("fixture.bin");
+    assert_eq!(std::fs::read(stored).unwrap(), bytes);
+    link.close().await;
+    server.stop().await;
+}
