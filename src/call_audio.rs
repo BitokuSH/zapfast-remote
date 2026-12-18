@@ -642,6 +642,16 @@ impl AudioInput {
     pub fn stop(&mut self) {
         self.swap = None;
     }
+
+    /// Whether the pump fell back to the system default since this was last asked.
+    pub fn fell_back(&self) -> bool {
+        self.fell_back.try_recv().is_ok()
+    }
+
+    /// How many readers this call's pump has opened.
+    pub fn opens(&self) -> usize {
+        self.opens.load(Ordering::Relaxed)
+    }
 }
 
 async fn mic_pump(
@@ -1010,6 +1020,26 @@ impl AudioOutput {
     /// Stops the writer: dropping the swap sender is the pump's stop signal.
     pub fn stop(&mut self) {
         self.swap = None;
+    }
+
+    /// Whether the pump fell back to the system default since this was last asked.
+    pub fn fell_back(&self) -> bool {
+        self.fell_back.try_recv().is_ok()
+    }
+
+    /// How many writer streams this call's pump has opened.
+    pub fn opens(&self) -> usize {
+        self.opens.load(Ordering::Relaxed)
+    }
+
+    /// How many times a stream that had been playing was restarted after it stopped draining.
+    pub fn stalls(&self) -> usize {
+        self.stalls.load(Ordering::Relaxed)
+    }
+
+    /// How many times the sink was torn down and reopened for any reason.
+    pub fn restarts(&self) -> usize {
+        self.restarts.load(Ordering::Relaxed)
     }
 }
 

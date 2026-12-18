@@ -200,24 +200,7 @@ pub fn choose_mode(modes: &[Mode], budget: (usize, usize), fps: u32) -> Option<M
         .copied()
 }
 
-/// Scales `size` to the largest even size with the same shape that fits
-/// `bounds` either way round, never upscaling.
-pub fn fit_even(size: (usize, usize), bounds: (usize, usize)) -> (usize, usize) {
-    let even = |value: f64| (((value.round() as usize) / 2) * 2).max(2);
-    if size.0 == 0 || size.1 == 0 {
-        return (even(bounds.0 as f64), even(bounds.1 as f64));
-    }
-    let (long, short) = (bounds.0.max(bounds.1), bounds.0.min(bounds.1));
-    let (fit_w, fit_h) = if size.0 >= size.1 {
-        (long, short)
-    } else {
-        (short, long)
-    };
-    let scale = (fit_w as f64 / size.0 as f64)
-        .min(fit_h as f64 / size.1 as f64)
-        .min(1.0);
-    (even(size.0 as f64 * scale), even(size.1 as f64 * scale))
-}
+pub use crate::calls::media::fit_even;
 
 /// A YUV 4:2:0 picture with both sides even.
 #[derive(Debug, PartialEq)]

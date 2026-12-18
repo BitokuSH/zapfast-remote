@@ -231,6 +231,11 @@ impl Worker {
         generation: u64,
         cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) {
+        if !calls::media::AVAILABLE {
+            log::warn!("[CALL] refusing to start a call: this build has no call devices");
+            self.emit_call(CallUpdate::placing(generation, chat.to_string(), video).not_placed());
+            return;
+        }
         if crate::model::ChatKind::from_id(&chat) == crate::model::ChatKind::Group {
             if !calls::group_calls_enabled() {
                 // The interface offers no button for it; the worker is the boundary all the same.
@@ -409,8 +414,8 @@ impl Worker {
             link: true,
             ..calls::GroupCall::default()
         });
-        if !calls::group_calls_enabled() {
-            log::warn!("[CALL] not joining a call link: group calls are off");
+        if !calls::group_calls_enabled() || !calls::media::AVAILABLE {
+            log::warn!("[CALL] not joining a call link: group calls are off or no call devices");
             self.emit(Event::Error(calls::CALL_LINKS_OFF.to_owned()));
             self.emit_call(placing.not_placed());
             return;
@@ -819,8 +824,9 @@ impl Worker {
         // WhatsApp, not even while another call is up here, since a refusal could stop the phone
         // ringing; the window only says who is calling and to answer there.
         let group = calls::offer_is_group(incoming);
-        if group && !calls::group_calls_enabled() {
-            self.ring_on_phone_only(incoming);
+        // Without call devices (a server build) every call rings on the phone only, the same way.
+        if (group && !calls::group_calls_enabled()) || !calls::media::AVAILABLE {
+            self.ring_on_phone_only(incoming, group);
             return;
         }
         if self.call_busy() {
@@ -885,21 +891,23 @@ impl Worker {
         }
     }
 
-    /// Keeps a group call's offer that only the phone can answer while group calls are off, and
-    /// tells the window, which says who is calling and to answer on the phone. The call is not
-    /// this worker's call: it takes no devices, never rings here, and leaves the worker free for
-    /// another. It is filed in its group as it ends, as a call that rang here would be.
-    fn ring_on_phone_only(&mut self, incoming: &IncomingCall) {
-        let chat = self.offer_chat(incoming, true);
-        // An offer naming something other than a group is no group's call to tell anyone about.
-        if !rings_in(&chat, true) {
-            log::warn!("[CALL] ignored a group offer from a chat that cannot be called");
+    /// Keeps an offer that only the phone can answer (a group call while group calls are off, or
+    /// any call in a build without call devices), and tells the window, which says who is calling
+    /// and to answer on the phone. The call is not this worker's call: it takes no devices, never
+    /// rings here, and leaves the worker free for another. It is filed in its chat as it ends, as
+    /// a call that rang here would be.
+    fn ring_on_phone_only(&mut self, incoming: &IncomingCall, group: bool) {
+        let chat = self.offer_chat(incoming, group);
+        // An offer naming something other than a person or a group is no call to tell anyone about.
+        if !rings_in(&chat, group) {
+            log::warn!("[CALL] ignored an offer from a chat that cannot be called group={group}");
             return;
         }
         let video = calls::offer_is_video(&incoming.action);
         let call = Call::ringing(chat, Box::new(incoming.clone()), video);
         log::info!(
-            "[CALL] a group call rings on the phone only, group calls are off call_id={}",
+            "[CALL] a call rings on the phone only group={group} devices={} call_id={}",
+            calls::media::AVAILABLE,
             call.call_id()
         );
         let update = self.canonical_call(call.update());
@@ -1912,6 +1920,50 @@ mod tests {
         assert!(events.try_iter().any(|event| matches!(
             event,
             Event::PhoneOnlyCall(update) if !update.phase.is_live()
+        )));
+    }
+
+    /// Without call devices (a server build) a person's call rings on the phone only, nothing goes
+    /// back to WhatsApp, and no call can be started here.
+    #[cfg(not(feature = "gui"))]
+    #[tokio::test]
+    async fn without_devices_every_call_rings_on_the_phone_only() {
+        use crate::calls::test_offers::CALL_ID;
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        let incoming = IncomingCall::builder()
+            .from("15550002222:3@s.whatsapp.net".parse().unwrap())
+            .stanza_id("STANZA".to_owned())
+            .offline(false)
+            .action(whatsapp_rust::types::call::CallAction::Offer {
+                call_id: CALL_ID.to_owned(),
+                call_creator: "15550002222@s.whatsapp.net".parse().unwrap(),
+                caller_pn: None,
+                caller_country_code: None,
+                device_class: None,
+                joinable: false,
+                is_video: true,
+                audio: Vec::new(),
+                group_jid: None,
+            })
+            .build();
+        worker.call_signaling(&incoming).await;
+        assert!(worker.call.is_none(), "nothing rings here");
+        assert_eq!(worker.phone_only_calls.len(), 1);
+        let told: Vec<Event> = events.try_iter().collect();
+        assert!(told.iter().any(|event| matches!(
+            event,
+            Event::PhoneOnlyCall(update) if update.chat == "15550002222@s.whatsapp.net"
+        )));
+        assert!(!told.iter().any(|event| matches!(event, Event::Call(_))));
+
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        worker
+            .start_call("15550003333@s.whatsapp.net".to_owned(), false, 9, cancel)
+            .await;
+        assert!(worker.call.is_none());
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::Call(update) if update.generation == 9 && !update.phase.is_live()
         )));
     }
 

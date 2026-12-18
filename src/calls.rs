@@ -29,6 +29,8 @@ use whatsapp_rust::voip::{
     CallEvent, CallHandle, TimedVideoFrame, VideoFrame, VideoSink, VideoSource,
 };
 
+pub mod media;
+
 /// The pixel budget one camera session encodes within: a landscape frame at most 1280 by 720, a
 /// portrait one at most 720 by 1280. It is the largest step of [`crate::video_rate::TIERS`]; a path
 /// that carries less is sent one of the smaller ones.
@@ -274,7 +276,7 @@ pub struct AudioDevice {
 /// A camera the platform reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CameraDevice {
-    /// What [`crate::camera::Source::open`] takes back: an index, or the platform's own id.
+    /// What [`media::Source::open`] takes back: an index, or the platform's own id.
     pub id: String,
     /// The name the platform reports.
     pub label: String,
@@ -429,7 +431,7 @@ fn preview_size(capture: (usize, usize)) -> (usize, usize) {
     } else {
         (PREVIEW_LONG_SIDE, PREVIEW_SHORT_SIDE)
     };
-    crate::camera::fit_even(capture, bounds)
+    media::fit_even(capture, bounds)
 }
 
 /// Whether an offer announces video.
@@ -455,8 +457,8 @@ pub fn is_offer(action: &CallAction) -> bool {
 /// can actually take, on every platform: PipeWire or ALSA, CoreAudio, WASAPI.
 pub fn devices() -> DeviceList {
     DeviceList {
-        microphones: audio_devices(crate::call_audio::microphones()),
-        speakers: audio_devices(crate::call_audio::speakers()),
+        microphones: audio_devices(media::microphones()),
+        speakers: audio_devices(media::speakers()),
         cameras: cameras(),
     }
 }
@@ -471,7 +473,7 @@ fn audio_devices(found: Vec<(String, String)>) -> Vec<AudioDevice> {
 
 /// Lists the cameras the platform reports, through the camera module.
 fn cameras() -> Vec<CameraDevice> {
-    crate::camera::cameras()
+    media::cameras()
         .into_iter()
         .map(|(id, label)| CameraDevice { id, label })
         .collect()
@@ -486,7 +488,7 @@ fn cameras() -> Vec<CameraDevice> {
 /// Both live in [`crate::call_audio`], which opens them through rodio the way the rest of the app
 /// already plays and records. A device change replaces only the reader or the writer behind the
 /// engine's channel, so nothing about the call's codec or stream state is rebuilt for it.
-pub use crate::call_audio::{AudioInput, AudioOutput, RATE};
+pub use media::{AudioInput, AudioOutput, RATE};
 
 /// What a call still cannot open on this machine, if anything.
 ///
@@ -494,7 +496,7 @@ pub use crate::call_audio::{AudioInput, AudioOutput, RATE};
 /// machine whose default microphone is busy still takes a call aimed at one the user picked, so
 /// the check follows the same selections the streams will.
 fn missing_audio_device(microphone: Option<&str>, speaker: Option<&str>) -> Option<&'static str> {
-    crate::call_audio::unavailable(microphone, speaker)
+    media::unavailable(microphone, speaker)
 }
 
 /// The same check, run where it cannot stall the caller.
@@ -563,7 +565,7 @@ fn tile_picture(size: (usize, usize)) -> (usize, usize) {
     if long <= TILE_PICTURE.0 && short <= TILE_PICTURE.1 {
         return size;
     }
-    crate::camera::fit_even(size, TILE_PICTURE)
+    media::fit_even(size, TILE_PICTURE)
 }
 
 /// One sender's picture being decoded.
@@ -1007,7 +1009,7 @@ fn capture(
     // The camera's own shape decides the frame the encoder runs at, within the budget either way
     // round, so a portrait camera is encoded portrait.
     let budget = (CAPTURE_LONG_SIDE, CAPTURE_SHORT_SIDE);
-    let mut source = match crate::camera::Source::open(device.as_deref(), budget, VIDEO_FPS) {
+    let mut source = match media::Source::open(device.as_deref(), budget, VIDEO_FPS) {
         Ok(source) => source,
         Err(error) => {
             log::error!("[CALL] camera capture could not start: {error}");
@@ -1072,7 +1074,7 @@ impl SendPlan {
             full,
             camera_fps,
             setting,
-            size: crate::camera::fit_even(full, (tier.long_side, tier.short_side)),
+            size: media::fit_even(full, (tier.long_side, tier.short_side)),
             every: crate::video_rate::decimation(rounded, tier.fps),
         }
     }
@@ -1212,7 +1214,7 @@ fn set_encoder_bitrate(encoder: &mut openh264::encoder::Encoder, bitrate: u32) -
 /// The frames in between are let go without being converted. The picture size, the frame rate and
 /// the bitrate follow the call's rate control, read between frames.
 fn capture_frames(
-    source: &mut crate::camera::Source,
+    source: &mut media::Source,
     controls: CaptureControls<'_>,
     ticks: &async_channel::Sender<VideoTick>,
     mut plan: SendPlan,
@@ -1269,10 +1271,10 @@ fn capture_frames(
             source.skip()
         };
         let captured = match read {
-            crate::camera::Read::Frame(captured) => captured,
+            media::Read::Frame(captured) => captured,
             // Not a picture: the frame that was due goes out with the next one instead.
-            crate::camera::Read::Idle => continue,
-            crate::camera::Read::Ended => {
+            media::Read::Idle => continue,
+            media::Read::Ended => {
                 log::warn!("[CALL] the camera stopped delivering frames");
                 return;
             }
@@ -1360,7 +1362,7 @@ fn capture_frames(
             }
         }
 
-        let image = crate::video::rgb_image(
+        let image = media::rgb_image(
             luma,
             chroma_u,
             chroma_v,
@@ -1494,7 +1496,7 @@ fn decode_remote(
                         orientation as u32 * 90
                     );
                 }
-                let turns = crate::video::orientation_turns(orientation);
+                let turns = media::orientation_turns(orientation);
                 match stream.decoder.decode(&frame.data) {
                     Ok(Some(decoded)) => {
                         let (width, height) = decoded.dimensions();
@@ -1514,7 +1516,7 @@ fn decode_remote(
                         } else {
                             (width, height)
                         };
-                        let image = Arc::new(crate::video::rgb_image(
+                        let image = Arc::new(media::rgb_image(
                             decoded.y(),
                             decoded.u(),
                             decoded.v(),
@@ -2013,7 +2015,7 @@ impl Call {
             // The camera, if one started, is released as the pipeline drops.
             return Err(Cancelled.into());
         }
-        let far_end = crate::call_audio::FarEnd::new();
+        let far_end = media::FarEnd::new();
         let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);
         let (output, output_tx) = AudioOutput::spawn(speaker.clone(), &far_end);
 
@@ -2158,7 +2160,7 @@ impl Call {
         if cancel.load(Ordering::Relaxed) {
             return Err(Cancelled.into());
         }
-        let far_end = crate::call_audio::FarEnd::new();
+        let far_end = media::FarEnd::new();
         let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);
         let (output, output_tx) = AudioOutput::spawn(speaker.clone(), &far_end);
         let endpoints = pipe
@@ -2263,7 +2265,7 @@ impl Call {
         if cancel.load(Ordering::Relaxed) {
             return Err(Cancelled.into());
         }
-        let far_end = crate::call_audio::FarEnd::new();
+        let far_end = media::FarEnd::new();
         let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);
         let (output, output_tx) = AudioOutput::spawn(speaker.clone(), &far_end);
         let endpoints = pipe
@@ -2578,18 +2580,12 @@ impl Call {
     /// discovery notices it is gone; either way the call says what moved.
     pub fn take_stream_fallbacks(&mut self) -> Vec<(DeviceKind, String)> {
         let mut lost = Vec::new();
-        if self
-            .mic
-            .as_ref()
-            .is_some_and(|mic| mic.fell_back.try_recv().is_ok())
+        if self.mic.as_ref().is_some_and(AudioInput::fell_back)
             && let Some(device) = self.microphone.take()
         {
             lost.push((DeviceKind::Microphone, device));
         }
-        if self
-            .speaker
-            .as_ref()
-            .is_some_and(|speaker| speaker.fell_back.try_recv().is_ok())
+        if self.speaker.as_ref().is_some_and(AudioOutput::fell_back)
             && let Some(device) = self.speaker_device.take()
         {
             lost.push((DeviceKind::Speaker, device));
@@ -2713,7 +2709,7 @@ impl Call {
             }
         }
         require_video(self.video, pipe.is_some())?;
-        let far_end = crate::call_audio::FarEnd::new();
+        let far_end = media::FarEnd::new();
         let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);
         let (output, output_tx) = AudioOutput::spawn(speaker.clone(), &far_end);
 
@@ -3291,18 +3287,10 @@ impl Call {
             "[CALL] audio path call_id={} at={} mic_opens={} speaker_opens={} speaker_stalls={} speaker_restarts={} live={}",
             self.call_id,
             marker,
-            self.mic
-                .as_ref()
-                .map_or(0, |mic| mic.opens.load(Ordering::Relaxed)),
-            self.speaker
-                .as_ref()
-                .map_or(0, |speaker| speaker.opens.load(Ordering::Relaxed)),
-            self.speaker
-                .as_ref()
-                .map_or(0, |speaker| speaker.stalls.load(Ordering::Relaxed)),
-            self.speaker
-                .as_ref()
-                .map_or(0, |speaker| speaker.restarts.load(Ordering::Relaxed)),
+            self.mic.as_ref().map_or(0, AudioInput::opens),
+            self.speaker.as_ref().map_or(0, AudioOutput::opens),
+            self.speaker.as_ref().map_or(0, AudioOutput::stalls),
+            self.speaker.as_ref().map_or(0, AudioOutput::restarts),
             self.phase.is_live(),
         );
     }
