@@ -481,7 +481,7 @@ fn make_private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// The name an upload's file is kept under: the last part of what the
-/// desktop sent, without control characters, at most [`MAX_NAME`] bytes
+/// desktop sent, without control characters, at most 200 bytes
 /// with its extension kept, and `file` when nothing usable is left.
 pub fn file_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();

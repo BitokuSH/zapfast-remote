@@ -24,7 +24,7 @@
 //!
 //! Files (ADR-008): a blob a client fetches streams from a task of its own
 //! into the connection's blob queue, which its task sends only when no
-//! control frame waits ([`blobs`](super::blobs)); a file a client uploads is
+//! control frame waits ([`blobs`]); a file a client uploads is
 //! written by its connection's task into the shared upload store
 //! ([`uploads`](super::uploads)), the one thing here behind a lock. Both
 //! answer by request id, and a `Cancel` stops either.
