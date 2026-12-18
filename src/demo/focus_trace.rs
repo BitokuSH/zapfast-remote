@@ -1006,7 +1006,7 @@ fn a_dialog_open_at_the_lock_takes_focus_again_after_the_unlock() {
 
 /// The cropper over a staged photo, as the keys or a screen reader open it:
 /// the demo's "crop" page, set up after the message list has focus.
-fn open_cropper(trace: &mut Trace, target: crate::app::AttachmentId, photo: &std::path::Path) {
+fn open_cropper(trace: &mut Trace, target: crate::model::AttachmentId, photo: &std::path::Path) {
     let (width, height) = image::image_dimensions(photo).unwrap_or((4, 3));
     trace.app.picture_edit = Some(crate::model::PictureEdit::new(
         target,

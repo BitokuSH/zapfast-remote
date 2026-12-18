@@ -63,7 +63,8 @@ pub(crate) mod rows;
 
 #[cfg(test)]
 pub(crate) mod memory;
-#[cfg(test)]
+// The tests build their samples from the demo app.
+#[cfg(all(test, feature = "gui"))]
 mod tests;
 
 pub use commands::{command, command_for, request_body};

@@ -523,6 +523,7 @@ impl Worker {
     }
 
     /// Picks a picture for a status post with the desktop picker.
+    #[cfg(feature = "gui")]
     pub(super) fn pick_status_image(&self, token: u64) {
         let events = self.events.clone();
         let waker = self.waker.clone();

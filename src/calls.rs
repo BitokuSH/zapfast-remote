@@ -3826,6 +3826,7 @@ mod tests {
     /// This is the regression the video direction once caused: turning the camera on took the
     /// remote audio with it. The devices below belong to the test rather than the machine, so this
     /// holds on a build host with no camera and no sound at all.
+    #[cfg(feature = "gui")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn changing_media_devices_leaves_the_calls_audio_running() {
         let samples: Vec<f32> = (0..960).map(|sample| sample as f32 / 1_920.0).collect();
@@ -3973,6 +3974,7 @@ mod tests {
     /// relinks every stream on it while the new one settles. Without this the sink is judged stalled
     /// through that pause and recovers by throwing the peer's audio away, which is the reported
     /// "camera on and the other side went quiet" with everything else still working.
+    #[cfg(feature = "gui")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_camera_change_tells_the_speaker_the_graph_is_relinking() {
         let samples: Vec<f32> = (0..960).map(|sample| sample as f32 / 1_920.0).collect();
@@ -4028,6 +4030,7 @@ mod tests {
     /// into it is the real microphone path: a frame that is not the engine's own size is the one
     /// thing that would leak the microphone while the peer is told this side is muted, and it fails
     /// here.
+    #[cfg(feature = "gui")]
     fn engine_mute_gate(frame: &mut [i16], muted: bool) {
         if muted && frame.len() == crate::call_audio::FRAME_SAMPLES {
             frame.fill(0);
@@ -4039,6 +4042,7 @@ mod tests {
     ///
     /// The device is a test one, so this holds on a build host with no sound card and without a
     /// peer: what is under test is the audio path a call runs, not a second implementation of it.
+    #[cfg(feature = "gui")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_mute_silences_the_engine_feed_and_an_unmute_brings_it_back() {
         // A ramp, so a frame that is not silent carries a signal nobody could mistake for silence.
@@ -4106,6 +4110,7 @@ mod tests {
     /// Waits for something a pump does on its own task, so a test does not assert before the
     /// rebind it asked for has had a chance to happen. Returns as soon as the answer is yes, and
     /// leaves the last answer for the caller to assert on.
+    #[cfg(feature = "gui")]
     async fn until(mut ready: impl FnMut() -> bool) -> bool {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
@@ -4120,6 +4125,7 @@ mod tests {
     /// A call that is up stays up through a mute: the engine's channel keeps carrying whole frames,
     /// a device change made while muted rebinds the streams rather than restarting the call, and a
     /// camera that cannot be turned on leaves the audio exactly as it was.
+    #[cfg(feature = "gui")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_muted_call_keeps_its_audio_and_its_phase() {
         let samples: Vec<f32> = (0..960).map(|sample| sample as f32 / 1_920.0).collect();
@@ -4203,6 +4209,7 @@ mod tests {
     /// Opens this machine's camera and drives the pipeline the way a call does: start, pause,
     /// resume, and end. A machine with no camera has nothing to drive and says so.
     /// `cargo test --lib -- --ignored --nocapture calls::tests::hardware`
+    #[cfg(feature = "gui")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "opens this machine's real camera"]
     async fn hardware_pipeline_starts_pauses_and_stops_the_camera() {
@@ -4676,7 +4683,7 @@ mod tests {
     #[test]
     fn a_1080p50_capture_card_is_sent_in_even_steps_of_its_own_cadence() {
         use crate::video_rate::{Setting, TIERS};
-        let full = crate::camera::fit_even((1920, 1080), (CAPTURE_LONG_SIDE, CAPTURE_SHORT_SIDE));
+        let full = media::fit_even((1920, 1080), (CAPTURE_LONG_SIDE, CAPTURE_SHORT_SIDE));
         assert_eq!(full, (1280, 720));
         let plans: Vec<SendPlan> = (0..TIERS.len())
             .map(|tier| {

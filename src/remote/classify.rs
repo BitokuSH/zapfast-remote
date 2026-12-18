@@ -66,6 +66,8 @@ macro_rules! decision {
 /// Builds the classifying function and the table from one list, so the two
 /// cannot disagree. Each entry is
 /// `Enum::Variant [{ .. } | (..)] => Class, "reason" [, "decision"];`.
+/// An entry's attributes (a `cfg` for a variant only some builds have) apply
+/// to its match arms; the table lists every variant of every build.
 macro_rules! classify {
     (
         $(#[$fn_meta:meta])*
@@ -75,6 +77,7 @@ macro_rules! classify {
         $(#[$table_meta:meta])*
         const $table:ident;
         $(
+            $(#[$row_meta:meta])*
             $owner:ident :: $variant:ident
             $({ $($fields:tt)* })?
             $(( $($items:tt)* ))?
@@ -85,6 +88,7 @@ macro_rules! classify {
         pub fn $function($value: &$enum) -> $class {
             match $value {
                 $(
+                    $(#[$row_meta])*
                     $owner::$variant $({ $($fields)* })? $(( $($items)* ))? => $class::$which,
                 )*
             }
@@ -94,6 +98,7 @@ macro_rules! classify {
         pub fn $name_fn($value: &$enum) -> &'static str {
             match $value {
                 $(
+                    $(#[$row_meta])*
                     $owner::$variant $({ $($fields)* })? $(( $($items)* ))? => stringify!($variant),
                 )*
             }
@@ -242,25 +247,40 @@ classify! {
     Command::RecentStickers => Query, "Reads the picker's stickers; the download of missing ones splits off as an action.";
 
     // Local: pickers and local files.
+    #[cfg(feature = "gui")]
     Command::PickFiles { .. } => Local, "File picker.";
+    #[cfg(feature = "gui")]
     Command::PickStatusImage { .. } => Local, "File picker.";
+    #[cfg(feature = "gui")]
     Command::PickProfilePicture => Local, "File picker; the client then sends SetProfilePicture.";
+    #[cfg(feature = "gui")]
     Command::PickGroupPicture(..) => Local, "File picker; the client then sends SetGroupPicture.";
+    #[cfg(feature = "gui")]
     Command::PickNewGroupPicture => Local, "File picker and crop; CreateGroup carries the result.";
+    #[cfg(feature = "gui")]
     Command::PickNotificationSound { .. } => Local, "File picker for a local sound.";
+    #[cfg(feature = "gui")]
     Command::PickChatSound(..) => Local, "File picker for a local sound.";
+    #[cfg(feature = "gui")]
     Command::PickDownloadFolder => Local, "Folder picker.";
+    #[cfg(feature = "gui")]
     Command::PickWallpaperImage => Local, "File picker; the wallpaper is a local file.";
+    #[cfg(feature = "gui")]
     Command::RemoveWallpaperImage => Local, "Deletes the local wallpaper copy.";
+    #[cfg(feature = "gui")]
     Command::SaveAttachmentAs { .. } => Local, "Save dialog and a local copy.";
+    #[cfg(feature = "gui")]
     Command::SaveAttachments { .. } => Local, "Folder picker and local copies.";
     Command::AttachmentMissing { .. } => Local, "Repairs a local media path; paths are client-local tables (ADR-007).";
+    #[cfg(feature = "gui")]
     Command::ShowFileInFolder { .. } => Local, "Opens the system file manager.";
+    #[cfg(feature = "gui")]
     Command::OpenLog(..) => Local, "Opens the client's own log.";
     Command::PrepareClipboardImage(..) => Local, "Decodes a local file for the clipboard.";
     Command::PreparePicturePreview { .. } => Local, "Picture editing is local work (ADR-008).";
     Command::InspectPicture { .. } => Local, "Picture editing is local work (ADR-008).";
     Command::ApplyPictureEdit { .. } => Local, "Picture editing is local work (ADR-008).";
+    #[cfg(feature = "gui")]
     Command::PickStickerPicture => Local, "File picker for the sticker maker.";
     Command::MakeSticker { .. } => Local, "Sticker making is local work; the client then sends or saves the sticker.";
     Command::LoadStorageStats { .. } => Local, "Measures the client's own media cache.";
@@ -268,6 +288,7 @@ classify! {
 
     // Local: sticker packs kept on this computer.
     Command::ImportStickerUrl { .. } => Local, "Imports into the local packs folder.", "sticker packs";
+    #[cfg(feature = "gui")]
     Command::PickStickerArchive => Local, "File picker and import into the local packs folder.", "sticker packs";
     Command::CreateStickerPack { .. } => Local, "Creates a folder in the local packs folder.", "sticker packs";
     Command::SetStickerPack { .. } => Local, "Edits a pack in the local packs folder.", "sticker packs";
@@ -276,6 +297,7 @@ classify! {
 
     // Local: export, link previews and GIF search.
     Command::SetChatExportAllowed(..) => Local, "The export switch guards a local file.", "export";
+    #[cfg(feature = "gui")]
     Command::ExportChat { .. } => Local, "Writes a local file from the replica and local media.", "export";
     Command::CancelChatExport => Local, "Stops a local export.", "export";
     Command::FetchLinkPreview { .. } => Local, "Reads a web page for the composer; SendText carries the result.", "link preview";
@@ -296,9 +318,13 @@ classify! {
     Command::Resumed => Local, "This computer woke; it reconnects to the server, not WhatsApp.";
     Command::StartOverArchive => Local, "Remotely it discards the replica and takes a snapshot.";
     Command::Shutdown => Local, "Closes this client's backend, never the server's worker.";
+    #[cfg(feature = "gui")]
     Command::CheckForUpdates => Local, "App updates of this computer.";
+    #[cfg(feature = "gui")]
     Command::InspectUpdate => Local, "App updates of this computer.";
+    #[cfg(feature = "gui")]
     Command::DownloadUpdate { .. } => Local, "App updates of this computer.";
+    #[cfg(feature = "gui")]
     Command::InstallUpdate { .. } => Local, "App updates of this computer.";
 
     // Internal: results of the worker's own tasks.
@@ -492,8 +518,10 @@ classify! {
     Event::CallDevices(..) => Local, "The client's devices.";
     Event::CallVideo { .. } => Local, "Frames decoded and captured on the client (ADR-010).";
     Event::UpdateAvailable { .. } => Local, "App updates.";
+    #[cfg(feature = "gui")]
     Event::UpdateSupport(..) => Local, "App updates.";
     Event::UpdateProgress { .. } => Local, "App updates.";
+    #[cfg(feature = "gui")]
     Event::UpdateDownloaded(..) => Local, "App updates.";
     Event::UpdateInstalling(..) => Local, "App updates.";
 }
@@ -648,15 +676,9 @@ mod tests {
                 CommandClass::Query,
             ),
             (Command::LoadStarred, CommandClass::Query),
-            (
-                Command::PickFiles {
-                    chat: chat(),
-                    documents: false,
-                },
-                CommandClass::Local,
-            ),
+            (Command::CancelChatExport, CommandClass::Local),
             (Command::SetCallMicrophone(None), CommandClass::Local),
-            (Command::CheckForUpdates, CommandClass::Local),
+            (Command::StartOverArchive, CommandClass::Local),
             (Command::Shutdown, CommandClass::Local),
             (
                 Command::Sent {

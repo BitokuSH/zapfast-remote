@@ -56,6 +56,8 @@ impl AppDirs {
             if let Some(old) = Self::of(name) {
                 self.adopt(&old)?;
             }
+            // The window's own storage; a build without one never had it.
+            #[cfg(feature = "gui")]
             if let (Some(from), Some(to)) =
                 (eframe::storage_dir(name), eframe::storage_dir("zapfast"))
             {

@@ -2628,7 +2628,7 @@ pub enum PictureSource {
 pub struct PictureEdit {
     /// The staged attachment it replaces, named rather than numbered, so that
     /// removing another attachment cannot point it at a different picture.
-    pub target: crate::app::AttachmentId,
+    pub target: crate::model::AttachmentId,
     pub source: PictureSource,
     /// The source picture's own size, before any turn.
     pub width: u32,
@@ -2641,7 +2641,7 @@ pub struct PictureEdit {
 impl PictureEdit {
     /// A whole, unturned picture from a staged attachment.
     pub fn new(
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         source: PictureSource,
         width: u32,
         height: u32,
@@ -3053,6 +3053,7 @@ pub fn forward_limit(frequently_forwarded: bool) -> usize {
 }
 
 /// Actions queued by views and applied after drawing.
+#[cfg(feature = "gui")]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     FetchBlocklist,
@@ -3891,7 +3892,7 @@ pub enum Action {
     /// Sends the one eligible staged photo as a WhatsApp view-once message.
     SetPendingViewOnce(bool),
     /// Opens the cropper on a staged picture.
-    EditPicture(crate::app::AttachmentId),
+    EditPicture(crate::model::AttachmentId),
     /// Keeps the crop and the turn, replacing the staged picture.
     ApplyPictureEdit,
     /// Closes the cropper, leaving the staged picture as it was.

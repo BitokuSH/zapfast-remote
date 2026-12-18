@@ -112,6 +112,7 @@ fn loads_chat_history(sync_type: i32) -> bool {
 /// Maximum attachment-preview dimension.
 const THUMBNAIL_SIDE: u32 = 96;
 /// WhatsApp's profile pictures are 640 pixels square.
+#[cfg(any(test, feature = "gui"))]
 const PROFILE_PICTURE_SIDE: u32 = 640;
 /// Sticker download batch size for the picker.
 const STICKER_FETCH_LIMIT: usize = 40;
@@ -8184,6 +8185,7 @@ impl Worker {
                 path,
                 caption,
             } => self.send_status_image(attempt, path, caption),
+            #[cfg(feature = "gui")]
             Command::PickStatusImage { token } => self.pick_status_image(token),
             Command::MarkStatusViewed {
                 id,
@@ -8368,6 +8370,7 @@ impl Worker {
                     self.stop_chat_export().await;
                 }
             }
+            #[cfg(feature = "gui")]
             Command::ExportChat {
                 request,
                 chat,
@@ -8531,6 +8534,7 @@ impl Worker {
                     )),
                 }
             }
+            #[cfg(feature = "gui")]
             Command::PickFiles { chat, documents } => {
                 let commands = self.commands.clone();
                 let locale = self.locale;
@@ -8676,6 +8680,7 @@ impl Worker {
                 }
                 self.emit_chat(&chat);
             }
+            #[cfg(feature = "gui")]
             Command::PickChatSound(chat) => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
@@ -8695,6 +8700,7 @@ impl Worker {
                     }
                 });
             }
+            #[cfg(feature = "gui")]
             Command::PickDownloadFolder => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
@@ -8713,6 +8719,7 @@ impl Worker {
                     }
                 });
             }
+            #[cfg(feature = "gui")]
             Command::PickWallpaperImage => {
                 let dirs = self.dirs.clone();
                 let events = self.events.clone();
@@ -8735,8 +8742,10 @@ impl Worker {
                     waker.wake();
                 });
             }
+            #[cfg(feature = "gui")]
             Command::RemoveWallpaperImage => crate::wallpaper::remove(&self.dirs.state),
             Command::SetProfile { name, about } => self.set_profile(name, about),
+            #[cfg(feature = "gui")]
             Command::PickProfilePicture => {
                 let commands = self.commands.clone();
                 let events = self.events.clone();
@@ -8822,6 +8831,7 @@ impl Worker {
                 change,
             } => self.change_group_member(chat, member, change),
             Command::GroupManaged { chat, answer } => self.group_managed(chat, answer),
+            #[cfg(feature = "gui")]
             Command::PickGroupPicture(chat) => {
                 if !self.may_edit_group(&chat) {
                     return;
@@ -8860,6 +8870,7 @@ impl Worker {
                 });
             }
             Command::SetGroupPicture { chat, jpeg } => self.set_group_picture(chat, jpeg),
+            #[cfg(feature = "gui")]
             Command::PickNewGroupPicture => self.pick_new_group_picture(),
             Command::CreateGroup {
                 request,
@@ -8915,6 +8926,7 @@ impl Worker {
                 }
                 self.emit(self.me_event());
             }
+            #[cfg(feature = "gui")]
             Command::PickNotificationSound { mention } => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
@@ -8934,6 +8946,7 @@ impl Worker {
                     }
                 });
             }
+            #[cfg(feature = "gui")]
             Command::SaveAttachmentAs { source, name } => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
@@ -8981,6 +8994,7 @@ impl Worker {
                 card,
                 path,
             } => self.attachment_missing(&chat, &message, card, &path),
+            #[cfg(feature = "gui")]
             Command::ShowFileInFolder {
                 chat,
                 message,
@@ -9014,6 +9028,7 @@ impl Worker {
                     }
                 });
             }
+            #[cfg(feature = "gui")]
             Command::OpenLog(path) => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
@@ -9025,6 +9040,7 @@ impl Worker {
                     }
                 });
             }
+            #[cfg(feature = "gui")]
             Command::SaveAttachments { files } => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
@@ -9090,6 +9106,7 @@ impl Worker {
                     waker.wake();
                 });
             }
+            #[cfg(feature = "gui")]
             Command::PickStickerPicture => {
                 let commands = self.commands.clone();
                 let locale = self.locale;
@@ -9218,6 +9235,7 @@ impl Worker {
                 let result = result.map_err(|error| sticker_failure(self.locale, &error));
                 self.emit(Event::PictureEdited { target, result });
             }
+            #[cfg(feature = "gui")]
             Command::PickStickerArchive => {
                 let commands = self.commands.clone();
                 let packs = self.packs_dir();
@@ -9545,6 +9563,7 @@ impl Worker {
                 });
                 self.emit(Event::InviteJoined { code, result });
             }
+            #[cfg(feature = "gui")]
             Command::InspectUpdate => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
@@ -9558,6 +9577,7 @@ impl Worker {
                     waker.wake();
                 });
             }
+            #[cfg(feature = "gui")]
             Command::DownloadUpdate { release, source } => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
@@ -9577,6 +9597,7 @@ impl Worker {
                     waker.wake();
                 });
             }
+            #[cfg(feature = "gui")]
             Command::InstallUpdate {
                 prepared,
                 arguments,
@@ -9591,6 +9612,7 @@ impl Worker {
                     waker.wake();
                 });
             }
+            #[cfg(feature = "gui")]
             Command::CheckForUpdates => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
@@ -14088,6 +14110,7 @@ fn media_path(dir: &Path, chat: &str, id: &str, mime: &str, file_name: Option<&s
 
 /// Copy `source` to `target`, skipping a target that is the source itself:
 /// `fs::copy` truncates the destination first, which would empty the file.
+#[cfg(any(test, feature = "gui"))]
 fn copy_unless_same_file(source: &Path, target: &Path) -> std::io::Result<()> {
     if is_same_file(source, target) {
         return Ok(());
@@ -14096,6 +14119,7 @@ fn copy_unless_same_file(source: &Path, target: &Path) -> std::io::Result<()> {
 }
 
 /// Whether both paths already name one existing file, through links or case.
+#[cfg(any(test, feature = "gui"))]
 fn is_same_file(source: &Path, target: &Path) -> bool {
     let (Ok(source_path), Ok(target_path)) = (source.canonicalize(), target.canonicalize()) else {
         return false;
@@ -14115,6 +14139,7 @@ fn is_same_file(source: &Path, target: &Path) -> bool {
 
 /// Reserve each destination atomically, including when another save is racing
 /// us. Checking existence before fs::copy could still overwrite a user's file.
+#[cfg(any(test, feature = "gui"))]
 fn save_album_copy(source: &Path, folder: &Path, name: &str) -> std::io::Result<PathBuf> {
     use std::io::ErrorKind;
     let name = Path::new(name)
@@ -15030,12 +15055,14 @@ async fn download_avatar(url: String, path: PathBuf) -> Result<PathBuf, String> 
 
 /// Crops a picture file to a centred square and encodes it at the size
 /// WhatsApp uses for profile and group pictures.
+#[cfg(feature = "gui")]
 fn profile_picture_jpeg(path: &std::path::Path) -> Result<Vec<u8>, String> {
     square_picture_jpeg(&image::open(path).map_err(|error| error.to_string())?)
 }
 
 /// Crops a picture to a centred square, scales it down to 640 pixels (a
 /// smaller one keeps its size), and encodes it as JPEG.
+#[cfg(any(test, feature = "gui"))]
 fn square_picture_jpeg(image: &image::DynamicImage) -> Result<Vec<u8>, String> {
     let side = image.width().min(image.height());
     let square = image.crop_imm(
@@ -15345,7 +15372,7 @@ async fn prepare_media(
         // Reading a second of frames takes a moment, so off the runtime.
         let poster = {
             let bytes = bytes.clone();
-            tokio::task::spawn_blocking(move || crate::animation::poster(&bytes))
+            tokio::task::spawn_blocking(move || crate::mp4_poster::poster(&bytes))
                 .await
                 .ok()
                 .flatten()
@@ -29742,6 +29769,7 @@ mod missing_attachment_tests {
         row.content.media().unwrap().path.clone()
     }
 
+    #[cfg(feature = "gui")]
     #[tokio::test]
     async fn showing_a_missing_attachment_restores_its_download() {
         let (mut worker, _events, mut commands, _) = receipt_tests::worker();

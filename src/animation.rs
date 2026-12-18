@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use egui::{ColorImage, TextureHandle, TextureOptions};
 
-pub(crate) use crate::mp4_poster::{avcc_to_annex_b, edit_shift, poster, push_annex_b};
+pub(crate) use crate::mp4_poster::{avcc_to_annex_b, edit_shift, push_annex_b};
 
 /// Maximum frame width uploaded to the GPU.
 const MAX_WIDTH: u32 = 320;
@@ -2008,7 +2008,7 @@ mod probe {
         assert!(!decoded.frames.is_empty());
         let started = Instant::now();
         let bytes = std::fs::read(&path).expect("the file");
-        let poster = poster(&bytes).expect("its size and length");
+        let poster = crate::mp4_poster::poster(&bytes).expect("its size and length");
         eprintln!(
             "poster {:?} of {}x{}, {} s, in {:?}",
             poster.picture.as_ref().map(|picture| picture.dimensions()),

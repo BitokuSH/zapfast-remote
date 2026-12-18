@@ -192,8 +192,15 @@ mod clock_preference {
         gnome().unwrap_or_else(locale)
     }
 
+    /// A build without a window has no desktop to ask.
+    #[cfg(not(feature = "gui"))]
+    fn gnome() -> Option<bool> {
+        None
+    }
+
     /// GNOME keeps its own clock format, independent of the locale. It is
     /// read through the desktop portal, which works inside a Flatpak too.
+    #[cfg(feature = "gui")]
     fn gnome() -> Option<bool> {
         if !fastframe_desktop::is_gnome() {
             return None;
@@ -205,6 +212,7 @@ mod clock_preference {
 
     /// Whether GNOME's `clock-format` names a 12-hour clock, or `None` for
     /// anything but its two values.
+    #[cfg(any(test, feature = "gui"))]
     pub(super) fn clock_format(value: Option<&str>) -> Option<bool> {
         match value? {
             "12h" => Some(true),
@@ -933,6 +941,13 @@ pub fn app_icon_rgba(size: usize) -> Vec<u8> {
     }
 }
 
+/// Without a window nothing draws the logo; the disc stands in.
+#[cfg(not(feature = "gui"))]
+fn render_mark(_mark: &[u8], _size: usize) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(feature = "gui")]
 fn render_mark(mark: &[u8], size: usize) -> Option<Vec<u8>> {
     let side = size.max(1) as u32;
     let tree = resvg::usvg::Tree::from_data(mark, &resvg::usvg::Options::default()).ok()?;
@@ -1271,6 +1286,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "gui")]
     #[test]
     fn image_loader_reads_native_paths() {
         use egui::load::BytesPoll;
@@ -1721,6 +1737,7 @@ mod tests {
     }
 
     /// Both marks render, the large one with its filters.
+    #[cfg(feature = "gui")]
     #[test]
     fn both_marks_render() {
         assert!(render_mark(MARK, 128).is_some());

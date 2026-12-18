@@ -7,12 +7,14 @@ use serde::{Deserialize, Serialize};
 
 /// Verifying the locked-chat code costs about 20 ms, paid once per distinct
 /// typed string. ponytail: fixed cost, revisit if it lags the search field.
+#[cfg(feature = "gui")]
 const CHAT_LOCK_ROUNDS: std::num::NonZeroU32 = std::num::NonZeroU32::new(200_000).unwrap();
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+#[cfg(feature = "gui")]
 pub(crate) fn unhex(value: &str) -> Option<Vec<u8>> {
     value
         .len()
@@ -323,6 +325,7 @@ impl WallpaperColor {
 
     /// The colour drawn under `palette`: [`Self::Theme`] is its chat colour,
     /// read at draw time so a theme switch or Omarchy reload shows at once.
+    #[cfg(feature = "gui")]
     pub fn color32(self, palette: &crate::theme::Palette) -> egui::Color32 {
         match self.rgb() {
             Some([r, g, b]) => egui::Color32::from_rgb(r, g, b),
@@ -415,6 +418,7 @@ pub enum NotificationSound {
     Custom(std::path::PathBuf),
 }
 
+#[cfg(feature = "gui")]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -678,6 +682,7 @@ impl DevicePreferences {
     }
 }
 
+#[cfg(feature = "gui")]
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -752,6 +757,7 @@ pub const BUILT_IN_GIPHY_KEY: Option<&str> = match option_env!("ZAPFAST_GIPHY_KE
     _ => option_env!("FASTSAPP_GIPHY_KEY"),
 };
 
+#[cfg(feature = "gui")]
 impl Settings {
     pub fn wallpaper_color_for(&self, dark: bool) -> WallpaperColor {
         if dark {
@@ -993,6 +999,7 @@ impl Default for AccountSettings {
 }
 
 impl AccountSettings {
+    #[cfg(feature = "gui")]
     pub fn from_legacy(settings: &Settings) -> Self {
         Self {
             send_read_receipts: settings.send_read_receipts,
@@ -1098,7 +1105,8 @@ impl AccountRoster {
     }
 }
 
-#[cfg(test)]
+// The tests read and write the window's settings.
+#[cfg(all(test, feature = "gui"))]
 mod tests {
     use super::*;
 
@@ -1747,7 +1755,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gui"))]
 mod giphy_tests {
     use super::*;
 

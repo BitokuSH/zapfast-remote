@@ -25,6 +25,7 @@ impl Failure {
 }
 
 /// Translate known worker errors at the UI boundary; preserve library errors.
+#[cfg(feature = "gui")]
 pub(crate) fn localize_error(locale: crate::i18n::Locale, error: String) -> String {
     match error.as_str() {
         "Unblock this contact to send messages." => {

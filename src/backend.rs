@@ -261,6 +261,7 @@ pub enum Command {
         composing: bool,
     },
     SetChatExportAllowed(bool),
+    #[cfg(feature = "gui")]
     ExportChat {
         request: u64,
         chat: ChatId,
@@ -490,6 +491,7 @@ pub enum Command {
     },
     /// Selects files with the desktop picker for the composer. `documents`
     /// stages them to go as documents, pictures included.
+    #[cfg(feature = "gui")]
     PickFiles {
         chat: ChatId,
         documents: bool,
@@ -607,6 +609,7 @@ pub enum Command {
     },
     /// Picks a picture for a status post with the desktop picker; `token`
     /// comes back with the answer, so a late pick cannot fill a newer draft.
+    #[cfg(feature = "gui")]
     PickStatusImage {
         token: u64,
     },
@@ -707,8 +710,10 @@ pub enum Command {
         url: String,
     },
     /// Selects and imports a .wastickers or zip archive.
+    #[cfg(feature = "gui")]
     PickStickerArchive,
     /// Asks for an audio file to use as a notification sound.
+    #[cfg(feature = "gui")]
     PickNotificationSound {
         mention: bool,
     },
@@ -718,6 +723,7 @@ pub enum Command {
         sound: Option<crate::settings::NotificationSound>,
     },
     /// Asks for an audio file for one chat's notifications.
+    #[cfg(feature = "gui")]
     PickChatSound(ChatId),
     /// Stores a chat's own voice message speed.
     SetChatVoiceSpeed {
@@ -740,10 +746,13 @@ pub enum Command {
         result: Result<(String, i64), String>,
     },
     /// Asks for a folder for new downloads.
+    #[cfg(feature = "gui")]
     PickDownloadFolder,
     /// Asks for a wallpaper image and copies it into the state directory.
+    #[cfg(feature = "gui")]
     PickWallpaperImage,
     /// Deletes the copied wallpaper image.
+    #[cfg(feature = "gui")]
     RemoveWallpaperImage,
     /// Changes our display name and About text; `None` keeps the current one.
     SetProfile {
@@ -751,6 +760,7 @@ pub enum Command {
         about: Option<String>,
     },
     /// Asks for a picture and makes it our profile picture.
+    #[cfg(feature = "gui")]
     PickProfilePicture,
     /// Internal: a picked picture, cropped and encoded as JPEG.
     SetProfilePicture(Vec<u8>),
@@ -765,6 +775,7 @@ pub enum Command {
         description: String,
     },
     /// Asks for a picture and makes it the group's photo.
+    #[cfg(feature = "gui")]
     PickGroupPicture(ChatId),
     /// Sets the group's photo to a JPEG, or removes it with `None`.
     SetGroupPicture {
@@ -773,6 +784,7 @@ pub enum Command {
     },
     /// Asks for a picture for a group being created, and answers with
     /// `Event::NewGroupPicture`: cropped and encoded as a group photo is.
+    #[cfg(feature = "gui")]
     PickNewGroupPicture,
     /// Creates a group with us as its admin, answered by `Event::GroupCreated`.
     /// `members` are canonical chat ids; `picture` a staged JPEG from
@@ -846,6 +858,7 @@ pub enum Command {
     /// established while nothing arrives, so reconnect it now.
     Resumed,
     /// Asks where to save a copy of an attachment, then copies it there.
+    #[cfg(feature = "gui")]
     SaveAttachmentAs {
         source: std::path::PathBuf,
         name: String,
@@ -860,14 +873,17 @@ pub enum Command {
     },
     /// Opens the log, or shows it in its folder, off the interface thread;
     /// only a failure reports back.
+    #[cfg(feature = "gui")]
     OpenLog(PathBuf),
     /// Shows a downloaded attachment in its folder off the interface thread.
+    #[cfg(feature = "gui")]
     ShowFileInFolder {
         chat: ChatId,
         message: String,
         path: PathBuf,
     },
     /// Asks for one folder, then saves every named attachment into it.
+    #[cfg(feature = "gui")]
     SaveAttachments {
         files: Vec<(std::path::PathBuf, String)>,
     },
@@ -901,6 +917,7 @@ pub enum Command {
         dir: PathBuf,
     },
     /// Chooses a picture to make a sticker from.
+    #[cfg(feature = "gui")]
     PickStickerPicture,
     /// Internal: the chosen picture, its size, and whether it has see-through
     /// pixels; or an empty error when the choice was cancelled.
@@ -925,30 +942,30 @@ pub enum Command {
     },
     /// Builds a bounded pasted-picture preview away from the UI thread.
     PreparePicturePreview {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         width: usize,
         height: usize,
         rgba: Arc<Vec<u8>>,
     },
     /// Internal: the bounded preview produced by a blocking worker.
     PicturePreviewReady {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         image: Option<crate::model::Rgba>,
     },
     /// Reads a staged picture's size, so the cropper can open on it.
     InspectPicture {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         path: PathBuf,
     },
     /// Internal: the inspected picture's size, or why it could not be read.
     PictureInspected {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         result: Result<(u32, u32), String>,
     },
     /// Turns and crops a staged picture, writing the result beside the media
     /// cache so it can be sent in place of the original.
     ApplyPictureEdit {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         source: crate::model::PictureSource,
         width: u32,
         height: u32,
@@ -957,7 +974,7 @@ pub enum Command {
     },
     /// Internal: the edited picture, ready to replace the staged attachment.
     PictureEdited {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         result: Result<PathBuf, String>,
     },
     /// Creates an empty local sticker pack under the given name.
@@ -1328,12 +1345,16 @@ pub enum Command {
         result: Result<(ChatId, bool), String>,
     },
     /// Ask GitHub whether a newer release exists.
+    #[cfg(feature = "gui")]
     CheckForUpdates,
+    #[cfg(feature = "gui")]
     InspectUpdate,
+    #[cfg(feature = "gui")]
     DownloadUpdate {
         release: crate::updates::Release,
         source: crate::updates::Source,
     },
+    #[cfg(feature = "gui")]
     InstallUpdate {
         prepared: Box<crate::updates::Prepared>,
         arguments: Vec<String>,
@@ -1566,18 +1587,18 @@ pub enum Event {
     },
     /// Bounded preview pixels; only the UI uploads the texture.
     PicturePreviewReady {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         image: Option<crate::model::Rgba>,
     },
     /// A staged picture's size, so the cropper can open on it.
     PictureInspected {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         result: Result<(u32, u32), String>,
     },
     /// An edited picture, ready to replace the staged attachment, or why it
     /// could not be written.
     PictureEdited {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         result: Result<PathBuf, String>,
     },
     /// A shared sticker pack, ready to view, with its publisher; or why it
@@ -1771,11 +1792,13 @@ pub enum Event {
         version: String,
         url: String,
     },
+    #[cfg(feature = "gui")]
     UpdateSupport(Result<crate::updates::Installation, String>),
     UpdateProgress {
         received: u64,
         total: u64,
     },
+    #[cfg(feature = "gui")]
     UpdateDownloaded(Result<Box<crate::updates::Prepared>, String>),
     UpdateInstalling(Result<(), String>),
     /// A send was refused before anything left this computer. It returns
@@ -2023,7 +2046,7 @@ impl Backend {
     }
 
     /// A detached backend whose startup permit the test can watch.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gui"))]
     pub(crate) fn detached_with_startup() -> (Self, tokio::sync::oneshot::Receiver<()>) {
         let (mut backend, _) = Self::detached();
         let (startup, started) = tokio::sync::oneshot::channel();
@@ -2032,7 +2055,7 @@ impl Backend {
     }
 
     /// Records commands without a runtime or network connection.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gui"))]
     pub(crate) fn recording() -> (Self, mpsc::UnboundedReceiver<Command>) {
         let (backend, inbox, _) = Self::recording_with_events();
         (backend, inbox)
@@ -2100,19 +2123,19 @@ impl Backend {
     }
 
     /// Wake an offline demo when its local preview worker finishes.
-    #[cfg(any(test, feature = "demo"))]
+    #[cfg(all(any(test, feature = "demo"), feature = "gui"))]
     pub(crate) fn attach_demo_window(&self, ctx: &egui::Context) {
         self.demo_waker.attach(ctx);
     }
 
     /// Captures real UI commands for an offline demo's local responder.
-    #[cfg(any(test, feature = "demo"))]
+    #[cfg(all(any(test, feature = "demo"), feature = "gui"))]
     pub(crate) fn record_demo_commands(&mut self) {
         assert!(self.offline && self.thread.is_none());
         self.demo_commands = Some(Default::default());
     }
 
-    #[cfg(any(test, feature = "demo"))]
+    #[cfg(all(any(test, feature = "demo"), feature = "gui"))]
     pub(crate) fn take_demo_commands(&self) -> Vec<Command> {
         self.demo_commands
             .as_ref()
@@ -2123,7 +2146,7 @@ impl Backend {
 
     /// Delivers `event` to the window as the worker would, for an offline
     /// demo playing the other side of a call.
-    #[cfg(any(test, feature = "demo"))]
+    #[cfg(all(any(test, feature = "demo"), feature = "gui"))]
     pub(crate) fn deliver_demo_event(&self, event: Event) {
         if let Some(events) = &self.demo_events {
             let _ = events.send(event);

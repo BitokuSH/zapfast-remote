@@ -2402,6 +2402,7 @@ mod tests {
     /// A group call this device handled is filed with how many people were on it. One answered
     /// here counts this account with the members the roster named; one that only rang, and one
     /// cut off before it came up, count the members and not us.
+    #[cfg(feature = "gui")]
     #[tokio::test]
     async fn a_group_call_entry_says_how_many_people_were_on_it() {
         use crate::calls::test_offers::{CALL_ID, GROUP, group_offer, member};

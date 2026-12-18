@@ -10,6 +10,7 @@ pub const SIDE: u32 = 512;
 const LIMIT: usize = 100 * 1024;
 
 /// A picture's size and whether it has any transparent pixel.
+#[cfg(any(test, feature = "gui"))]
 pub fn inspect(bytes: &[u8]) -> Result<(u32, u32, bool), String> {
     let picture = image::load_from_memory(bytes)
         .map_err(|error| format!("This picture could not be read: {error}"))?;
