@@ -1,0 +1,52 @@
+# ZapFast server for development and self-hosting. From the repository root:
+#
+#   docker compose -f contrib/server/compose.yaml up --build -d
+#
+# Then, on the same host:
+#
+#   docker compose -f contrib/server/compose.yaml exec zapfast-server \
+#       zapfast-server pair --address server.example.org
+#   docker compose -f contrib/server/compose.yaml exec zapfast-server \
+#       zapfast-server devices
+#   docker compose -f contrib/server/compose.yaml exec zapfast-server \
+#       zapfast-server status
+#
+# `pair` prints a secret for one new desktop, valid for ten minutes and one
+# use; paste it into ZapFast on the desktop. `--address` is where desktops
+# reach this server (host or host:port, port 47130 by default). `devices
+# revoke <id>` drops a desktop within a few seconds.
+#
+# The archive keys. Adding an account writes its key into the file
+# ZAPFAST_KEY_FILE names, and the server replaces that file by renaming a
+# staged copy over it. So the file's folder must be writable by the server,
+# and the file itself cannot be a single-file bind mount (a rename onto one
+# fails) or a compose `secrets:` entry (read-only). This example keeps it in
+# its own named volume, `keys`, apart from the data volume: a copy of `data`
+# alone cannot open an archive. Back the two up separately. To keep the keys
+# on the host instead, mount a folder the container user (uid 10001) owns:
+#
+#   - /srv/zapfast-keys:/run/zapfast
+#
+# Once every account is added the folder can be mounted read-only (`:ro`),
+# which is how to use a real secret from an orchestrator.
+name: zapfast
+
+services:
+  zapfast-server:
+    build:
+      context: ../..
+      dockerfile: Dockerfile.server
+    image: zapfast-server
+    restart: unless-stopped
+    ports:
+      - "47130:47130"
+    volumes:
+      - data:/data
+      - keys:/run/zapfast
+    # The server stops its workers within 25 seconds of SIGTERM.
+    stop_grace_period: 30s
+    init: true
+
+volumes:
+  data:
+  keys:

@@ -526,6 +526,88 @@ uploading) is Phase 3. Only Linux was run.
   image) is left alone.
 - Graceful shutdown on SIGTERM: stop accepting, flush batches, close workers.
 
+#### Step 2.6 outcome
+
+`Dockerfile.server` builds the headless server and `contrib/server/compose.yaml`
+runs it; `zapfast-server run` now stops cleanly on SIGTERM or SIGINT.
+
+- Image: a build stage on `rust:1.98.0-slim-bookworm` (the toolchain of
+  `rust-toolchain.toml`, Debian 12 as releases build on) with only
+  `build-essential pkg-config cmake perl git ca-certificates`: cmake builds
+  libopus, perl and a C compiler the vendored OpenSSL and SQLCipher, a C++
+  compiler openh264, git the git dependencies. The server build pulls no
+  bindgen, so there is no clang, ALSA, PipeWire or GL package. It runs
+  `cargo build --locked --release --no-default-features --features server
+  --bin zapfast-server`. The runtime stage is `debian:bookworm-slim` with
+  `ca-certificates` and `libstdc++6` (the only library `ldd` shows beyond
+  libc, libm and libgcc_s), user `zapfast` (uid 10001), `ZAPFAST_DATA_DIR=/data`
+  as a volume, `ZAPFAST_KEY_FILE=/run/zapfast/archive-keys`, port 47130, and
+  `zapfast-server run --listen 0.0.0.0:47130` as the default command, so the
+  same image runs `pair`, `devices` and `status` through `exec`. The checks
+  image `Dockerfile` and its `.dockerignore` (which sends no context) are
+  untouched; `Dockerfile.server.dockerignore` gives this build its context
+  without `target/` and `.git/`.
+- Compose: `contrib/server/compose.yaml` with named volumes `data` and
+  `keys`, the port, `init`, `restart` and `stop_grace_period: 30s`, with the
+  `pair`, `devices` and `status` commands in its header. The key file is not a
+  compose `secrets:` entry: those mount read-only, and adding an account
+  writes its key (step 2.1), by renaming a staged copy over the file, which
+  also rules out a single-file bind mount. So the file lives in a folder
+  the server can write, here its own `keys` volume apart from `data`, so a
+  copy of the data alone cannot open an archive; a host folder or, once every
+  account is added, a read-only mount are the alternatives, explained in the
+  file.
+- Shutdown (`server/shutdown.rs`): `run` waits for SIGTERM or SIGINT
+  (`tokio::signal`, the tokio `signal` feature; Ctrl+C on other platforms),
+  stops the revocation watcher and the listener, then `HubHandle::shutdown`.
+  The hub now forgets each connection instead of aborting it, which ends the
+  connection's task and closes its WebSocket with the close handshake; a
+  task still open after 2 s (`CONNECTION_GOODBYE`) is aborted. Then each
+  account's worker is asked to stop, which finishes the archive batch it is
+  writing, and waited for up to 10 s. The whole stop has `GRACE`, 25 s; if
+  that runs out the process exits anyway (SQLite rolls back what was cut
+  short). The exit code is 0 either way. No new dependency crate: `cargo tree
+  --locked -e normal --prefix none | sort -u` still lists 829 lines for the
+  default build.
+- Test: `shutting_down_closes_connections_and_stops_accepting` (real TLS
+  sockets, two paired clients): graceful stop returns true, both clients see
+  the close and finish the handshake in under a second, so the server's tasks
+  ended by themselves and not by the abort; a new connection is refused and
+  the hub is gone. The signal itself is not tested in-process.
+- By hand: the release server build was run on an empty data directory,
+  listened, and exited 0 on SIGTERM after logging "stopping", "hub stopped"
+  and "stopped". Idle memory with **no account**: 11.9 MB resident (VmRSS,
+  release build, Linux x86_64, 5 s after start). That says nothing about
+  NFR-4 for an account.
+- Not verified: the image was not built and the compose file was not started,
+  since this environment has the Docker client but no daemon. The Dockerfile
+  was checked by reading and by running its build command and `ldd` locally,
+  and `docker compose config` accepts the compose file.
+
+## Phase 2 outcome
+
+Steps 2.1 to 2.6 are done. The server runs headless, pairs desktops, serves
+them over pinned TLS, streams blobs, runs in a container and stops cleanly.
+
+Exit criteria:
+
+- `docker compose up` gives a server, `pair` prints a secret: written and
+  checked as far as possible without a Docker daemon; **the image build and
+  `compose up` need running once by the maintainer**. A test client linking a
+  real WhatsApp account by QR through it needs a real account and is the
+  maintainer's. Not met until done.
+- The server stays connected with no client and shows the account as
+  unavailable throughout: the hub keeps each account's worker running with no
+  connection and tests cover accounts listed with their link state, but no
+  real account was connected here. **Needs the maintainer's real link.**
+- Idle memory for one account against NFR-4 (200 MB): **not measured**, it
+  needs a linked account. Only the no-account figure above (11.9 MB) exists.
+
+Deferred to later phases: the desktop's client, pairing dialog and
+reconnecting (Phase 3); presence, typing and multi-client behaviour (Phase 4);
+the replica and offline use (Phase 5); call media (Phase 6). Everything in
+Phase 2 was run on Linux x86_64 only.
+
 ## Tests
 
 - Loopback integration: start a server on `127.0.0.1:0` with a mock account,

@@ -1,0 +1,8 @@
+# BuildKit reads this instead of .dockerignore for Dockerfile.server (that
+# one sends no context at all, for the checks image). Keep build output and
+# history out of the context.
+target/
+**/target/
+.git/
+dist/
+.cache/

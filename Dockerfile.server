@@ -1,0 +1,53 @@
+# The headless ZapFast server (`zapfast-server`), for development and for
+# self-hosting. Build from the repository root:
+#
+#   docker build -f Dockerfile.server -t zapfast-server .
+#
+# This is not the checks image: that is `Dockerfile`. Keep the Rust version in
+# step with rust-toolchain.toml.
+
+FROM rust:1.98.0-slim-bookworm AS build
+
+# cmake builds libopus; build-essential compiles the C and C++ of the
+# vendored SQLCipher, OpenSSL and openh264; perl is for OpenSSL's vendored
+# build; git for cargo's git dependencies. No GUI, audio or clang packages:
+# the server build has none of those crates.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates git build-essential pkg-config cmake perl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Fetch git dependencies with git itself, as the checks image does.
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
+
+WORKDIR /src
+COPY . .
+RUN cargo build --locked --release --no-default-features --features server \
+        --bin zapfast-server \
+    && install -D target/release/zapfast-server /out/zapfast-server
+
+FROM debian:bookworm-slim
+
+# SQLCipher and OpenSSL are vendored, so `ldd` shows only libc, libm,
+# libgcc_s and libstdc++ (openh264's C++), and the slim base lacks
+# libstdc++. ca-certificates is for the connection to WhatsApp.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates libstdc++6 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin zapfast \
+    && mkdir -p /data /run/zapfast \
+    && chown zapfast:zapfast /data /run/zapfast
+
+COPY --from=build /out/zapfast-server /usr/local/bin/zapfast-server
+
+USER zapfast
+ENV ZAPFAST_DATA_DIR=/data \
+    ZAPFAST_KEY_FILE=/run/zapfast/archive-keys
+VOLUME /data
+EXPOSE 47130
+
+# `pair`, `devices` and `status` run in the same image against the same
+# volume: `docker compose exec zapfast-server zapfast-server pair ...`.
+ENTRYPOINT ["zapfast-server"]
+CMD ["run", "--listen", "0.0.0.0:47130"]
