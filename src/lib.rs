@@ -41,6 +41,7 @@ pub mod media_pause;
 pub mod mentions;
 pub mod model;
 pub mod motion;
+pub mod mp4_poster;
 pub mod nav;
 pub mod new_group;
 pub mod notify;
