@@ -1149,7 +1149,7 @@ impl Archive {
     /// A chat's own voice message speed; `None` follows Settings. Any other
     /// speed is stored as the nearest supported one.
     pub fn set_voice_speed(&self, id: &str, speed: Option<f32>) -> Result<()> {
-        let speed = speed.map(crate::audio::supported_speed);
+        let speed = speed.map(crate::model::supported_speed);
         self.connection.execute(
             "UPDATE chats SET voice_speed = ?2 WHERE id = ?1",
             params![id, speed],

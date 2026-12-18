@@ -74,8 +74,8 @@ use super::{
     Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, Refusal, SendTurn, Unsent, Waker,
     read_sync::ReadSync,
 };
-use crate::app::PAGE;
 use crate::archive::Archive;
+use crate::model::PAGE;
 use crate::model::UploadGate;
 use crate::model::{
     ATTACHMENT_DOWNLOAD_LIMIT, Chat, ChatId, ChatKind, Contact, Content, Delivery, Gif, GifError,
@@ -4968,7 +4968,7 @@ impl Worker {
                         .as_ref()
                         .map(|message| format!(": {message}"))
                         .unwrap_or_default();
-                    self.emit(Event::Error(crate::a11y::fill(
+                    self.emit(Event::Error(crate::i18n::fill(
                         &crate::i18n::gettext(
                             self.locale,
                             "WhatsApp connection failed ({:?}){detail}",
@@ -9055,7 +9055,7 @@ impl Worker {
                     let event = if failed.is_empty() {
                         Event::Info(saved_words)
                     } else {
-                        Event::Error(crate::a11y::fill(
+                        Event::Error(crate::i18n::fill(
                             &crate::i18n::gettext(
                                 locale,
                                 "{saved} saved; {failed} could not be saved: {names}",
@@ -13006,7 +13006,7 @@ impl Worker {
                 || paths.len() != 1
                 || !paths
                     .first()
-                    .is_some_and(|path| crate::app::Pending::is_view_once_photo_file(path)))
+                    .is_some_and(|path| crate::util::is_view_once_photo_file(path)))
         {
             self.refuse(
                 chat,

@@ -12,6 +12,29 @@ use serde::{Deserialize, Serialize};
 /// Chat JID string: `<phone>@s.whatsapp.net`, `<id>@g.us`, or `<id>@lid`.
 pub type ChatId = String;
 
+/// Initial and incremental message-page size.
+pub const PAGE: usize = 60;
+
+/// What names a staged attachment. It is handed out when the attachment is
+/// staged and never changes afterwards, so work that finishes later can say
+/// which attachment it belongs to instead of which place in the strip it sat
+/// in when the work started.
+pub type AttachmentId = u64;
+
+/// Playback speeds, in ascending order, matching the phone.
+pub const SPEEDS: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+
+/// The supported speed nearest to `speed`; non-finite speeds give 1x.
+pub fn supported_speed(speed: f32) -> f32 {
+    if !speed.is_finite() {
+        return SPEEDS[0];
+    }
+    SPEEDS
+        .into_iter()
+        .min_by(|a, b| (a - speed).abs().total_cmp(&(b - speed).abs()))
+        .unwrap_or(SPEEDS[0])
+}
+
 /// Live activity another participant is performing in a chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChatActivity {
