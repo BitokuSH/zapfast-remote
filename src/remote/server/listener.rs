@@ -180,8 +180,7 @@ pub async fn listen(
             let hub = hub.clone();
             let verifier = verifier.clone();
             tokio::spawn(async move {
-                let link =
-                    handshake(stream, peer, &acceptor, &hub, verifier.as_ref(), config).await;
+                let link = handshake(stream, peer, &acceptor, &hub, verifier, config).await;
                 drop(permit);
                 if let Some((link, device)) = link
                     && hub.attach(link, device).await.is_none()
@@ -203,7 +202,7 @@ async fn handshake(
     peer: SocketAddr,
     acceptor: &tokio_rustls::TlsAcceptor,
     hub: &HubHandle,
-    verifier: &dyn DeviceVerifier,
+    verifier: Arc<dyn DeviceVerifier>,
     config: ListenerConfig,
 ) -> Option<(ServerLink, crate::remote::wire::DeviceId)> {
     let opened = tokio::time::timeout(config.handshake, async {
@@ -244,7 +243,7 @@ async fn handshake(
             return None;
         }
     };
-    match admit(&hello, peer, verifier) {
+    match admit(hello, peer, verifier).await {
         Ok(admitted) => {
             let welcome = Welcome {
                 protocol: PROTOCOL_VERSION,
@@ -265,14 +264,17 @@ async fn handshake(
     }
 }
 
-/// The protocol version first (ADR-012), then the device.
-fn admit(
-    hello: &Hello,
+/// The protocol version first (ADR-012), then the device, on a blocking
+/// thread since the device store reads and writes a file.
+async fn admit(
+    hello: Hello,
     peer: SocketAddr,
-    verifier: &dyn DeviceVerifier,
+    verifier: Arc<dyn DeviceVerifier>,
 ) -> Result<super::devices::Admitted, Refusal> {
     hello.version_check()?;
-    verifier.verify(&hello.device, peer)
+    tokio::task::spawn_blocking(move || verifier.verify(&hello, peer))
+        .await
+        .unwrap_or(Err(Refusal::Unavailable))
 }
 
 /// Says why the first frame was not taken, then closes.

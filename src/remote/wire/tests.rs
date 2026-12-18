@@ -242,6 +242,7 @@ fn refusals_round_trip() {
         Refusal::RateLimited {
             retry_after_secs: 60,
         },
+        Refusal::Unavailable,
     ] {
         round_trip(&Frame::Refused(refusal));
     }

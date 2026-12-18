@@ -9,18 +9,21 @@
 use std::fmt;
 
 pub mod data;
+pub mod device_store;
 pub mod devices;
 pub mod engine;
 pub mod files;
 pub mod hub;
 pub mod identity;
 pub mod listener;
+pub mod rate_limit;
 pub mod routes;
 
 #[cfg(test)]
 mod tests;
 
 pub use data::DataDir;
+pub use device_store::{DeviceStore, watch_revocations};
 pub use devices::{Admitted, DeviceVerifier, NoDevices};
 pub use engine::{Engine, WhatsApp};
 pub use hub::{Hub, HubConfig, HubHandle, OUTGOING_QUEUE, start};

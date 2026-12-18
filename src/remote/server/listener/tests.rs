@@ -57,8 +57,8 @@ impl Engine for Silent {
 struct Fixture;
 
 impl DeviceVerifier for Fixture {
-    fn verify(&self, auth: &DeviceAuth, _peer: SocketAddr) -> Result<Admitted, Refusal> {
-        match auth {
+    fn verify(&self, hello: &Hello, _peer: SocketAddr) -> Result<Admitted, Refusal> {
+        match &hello.device {
             DeviceAuth::Device { device_id, key } if device_id.0 == DEVICE => {
                 if key.expose() == KEY {
                     Ok(Admitted {
@@ -412,3 +412,5 @@ fn listen_errors_name_no_address() {
     let shown = ListenError::Bind(std::io::ErrorKind::AddrInUse).to_string();
     assert!(!shown.contains("127.0.0.1"), "{shown}");
 }
+
+mod pairing;

@@ -260,6 +260,9 @@ pub enum Refusal {
     BadPairingCode,
     /// Too many failed attempts from this address.
     RateLimited { retry_after_secs: u32 },
+    /// The server could not read its device list; nothing is wrong with
+    /// the device, which should try again later and keep its key.
+    Unavailable,
 }
 
 /// One end of the connection.

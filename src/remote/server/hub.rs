@@ -111,6 +111,8 @@ enum Input {
     Frame(ConnectionId, Frame),
     Closed(ConnectionId),
     Accounts(oneshot::Sender<Vec<AccountSummary>>),
+    /// Devices that were revoked: their connections are dropped.
+    Revoked(Vec<DeviceId>),
     Removed {
         account: AccountId,
         result: Result<(), RemoveFailure>,
@@ -173,6 +175,12 @@ impl HubHandle {
             return Vec::new();
         }
         answered.await.unwrap_or_default()
+    }
+
+    /// Drops every connection of the `devices` given, which were revoked.
+    /// Devices with no connection are passed over.
+    pub async fn disconnect_devices(&self, devices: Vec<DeviceId>) {
+        let _ = self.inputs.send(Input::Revoked(devices)).await;
     }
 
     /// Makes the hub look for workers' events now.
@@ -483,6 +491,18 @@ impl Hub {
             }
             Input::Accounts(answer) => {
                 let _ = answer.send(self.summaries());
+            }
+            Input::Revoked(devices) => {
+                let revoked: Vec<ConnectionId> = self
+                    .connections
+                    .iter()
+                    .filter(|(_, link)| devices.contains(&link.device))
+                    .map(|(connection, _)| *connection)
+                    .collect();
+                for connection in revoked {
+                    log::info!("connection {connection} closed: its device was revoked");
+                    self.disconnect(connection);
+                }
             }
             Input::Removed { account, result } => {
                 self.removing.remove(&account);

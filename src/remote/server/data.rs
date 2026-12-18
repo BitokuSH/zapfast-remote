@@ -104,7 +104,8 @@ impl DataDir {
     }
 
     /// The folder of the server's own files: its TLS identity
-    /// ([`Identity`](super::Identity)).
+    /// ([`Identity`](super::Identity)) and its paired devices
+    /// ([`DeviceStore`](super::DeviceStore)).
     pub fn identity_dir(&self) -> PathBuf {
         self.dirs.state.join("server")
     }
