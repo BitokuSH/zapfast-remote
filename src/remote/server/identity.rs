@@ -101,6 +101,14 @@ impl Identity {
         }
     }
 
+    /// The identity in `dir`, or `None` when none was made yet. Makes
+    /// nothing.
+    pub fn load(dir: &Path) -> Result<Option<Self>, IdentityError> {
+        read(&dir.join(IDENTITY_FILE))?
+            .map(|pem| Self::parse(&pem))
+            .transpose()
+    }
+
     fn parse(pem: &[u8]) -> Result<Self, IdentityError> {
         let mut certificates = CertificateDer::pem_slice_iter(pem);
         let certificate = certificates
@@ -237,6 +245,10 @@ mod tests {
         assert!(made);
         let (second, made) = Identity::load_or_create(&dir).unwrap();
         assert!(!made);
+        let loaded = Identity::load(&dir).unwrap().unwrap();
+        assert_eq!(loaded.fingerprint(), first.fingerprint());
+        assert!(Identity::load(&root.path().join("none")).unwrap().is_none());
+        assert!(!root.path().join("none").exists(), "loading makes nothing");
         assert_eq!(first.fingerprint(), second.fingerprint());
         assert_eq!(first.certificate(), second.certificate());
         assert_eq!(
