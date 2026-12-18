@@ -17,6 +17,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "zapfast"
 path = "src/main.rs"
+required-features = ["gui"]
 
 [[bin]]
 name = "zapfast-server"
@@ -50,17 +51,17 @@ log = "0.4"
 directories = "6"
 # UI framework. glow avoids the larger wgpu dependency. The clipboard is a
 # feature of its own since 0.37.
-eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "glow", "default_fonts", "links", "wayland", "x11", "persistence"] }
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "glow", "default_fonts", "links", "wayland", "x11", "persistence"], optional = true }
 # egui 0.37 and later bundle their monochrome emoji faces only behind
 # `monochrome_emoji_fonts`. fastframe-emoji paints the colour picture over
 # their glyphs, which give each emoji its width and stand in while a picture
 # is drawn. eframe's `system_fonts` and epaint's `color_fonts` stay off, so
 # egui never draws a colour emoji of its own under fastframe-emoji's.
-egui = { version = "0.38.0", features = ["monochrome_emoji_fonts"] }
-egui_extras = { version = "0.38.0", features = ["file", "image", "svg", "webp", "gif"] }
+egui = { version = "0.38.0", features = ["monochrome_emoji_fonts"], optional = true }
+egui_extras = { version = "0.38.0", features = ["file", "image", "svg", "webp", "gif"], optional = true }
 # Reads the colour emoji font's bitmaps for the demo tour's GIF fixtures. Keep
 # skrifa aligned with epaint to avoid compiling two versions.
-skrifa = "0.49"
+skrifa = { version = "0.49", optional = true }
 # Decodes JPEG, PNG, WebP, and GIF images.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 # WhatsApp Web protocol: pairing, encryption, history sync, and media. Version
@@ -139,12 +140,12 @@ unicode-bidi = "0.3.18"
 # Canonical decomposition for accent-insensitive chat/contact search.
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 # Opens downloaded attachments in their default desktop apps.
-open = "5"
+open = { version = "5", optional = true }
 # File picker, clipboard images, and MIME detection for attachments. Clipboard
 # text support is already included through egui-winit, and MIME detection
 # through egui_extras.
-rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland"] }
-arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland"], optional = true }
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
 mime_guess2 = "2"
 # Emoji names, groups, and shortcodes for picker search.
 emojis = "0.9"
@@ -153,7 +154,7 @@ gethostname = "1"
 
 # Rasterizes the SVG logo for windows, the tray, and notifications. Already
 # included through egui_extras.
-resvg = { version = "0.45", default-features = false }
+resvg = { version = "0.45", default-features = false, optional = true }
 
 openh264 = "0.9"
 # The encoder option a call's camera uses to change its bitrate mid-stream,
@@ -171,20 +172,20 @@ mp4 = { git = "https://github.com/crmne/mp4-rust", rev = "35560e94f5e871a2b2d88b
 # which an MP4 with a picture and a sound track plays a tenth of a second of
 # its sound (0.23.0 was cut from the 0.22 branch without it). Drop the pin at
 # the first release with it.
-rodio = { git = "https://github.com/crmne/rodio", rev = "742090d57a4c83b23bd990ba0dcf939d09dbeb94", default-features = false, features = ["mp3", "mp4", "wav", "vorbis"] }
+rodio = { git = "https://github.com/crmne/rodio", rev = "742090d57a4c83b23bd990ba0dcf939d09dbeb94", default-features = false, features = ["mp3", "mp4", "wav", "vorbis"], optional = true }
 # The ring a microphone's samples cross from the audio thread to the reader,
 # which never waits or allocates on the audio thread. Already in the tree.
-rtrb = "0.3"
+rtrb = { version = "0.3", optional = true }
 # Echo cancellation for calls: WebRTC's audio processing (AEC3, its noise
 # suppressor and AGC2) ported to Rust, so it builds wherever Rust does with no
 # C++, meson or system library. Its C++ test suite runs against the port.
-sonora = "0.2"
+sonora = { version = "0.2", optional = true }
 # AEC3 itself, driven directly with a configuration for speakers in a room,
 # which sonora's pipeline does not take. Already included through sonora.
-sonora-aec3 = "0.2"
+sonora-aec3 = { version = "0.2", optional = true }
 # rodio's own copy, named to decode a video's AAC track that `mp4` reads:
 # symphonia 0.5's MP4 reader refuses the sound of WhatsApp's videos (#265).
-symphonia = { version = "0.5.5", default-features = false, features = ["aac"] }
+symphonia = { version = "0.5.5", default-features = false, features = ["aac"], optional = true }
 opus = "0.4"
 ogg = "0.9"
 # Converts animated Signal APNG stickers to the animated WebP used by WhatsApp.
@@ -202,57 +203,57 @@ libwebp-sys2 = { version = "0.2", features = ["1_2"] }
 fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # The icons! table, a loader that survives reduce_texture_memory, and the Lucide
 # icons shared with Spotifast.
-fastframe-icons = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-icons = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 # The platform's interface font (Inter where there is none), and installed
 # fonts for other scripts.
-fastframe-fonts = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-fonts = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 # Colour emoji in the platform's own style, with the bundled Noto behind
 # them, drawn off the interface thread.
-fastframe-emoji = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-emoji = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 # Follows the desktop's hinting and glyph coverage, live through the portal.
-fastframe-text = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", features = ["watch"] }
+fastframe-text = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", features = ["watch"], optional = true }
 # Palette files, the shared presets, and following Omarchy's theme live.
-fastframe-theme = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-theme = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 # Logs to stderr and a per-run file, and records panics without their payload.
 fastframe-log = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # The tray item: StatusNotifier on Linux, tray-icon on Windows and macOS.
-fastframe-tray = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-tray = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 # Keeps ZapFast running without a window, remembers its geometry, recovers it
 # off screen, and brings it forward on niri.
-fastframe-shell = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-shell = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 # Window chrome: centres the macOS traffic lights on ZapFast's own header and
 # lets its headers move the window.
-fastframe-titlebar = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-titlebar = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 # One running copy per user: the lock, and the channel a second launch uses.
-fastframe-instance = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-instance = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 # The wheel step, and on Linux touchpad scale, glide and axis lock.
-fastframe-scroll = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-scroll = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 # The desktop entry name (Flatpak-aware), the GNOME check, and GNOME's clock
 # format through the desktop portal.
-fastframe-desktop = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-desktop = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 # Process-wide Dock icon and unread badge, plus the Windows taskbar overlay.
-fastframe-dock = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-dock = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 # Starting in the tray at login: XDG autostart or the background portal,
 # SMAppService with the bundled agent, the Windows Run key.
-fastframe-autostart = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-autostart = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 # One native notification API for delivery, permissions, clicks and withdrawal.
-fastframe-notifications = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-notifications = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 # Sleep and wake as the system reports them, so the link reconnects after a
 # wake (Linux and Windows).
-fastframe-power = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-power = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 # Saves that are never half written: settings and the chosen wallpaper.
 fastframe-file = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # Every sound and recording: one device stream that idles while nothing plays,
 # follows the default device and reopens after failures. On Linux it plays to
 # PipeWire or PulseAudio itself, so Linux builds need libpipewire's headers and
 # clang.
-fastframe-audio = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-audio = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 # Self-update from GitHub releases with signed checksums, a helper and rollback.
-fastframe-update = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", features = ["reqwest"] }
+fastframe-update = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", features = ["reqwest"], optional = true }
 # The painters fastframe-ui's components draw with, taken from ZapFast's own
 # (Apple's Messages balloon, raised surfaces, where capitals centre), and the
 # pacing of decorative animations while a screen reader is attached.
-fastframe-ui = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-ui = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", optional = true }
 
 [patch.crates-io]
 # crmne/egui apps-0.38, shared with Spotifast, RekordFlash and TonePush: egui
@@ -315,56 +316,56 @@ epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "b6bb69b89
 winit = { git = "https://github.com/crmne/winit", rev = "87de1de06e4561e7a77a1f05ab337fbaac4adbb9" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-tokio-crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-tokio-crypto-rust"], optional = true }
 # Pauses MPRIS media players while recording or playing voice messages.
 # Already in the tree through fastframe-notifications and fastframe-tray.
-zbus = { version = "5.19", default-features = false, features = ["blocking-api", "tokio"] }
+zbus = { version = "5.19", default-features = false, features = ["blocking-api", "tokio"], optional = true }
 # Reads the time locale's clock format.
 libc = "0.2"
 # The camera for video calls, through Video4Linux, in Rust: no build-time
 # bindings, so building on Linux needs nothing new.
-linuxvideo = "0.3.5"
+linuxvideo = { version = "0.3.5", optional = true }
 # Tells a Wayland window, which the compositor can blur behind the Messages
 # theme, from an X11 one. Already in the tree through eframe.
-raw-window-handle = "0.6"
+raw-window-handle = { version = "0.6", optional = true }
 # Keeps the clipboard pasteable once the window closes to the tray: the
 # selection belongs to winit's event loop, which eframe keeps for the next
 # window without dispatching it (see src/clipboard.rs). Pure Rust, no native
 # library.
-wl-clipboard-rs = "0.9"
+wl-clipboard-rs = { version = "0.9", optional = true }
 # winit draws the window's frame itself where the compositor will not, as
 # GNOME on Wayland does not: Adwaita-style rounded corners, title and
 # buttons. eframe without its default features leaves winit with only a
 # plain, square grey frame there (#397). The feature applies to eframe's
 # winit, the fork in [patch.crates-io].
-winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
+winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
+apple-native-keyring-store = { version = "1.0.2", features = ["keychain"], optional = true }
 # The application menu bar, built with tray-icon's muda at the version
 # fastframe-tray uses.
-tray-icon = { version = "0.27", default-features = false }
+tray-icon = { version = "0.27", default-features = false, optional = true }
 # AppKit calls for the application menus and editing commands on the main thread.
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSApplication", "NSGraphics", "NSResponder", "NSText", "NSView", "NSVisualEffectView", "NSWindow"] }
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSApplication", "NSGraphics", "NSResponder", "NSText", "NSView", "NSVisualEffectView", "NSWindow"], optional = true }
 # Reaches the window behind eframe's view, for the Messages theme's vibrancy.
-raw-window-handle = "0.6"
+raw-window-handle = { version = "0.6", optional = true }
 # Reads the locale's clock format.
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDateFormatter", "NSFormatter", "NSLocale", "NSString"] }
 # The camera for video calls, through AVFoundation.
-nokhwa = { version = "0.10.11", default-features = false, features = ["input-avfoundation"] }
+nokhwa = { version = "0.10.11", default-features = false, features = ["input-avfoundation"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-native-keyring-store = { version = "1.1", default-features = false }
+windows-native-keyring-store = { version = "1.1", default-features = false, optional = true }
 # Locale and keyboard layout calls, and the taskbar's light or dark style.
 windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse"] }
 # Accesses the native window handle for the Messages theme's Mica backdrop.
-raw-window-handle = "0.6"
+raw-window-handle = { version = "0.6", optional = true }
 # The camera for video calls, through Media Foundation.
-nokhwa = { version = "0.10.11", default-features = false, features = ["input-msmf"] }
+nokhwa = { version = "0.10.11", default-features = false, features = ["input-msmf"], optional = true }
 # Pauses other apps' media through the system media transport controls while
 # recording or playing voice messages. The same version cpal already uses.
-windows = { version = "0.62", features = ["Media_Control", "Foundation_Collections", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Com", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Media_Control", "Foundation_Collections", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Com", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging"], optional = true }
 
 # The icon and version information Windows shows for the executable.
 [target.'cfg(windows)'.build-dependencies]
@@ -385,23 +386,87 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSMenu
 [[test]]
 name = "macos_menu"
 harness = false
+required-features = ["gui"]
+
+# Runs the desktop binary.
+[[test]]
+name = "update_flags"
+required-features = ["gui"]
+
+# Reads fastframe-autostart's launch agent.
+[[test]]
+name = "packaging_macos"
+required-features = ["gui"]
+
+# Replays recorded call audio through the echo canceller.
+[[example]]
+name = "aec_replay"
+required-features = ["gui"]
 
 [features]
-# Remote mode skeleton: these features gate nothing yet.
 # The default build is the desktop client that talks to WhatsApp directly.
 default = ["gui", "local"]
-# The egui window and everything drawn in it.
-gui = []
+# The egui window and everything drawn in it, with the desktop integration
+# and the call devices (microphone, speaker, camera) it uses.
+gui = [
+    "dep:eframe",
+    "dep:egui",
+    "dep:egui_extras",
+    "dep:skrifa",
+    "dep:resvg",
+    "dep:rfd",
+    "dep:arboard",
+    "dep:open",
+    "dep:rodio",
+    "dep:rtrb",
+    "dep:sonora",
+    "dep:sonora-aec3",
+    "dep:symphonia",
+    "dep:fastframe-icons",
+    "dep:fastframe-fonts",
+    "dep:fastframe-emoji",
+    "dep:fastframe-text",
+    "dep:fastframe-theme",
+    "dep:fastframe-tray",
+    "dep:fastframe-shell",
+    "dep:fastframe-titlebar",
+    "dep:fastframe-instance",
+    "dep:fastframe-scroll",
+    "dep:fastframe-desktop",
+    "dep:fastframe-dock",
+    "dep:fastframe-autostart",
+    "dep:fastframe-notifications",
+    "dep:fastframe-power",
+    "dep:fastframe-audio",
+    "dep:fastframe-update",
+    "dep:fastframe-ui",
+    "dep:zbus",
+    "dep:linuxvideo",
+    "dep:raw-window-handle",
+    "dep:wl-clipboard-rs",
+    "dep:winit",
+    "dep:tray-icon",
+    "dep:objc2",
+    "dep:objc2-app-kit",
+    "dep:nokhwa",
+    "dep:windows",
+]
 # The WhatsApp engine: protocol, archive, and the worker.
 engine = []
-# The client's own engine in this process (the classic build).
-local = ["engine"]
+# The client's own engine in this process (the classic build), with the
+# archive key in the OS keyring.
+local = [
+    "engine",
+    "dep:zbus-secret-service-keyring-store",
+    "dep:apple-native-keyring-store",
+    "dep:windows-native-keyring-store",
+]
 # The client side of remote mode: talk to a zapfast-server instead.
 remote = ["dep:rmp-serde"]
 # The headless zapfast-server binary, which runs the engine.
 server = ["engine", "dep:rmp-serde"]
 # Sample data, layout tests, and screenshots. Not used in release builds.
-demo = []
+demo = ["gui"]
 
 [profile.release]
 lto = "thin"
