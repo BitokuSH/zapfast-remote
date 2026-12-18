@@ -4,15 +4,23 @@
 //! quotes, `* ` lists, links, phone numbers, email addresses, and named
 //! `@mentions`. Emoji go through [`crate::emoji`].
 
+#[cfg(feature = "gui")]
 use std::ops::Range;
+#[cfg(feature = "gui")]
 use std::sync::Arc;
 
+#[cfg(feature = "gui")]
 use egui::text::LayoutJob;
+#[cfg(feature = "gui")]
 use egui::{Color32, FontId, Galley, Pos2, Stroke, TextFormat};
+#[cfg(feature = "gui")]
 use fastframe_text::snap_to_pixels;
 
+#[cfg(feature = "gui")]
 use crate::bidi;
+#[cfg(feature = "gui")]
 use crate::emoji;
+#[cfg(feature = "gui")]
 use crate::theme;
 
 /// WhatsApp mention id and display name.
@@ -22,6 +30,7 @@ pub struct Mention {
     pub name: String,
 }
 
+#[cfg(feature = "gui")]
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
     pub size: f32,
@@ -32,6 +41,7 @@ pub struct Style {
 }
 
 /// Message text prepared for painting.
+#[cfg(feature = "gui")]
 pub struct Text {
     pub galley: Arc<Galley>,
     placements: Vec<String>,
@@ -42,6 +52,7 @@ pub struct Text {
     accessible_text: String,
 }
 
+#[cfg(feature = "gui")]
 impl Text {
     /// Emoji sequences represented by placeholder glyphs.
     pub fn placements(&self) -> &[String] {
@@ -71,6 +82,7 @@ struct Span {
 }
 
 /// Lays text out within `max_width`.
+#[cfg(feature = "gui")]
 pub fn layout(
     ui: &egui::Ui,
     text: &str,
@@ -94,6 +106,7 @@ pub fn layout(
 }
 
 /// A message's text parsed into styled runs, before it is wrapped to a width.
+#[cfg(feature = "gui")]
 struct Prepared {
     job: LayoutJob,
     placements: Vec<String>,
@@ -105,14 +118,17 @@ struct Prepared {
 /// Parsed texts kept between frames. Scrolling a chat of long messages spent
 /// a third of each frame parsing markup, links and emoji it had parsed the
 /// frame before.
+#[cfg(feature = "gui")]
 #[derive(Default)]
 struct Cache {
     entries: std::collections::HashMap<u64, (Arc<Prepared>, u64)>,
 }
 
 /// Parsed texts kept before the ones not drawn in the last two frames go.
+#[cfg(feature = "gui")]
 const CACHE_ENTRIES: usize = 2048;
 
+#[cfg(feature = "gui")]
 fn cache(ctx: &egui::Context) -> Arc<std::sync::Mutex<Cache>> {
     ctx.data_mut(|data| {
         data.get_temp_mut_or_default::<Arc<std::sync::Mutex<Cache>>>(egui::Id::unique(
@@ -124,6 +140,7 @@ fn cache(ctx: &egui::Context) -> Arc<std::sync::Mutex<Cache>> {
 
 /// Drops every parsed text: the emoji placeholders were measured with the
 /// fonts in place when they were parsed.
+#[cfg(feature = "gui")]
 pub fn fonts_changed(ctx: &egui::Context) {
     cache(ctx)
         .lock()
@@ -133,6 +150,7 @@ pub fn fonts_changed(ctx: &egui::Context) {
 }
 
 /// What a parse depends on: everything but the width it is wrapped to.
+#[cfg(feature = "gui")]
 fn cache_key(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -150,6 +168,7 @@ fn cache_key(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> 
     hasher.finish()
 }
 
+#[cfg(feature = "gui")]
 fn prepared(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> Arc<Prepared> {
     let key = cache_key(ui, text, mentions, style);
     let frame = ui.ctx().cumulative_frame_nr();
@@ -174,6 +193,7 @@ fn prepared(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> A
     prepared
 }
 
+#[cfg(feature = "gui")]
 fn prepare(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> Prepared {
     let big = emoji::only_emoji(text).is_some_and(|count| count <= 3);
     let size = if big { style.size * 2.4 } else { style.size };
@@ -238,6 +258,7 @@ fn prepare(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> Pr
 }
 
 /// Paints laid-out text at `pos`.
+#[cfg(feature = "gui")]
 pub fn paint(ui: &egui::Ui, text: &Text, pos: Pos2, fallback: Color32) {
     ui.painter().galley(pos, text.galley.clone(), fallback);
     emoji::paint(ui, &text.galley, pos, &text.placements);
@@ -245,6 +266,7 @@ pub fn paint(ui: &egui::Ui, text: &Text, pos: Pos2, fallback: Color32) {
 
 /// Paints selectable text. The response must sense clicks and drags. Set
 /// `visible` false for off-screen galleys kept only for selection state.
+#[cfg(feature = "gui")]
 pub fn paint_selectable(
     ui: &egui::Ui,
     text: &Text,
@@ -2005,6 +2027,7 @@ mod monospace_tests {
         assert!(links("version 0.3.0 of main.rs").is_empty());
     }
 
+    #[cfg(feature = "gui")]
     fn style() -> Style {
         Style {
             size: 14.0,
@@ -2015,6 +2038,7 @@ mod monospace_tests {
         }
     }
 
+    #[cfg(feature = "gui")]
     fn cached(ctx: &egui::Context) -> usize {
         cache(ctx).lock().unwrap().entries.len()
     }
@@ -2022,6 +2046,7 @@ mod monospace_tests {
     /// A text drawn frame after frame is parsed once, at any width, and lays
     /// out the same as a fresh parse; another text, style or mention list is
     /// a parse of its own.
+    #[cfg(feature = "gui")]
     #[test]
     fn a_drawn_text_is_parsed_once_and_laid_out_the_same() {
         let ctx = egui::Context::default();
@@ -2078,6 +2103,7 @@ mod monospace_tests {
 
     /// The cache stays bounded: past its size, texts not drawn in the last
     /// two frames go, and the ones on screen stay.
+    #[cfg(feature = "gui")]
     #[test]
     fn the_parse_cache_keeps_only_what_is_drawn_once_full() {
         let ctx = egui::Context::default();
