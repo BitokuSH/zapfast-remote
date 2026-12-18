@@ -70,6 +70,103 @@ server's data directory layout (ADR-013) comes with the hub in step 2.2.
 - Server-wide requests: list accounts, add account (relay `LinkStatus`, QR and
   pair code to the asking connection only), remove account.
 
+#### Step 2.2 outcome
+
+`src/remote/server/` (feature `server` only) holds the hub; nothing in it
+listens on the network yet, so connections arrive through
+`HubHandle::attach` as any `Transport` (the Phase 1 loopback in tests),
+already authenticated. `zapfast-server run [--data-dir <folder>]` starts it
+over the data directory with the headless worker for each account; anything
+else prints the version.
+
+- Data directory (`data.rs`): `--data-dir` or `ZAPFAST_DATA_DIR`, never
+  guessed, laid out by `paths::AppDirs::under` as the desktop's
+  `state/accounts/<id>/` and `cache/accounts/<id>/`. The accounts are the
+  numbered folders under `state/accounts/`; a new one takes the next number.
+  There is no roster file. Keys stay in `ZAPFAST_KEY_FILE`.
+- The hub (`hub.rs`) is one task that owns every account's `Backend` and
+  every connection, so nothing is locked. Each connection has a task that
+  reads its frames in and writes its queue (`OUTGOING_QUEUE`, 256 messages)
+  out. The hub only `try_send`s: a full queue disconnects that connection
+  (its task is aborted and its transport closed), and the others carry on.
+  Workers emit into their unbounded event channel and wake the hub through
+  the headless `Waker`; a build with `gui` (only `--all-features`) has the
+  window's waker, so there the hub polls every 50 ms instead.
+- Every connection hears every account (one connection per desktop,
+  ADR-004). A Broadcast goes to all of them as a `Notice`, a Local event to
+  none, a Reply to the connection that asked.
+- Reply routing (`routes.rs`): the worker's events carry no request id, so
+  each request that expects a reply leaves an entry keyed by what the reply
+  repeats (chat, message, query, privacy kind, invite code, permission) and
+  the reply goes to the oldest entry with that key. Numbers a client chose
+  (`CreateGroup` and `NewContact` `request`, `ListChatShared` `request`, a
+  status post's `attempt`) are replaced by the hub's own before the worker
+  sees them and put back in the reply, so two clients counting from one
+  cannot collide. A refused send is matched by chat and what it carried,
+  else by chat alone. An upload's first progress report is matched by chat
+  to a `SendFiles` (one per file) or `SendImage`, then follows the worker's
+  number to its end; a `Cancel` of the request cancels its upload gates,
+  and a call's cancel flag as in Phase 1. `Receipts` goes to whoever asked
+  last (the worker has one watched message). `Info` and `Error` with no key
+  go to every connection as `Unrequested`; an invite link, code or preview
+  nobody asked for, and a hub number with no request, are dropped. Entries
+  expire after 10 minutes, at most 1,024 per account, and go with their
+  connection.
+- Server-wide requests: `ListAccounts` (in folder order, with the name from
+  `Me` and whether the link is up) and `AddAccount` (creates the next folder,
+  starts its worker, answers `AccountAdded`). A link state's QR code, pair
+  code and phone being paired go only to the connection linking the account
+  (the one that added it, or the last to send `PairWithPhone`); the others,
+  and connections that attach later, hear `Unlinked` without them.
+  `RemoveAccount` names its account: the hub stops offering it, the worker
+  unlinks and emits `AccountRemoved` (broadcast), then on a blocking thread
+  the hub stops the worker, deletes the state and cache folders, and only
+  once the archive is gone forgets its key, the desktop's order. New wire
+  value: `RequestFailure::Storage`, for folders that could not be made.
+- Presence: the hub keeps each connection's last `SetOnline` and tells the
+  worker the OR when it changes, so a connection closing takes the account
+  offline if it was the last one online. `PresencePolicy::Manual` is
+  untouched. Heartbeats, typing and the rest of ADR-006 are Phase 4.
+- Blobs: events' files are published to an in-memory table per account
+  (`files.rs`, at most 65,536) so a later action can name them; uploads are
+  not known yet, so an action naming one answers `Failed(UnknownUpload)`.
+- Logs carry connection, device and account numbers, variant names and
+  error kinds only.
+
+Tests (`server/tests.rs`, `routes.rs`, `data.rs`, `files.rs`; 19 in all,
+fake engine of recording backends, a temporary data directory, fixture
+strings only): a reply reaches only the asker; equal client numbers reach
+their own client; broadcasts reach two connections and a Local event
+neither; an `Error` with no request reaches both; a client that never reads
+is disconnected while another receives all 16 notices and a `Pong`; the QR
+code reaches only the connection that added the account, the pair code and
+phone only the one that asked to pair, a later connection gets the state
+without them, and `Debug` of the others' frames shows neither; accounts list
+in order with their names; wrong scope and unknown accounts fail; removal
+stops the worker, deletes both folders, then forgets the key, after which
+the account is unknown; the account stays online while any connection says
+so and goes offline when the last one leaves; routing of refused sends,
+uploads, unrequested secrets, receipts and expiry.
+
+Checked on Linux (x86_64) only: `cargo fmt --all --check`; `cargo clippy
+--locked --all-targets -- -D warnings`, with `--all-features`, and with
+`--no-default-features --features server`; `cargo test --locked
+--all-targets` (lib 2892 passed, 25 ignored), with `--all-features` (lib
+2981 passed, 25 ignored) and with `--no-default-features --features server`
+(lib 1248 passed, 7 ignored); `RUSTDOCFLAGS='-D warnings' cargo doc --locked
+--all-features --no-deps`. `cargo tree -e normal` for the default build
+still lists 829 lines; no dependency was added. `zapfast-server run` was
+started once against an empty data directory and stopped by a timeout.
+
+Deferred: the listener, handshake and device authentication (2.3), uploads
+and serving blobs (2.5), graceful shutdown on a signal (2.6; `run` stops
+when killed, and SQLite rolls back what was cut short). Errors and infos
+are not tied to their request, since the worker raises them without one;
+the replies matched by key can reach the wrong connection when two clients
+ask the same thing at once, which answers both the same way. The worker
+words its replies in the default locale, not each client's. A connection
+dropping does not yet cancel its call or typing (Phases 4 and 6).
+
 ### 2.3 Listener and TLS
 
 - Generate and persist the certificate on first start; serve WebSocket over
