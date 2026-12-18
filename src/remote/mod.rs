@@ -16,6 +16,8 @@ pub mod connector;
 pub mod convert;
 #[cfg(feature = "server")]
 pub mod key_file;
+#[cfg(any(feature = "remote", feature = "server"))]
+pub mod pairing;
 #[cfg(feature = "server")]
 pub mod server;
 #[cfg(any(feature = "remote", feature = "server"))]
