@@ -506,3 +506,36 @@ async fn blobs_cross_real_sockets_both_ways() {
     link.close().await;
     server.stop().await;
 }
+
+#[tokio::test]
+async fn shutting_down_closes_connections_and_stops_accepting() {
+    let server = Server::start().await;
+    let (mut link, _) = server.connect(paired()).await.unwrap();
+    let (mut other, _) = server.connect(paired()).await.unwrap();
+    let began = std::time::Instant::now();
+    // The clients read and answer the close, as a desktop does.
+    let (stopped, _, _) = tokio::join!(
+        crate::remote::server::shutdown::graceful(
+            &server.listening,
+            &server.hub,
+            Duration::from_secs(20)
+        ),
+        async {
+            closed(&mut link).await;
+            link.close().await;
+        },
+        async {
+            closed(&mut other).await;
+            other.close().await;
+        },
+    );
+    assert!(stopped);
+    assert!(
+        began.elapsed() < Duration::from_secs(1),
+        "connections closed themselves, not by the abort after the goodbye time"
+    );
+    // Nothing is accepted any more, and the hub has stopped.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(server.connect(paired()).await.is_err());
+    assert!(server.hub.accounts().await.is_empty());
+}

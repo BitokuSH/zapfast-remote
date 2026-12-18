@@ -135,7 +135,7 @@ fn run(version: &'static str, args: Vec<OsString>) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        match listener::listen(
+        let listening = match listener::listen(
             &address,
             &identity,
             hub.clone(),
@@ -144,17 +144,34 @@ fn run(version: &'static str, args: Vec<OsString>) -> ExitCode {
         )
         .await
         {
-            Ok(listening) => log::info!("listening on port {}", listening.local_addr().port()),
+            Ok(listening) => {
+                log::info!("listening on port {}", listening.local_addr().port());
+                listening
+            }
             Err(error) => {
                 log::error!("{error}");
                 eprintln!("zapfast-server: {error}");
                 hub.shutdown().await;
                 return ExitCode::FAILURE;
             }
+        };
+        let watch = watch_revocations(store, hub.clone(), REVOCATION_CHECK);
+        let mut task = task;
+        tokio::select! {
+            () = server::shutdown::requested() => {
+                log::info!("stopping");
+                drop(watch);
+                if server::shutdown::graceful(&listening, &hub, server::shutdown::GRACE).await {
+                    let _ = task.await;
+                    log::info!("stopped");
+                } else {
+                    log::warn!("stopping took too long; leaving the rest to the exit");
+                    task.abort();
+                }
+                ExitCode::SUCCESS
+            }
+            _ = &mut task => ExitCode::SUCCESS,
         }
-        let _watch = watch_revocations(store, hub.clone(), REVOCATION_CHECK);
-        let _ = task.await;
-        ExitCode::SUCCESS
     })
 }
 

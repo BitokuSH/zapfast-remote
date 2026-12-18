@@ -72,6 +72,10 @@ pub const OUTGOING_QUEUE: usize = 256;
 /// reader waits while it is full.
 const INPUT_QUEUE: usize = 256;
 
+/// How long shutdown lets connections close their transports before it
+/// aborts their tasks.
+const CONNECTION_GOODBYE: Duration = Duration::from_secs(2);
+
 /// With a window in the build the worker's waker repaints it and cannot
 /// call the hub, so the hub looks for events this often instead.
 #[cfg(feature = "gui")]
@@ -1224,9 +1228,24 @@ impl Hub {
     }
 
     async fn shutdown(&mut self) {
+        // Let every connection's task say goodbye: forgetting a connection
+        // drops its queues, which ends the task's loop and closes its
+        // transport. One that does not finish in time is aborted.
         let connections: Vec<ConnectionId> = self.connections.keys().copied().collect();
+        let mut tasks = Vec::with_capacity(connections.len());
         for connection in connections {
-            self.disconnect(connection);
+            if let Some(link) = self.connections.get(&connection) {
+                tasks.push(link.task.clone());
+            }
+            self.forget(connection);
+        }
+        let deadline = tokio::time::Instant::now() + CONNECTION_GOODBYE;
+        while tasks.iter().any(|task| !task.is_finished()) && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        for task in tasks {
+            task.abort();
         }
         let mut backends: Vec<Backend> = std::mem::take(&mut self.accounts)
             .into_values()
