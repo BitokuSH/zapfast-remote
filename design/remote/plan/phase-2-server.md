@@ -175,6 +175,100 @@ dropping does not yet cancel its call or typing (Phases 4 and 6).
   typed refusal (version mismatch, unknown device, revoked).
 - Heartbeats and idle timeout.
 
+#### Step 2.3 outcome
+
+`zapfast-server run [--data-dir <folder>] [--listen <host:port>]` now
+listens: TLS 1.3 with the server's own certificate, a WebSocket inside it,
+the handshake, then the hub of step 2.2. The default address is every IPv4
+interface on port 47130 (no ADR named one; 47119 is the desktop's own
+single-instance port). Until the device store of step 2.4 the binary runs
+with `NoDevices`, so it refuses every desktop.
+
+- Certificate (`server/identity.rs`): on first start an ECDSA P-256
+  self-signed certificate (rcgen's default validity, 1975 to 4096) and its
+  key are written as one PEM file, `state/server/identity.pem` in the data
+  directory, with mode 0600 in a 0700 folder, staged and renamed in one
+  step. Later starts reuse it. A file open to others is refused, as the
+  archive key file is, and a file without both a certificate and a key is
+  refused and kept, never replaced: desktops pinned its fingerprint.
+  `Identity::fingerprint` is the SHA-256 of the certificate's DER
+  (`remote::tls::Fingerprint`, 64 lowercase hex digits), for the pairing
+  secret of 2.4. `Debug` shows only the fingerprint.
+- Transport (`remote/websocket.rs`, `remote` and `server`): `WebSocket<S>`
+  implements Phase 1's `Transport` over tokio-websockets, one binary message
+  per encoded message. Both sides cap a WebSocket message at
+  `MAX_MESSAGE` (the codec's `MAX_FRAME`, 1 MiB), so a longer one closes
+  the connection before it is read; a text message is malformed. A receive
+  that hears no binary message for the idle timeout fails with the new
+  `TransportError::Idle`, and the caller closes. The timeout is
+  `IDLE_TIMEOUT`, 30 s, ADR-006's; a client sends a `Ping` every `HEARTBEAT`
+  (10 s) when it has nothing else to say and the hub answers `Pong`.
+  WebSocket-level pings do not count.
+- Listener (`server/listener.rs`): each accepted connection has
+  `HANDSHAKE_TIMEOUT` (10 s) for TLS, the upgrade and its `Hello`, and at
+  most `PENDING_HANDSHAKES` (64) wait at once. The `Hello` is checked for the
+  protocol version first (ADR-012), then handed with the peer address to a
+  `DeviceVerifier` (`server/devices.rs`), the seam 2.4 fills with the device
+  store; it returns `Admitted { device, issued_key }` or a `Refusal`. A
+  refused connection gets its `Refused` frame and is closed; a first frame
+  that is not a `Hello` gets `Error`. A welcomed one gets `Welcome` with the
+  hub's account list, then goes to `HubHandle::attach` under its device id.
+- Client (`remote/connector.rs`, `remote`, and server tests): `connect`
+  dials `host:port`, accepts exactly the certificate whose fingerprint was
+  pinned (a rustls `ServerCertVerifier` comparing the SHA-256; no CA, no
+  host name, no dates, SNI off; the handshake signature is still verified),
+  upgrades, sends the `Hello`, and returns the connection and `Welcome`, or
+  a `ConnectError` that tells a wrong certificate, a refusal, a timeout
+  (`CONNECT_TIMEOUT`, 15 s) and the network apart.
+- Logs say what happened by kind: no address, key, code, certificate or
+  frame content. The binary logs the port it listens on and whether it made
+  a certificate.
+- Dependencies, all from crates.io and already in the tree at these
+  versions: `tokio-rustls` 0.26 and `futures-util` 0.3 (`sink`), optional
+  under `remote` and `server`; `rcgen` 0.14 (`crypto`, `pem`, `ring`) and
+  tokio-websockets' `server` feature under `server`. `cargo tree --locked -e
+  normal --prefix none | sort -u` still lists 829 lines for the default
+  build and 479 for the server build; `Cargo.lock` only gains the three
+  names in ZapFast's own dependency list.
+
+Tests (real sockets on `127.0.0.1:0`, the client's own connector, recording
+workers, a temporary data directory, fixture device ids and keys): a paired
+device is welcomed with the account list, then a `ListAccounts` reply and a
+`Pong` come back through the hub; the client refuses a certificate it did
+not pin (all zeros, or another server's) and still accepts its own; a newer
+protocol is refused with `VersionMismatch` naming the server to update; a
+wrong key, an unknown device and a revoked one are refused; `NoDevices`
+refuses a device and a pairing code; with a 300 ms idle timeout a silent
+connection is closed while one sending a `Ping` every 100 ms stays open; a
+message one byte over `MAX_MESSAGE` closes its connection and the server
+carries on; the fingerprint survives a restart over the same data
+directory and the old pin still connects; the identity file is 0600 in a
+0700 folder, one made 0644 or 0640 is refused and left untouched, one
+without both halves is refused and kept; `--listen` parsing; fingerprint
+hex round trip. The WebSocket transport alone, over memory: frames both
+ways and a close, a message over the limit refused before it is read, and
+silence past the idle timeout.
+
+Checked on Linux (x86_64) only: `cargo fmt --all --check`; `cargo clippy
+--locked --all-targets -- -D warnings`, with `--all-features`, with
+`--no-default-features --features server`, and `--lib --features remote`;
+`cargo test --locked --all-targets` (lib 2892 passed, 25 ignored), with
+`--all-features` (lib 3003 passed, 25 ignored) and with
+`--no-default-features --features server` (lib 1270 passed, 7 ignored);
+`RUSTDOCFLAGS='-D warnings' cargo doc
+--locked --all-features --no-deps`. `zapfast-server run --listen
+127.0.0.1:0` was started against an empty data directory, made its
+certificate file (0600) and listened until a timeout stopped it. A build
+with `remote` alone still stops at the archive key store, as step 2.1
+deferred.
+
+Deferred: pairing, the device store, revocation and rate limiting (2.4;
+the verifier receives the peer address for it). The client's heartbeat
+loop and reconnecting are Phase 3; here a client sends its `Ping`s itself.
+Between `Welcome` and `attach` a broadcast can be missed; the link states
+that attach sends cover what matters now, and the replica's resync
+(Phase 5) covers the rest. Only Linux was run.
+
 ### 2.4 Pairing and devices
 
 - `zapfast-server pair [--address host:port]` prints the secret (ADR-005).
