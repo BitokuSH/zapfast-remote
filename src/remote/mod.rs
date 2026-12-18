@@ -12,6 +12,8 @@ pub mod classify;
 #[cfg(any(feature = "remote", feature = "server"))]
 pub mod codec;
 pub mod convert;
+#[cfg(feature = "server")]
+pub mod key_file;
 #[cfg(any(feature = "remote", feature = "server"))]
 pub mod transport;
 pub mod waker;

@@ -138,6 +138,17 @@ fn identity_for(parent: &Path) -> Result<String> {
     ))
 }
 
+/// The OS keyring on a desktop; on a server, which has none, the key file
+/// `ZAPFAST_KEY_FILE` names (ADR-013).
+#[cfg(not(feature = "local"))]
+fn platform_store() -> Result<std::sync::Arc<dyn CredentialStoreApi>> {
+    Ok(
+        crate::remote::key_file::Store::from_env().map_err(keyring_error)?
+            as std::sync::Arc<dyn CredentialStoreApi>,
+    )
+}
+
+#[cfg(feature = "local")]
 fn platform_store() -> Result<std::sync::Arc<dyn CredentialStoreApi>> {
     #[cfg(target_os = "linux")]
     let store = zbus_secret_service_keyring_store::Store::new();
@@ -410,6 +421,39 @@ mod tests {
                 .to_string()
                 .contains("Unlock")
         );
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+
+    /// The server's key file keeps the same rules: a key is made for a new
+    /// archive, found again, and a missing one stops the archive unchanged.
+    #[cfg(feature = "server")]
+    #[test]
+    fn the_key_file_unlocks_and_never_replaces_a_missing_key() {
+        let directory = directory();
+        let path = directory.path().join("archive.db");
+        let keys = directory.path().join("keys");
+        let store = crate::remote::key_file::Store::at(keys.clone());
+        let entry = store
+            .build("rocks.zapfast.ZapFast", "archive", None)
+            .unwrap();
+        let key = key_from_entry(&path, &entry).unwrap();
+        assert_eq!(*key, *key_from_entry(&path, &entry).unwrap());
+        let connection = open(&path, &key).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE example(value TEXT); INSERT INTO example VALUES ('fixture');",
+            )
+            .unwrap();
+        drop(connection);
+        let original = fs::read(&path).unwrap();
+        fs::remove_file(&keys).unwrap();
+        assert!(
+            key_from_entry(&path, &entry)
+                .unwrap_err()
+                .to_string()
+                .contains("missing")
+        );
+        assert!(!keys.exists(), "no new key replaces the lost one");
         assert_eq!(fs::read(&path).unwrap(), original);
     }
 
