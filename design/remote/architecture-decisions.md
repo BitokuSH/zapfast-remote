@@ -143,6 +143,8 @@ zapfast-remote:1:<base64url( host:port | cert-sha256 | pairing-code )>
 - `zapfast-server devices` lists them; `devices revoke <id>` removes one and
   drops its connection.
 - Failed codes and keys are rate limited per address.
+- The layout inside the base64url part (step 2.4): one length byte, the
+  address, the 32-byte fingerprint, the 16-byte code.
 
 Why: the pasted text stops being a secret within minutes, and a lost laptop is
 revoked without touching the others.

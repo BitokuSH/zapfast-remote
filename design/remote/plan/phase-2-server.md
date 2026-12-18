@@ -276,6 +276,118 @@ that attach sends cover what matters now, and the replica's resync
 - `zapfast-server devices`, `devices revoke <id>`, `status`.
 - Rate limiting of failed codes and keys per address.
 
+#### Step 2.4 outcome
+
+`zapfast-server run` now admits paired desktops from a device store, and
+the binary has `pair --address <host[:port]>`, `devices`, `devices revoke
+<id>` and `status`, each taking `--data-dir` as `run` does.
+
+- Pairing secret (`remote/pairing.rs`, `remote` and `server`):
+  `zapfast-remote:1:` then base64url without padding of one length byte,
+  the address `host:port` in UTF-8 (1 to 255 bytes), the 32 bytes of the
+  certificate's SHA-256 and the 16 bytes of the code, the order ADR-005
+  names. `PairingSecret::parse` names what is wrong by kind (not a secret,
+  another layout version, encoding, length, address) without echoing the
+  text; `to_text` is the only way to the text, and `Debug` hides the code
+  and the address. `PairingSecret::hello` builds the desktop's pairing
+  `Hello`, whose code travels as base64url in `DeviceAuth::Pairing`. An
+  address given to `pair` without a port gets 47130.
+- Device store (`server/device_store.rs`): `state/server/devices.json`
+  beside the certificate, mode 0600 in a 0700 folder, JSON with a layout
+  version, the next device number, each device (id, name, SHA-256 of its
+  key, created, last seen, revoked, as Unix seconds) and each waiting code
+  (SHA-256, expiry). Codes live 10 minutes (ADR-005), one use; at most 32
+  wait, expired ones are dropped on every write. Pairing consumes the code
+  and issues device id `1`, `2`, ... (never reused, safe to log) and a
+  256-bit key from `getrandom`, returned once in `Welcome`; only digests
+  are stored and compared byte by byte without stopping early. A name the
+  desktop sent is trimmed, stripped of control characters and cut to 64
+  characters. A wrong key for a known id is `UnknownDevice`; the right key
+  of a revoked device is `Revoked`. Last seen is rewritten at most once a
+  minute.
+- Concurrency with a running server: every operation, in any process,
+  takes an exclusive `File::lock` on `devices.lock`, reads the file afresh,
+  and replaces it by writing, syncing and renaming a private staging file.
+  So `pair` and `devices revoke` work while `run` serves, no write is lost
+  and nobody reads half a file; the server reads the file on every
+  handshake, so a new code works at once. The verifier runs on a blocking
+  thread (`spawn_blocking`) since it touches files.
+- Revocation: `watch_revocations` reads the revoked ids every 2 s and hands
+  them to `HubHandle::disconnect_devices`, which drops every connection of
+  those devices (it sends the whole set each time, so a device welcomed
+  just before its revocation is dropped too). The next handshake is
+  refused `Revoked`.
+- Rate limit (`server/rate_limit.rs`, in memory): 5 failed codes or keys
+  per IP address (any port) within 60 s, after which that address is
+  refused `RateLimited { retry_after_secs }` without its code or key being
+  looked at, until the oldest failure is a minute old. At most 4,096
+  addresses are remembered, the quietest forgotten first.
+- A store that cannot be read (open to others, damaged, I/O) stops `run`,
+  `pair`, `devices` and `status` with a message, and at a handshake answers
+  the new wire value `Refusal::Unavailable` so a desktop does not take its
+  key for unknown. A store open to others is refused and never rewritten.
+- `DeviceVerifier::verify` takes the whole `Hello` (for the device name).
+  `Identity::load` reads the certificate without making one, for `status`.
+- `status` prints the version, protocol, the listen address `run` would use
+  (`--listen` or the default), the fingerprint, and the numbers of
+  accounts, active and revoked devices and waiting codes; no secret.
+  `pair` prints the secret alone on stdout (the operator's copy, not a
+  log) and its lifetime on stderr; the subcommands start no logger.
+- Logs: "device N paired", a connection closed because its device was
+  revoked, a handshake held back, and store errors by kind; never a code,
+  key, secret, address or device name.
+- No new dependency: `base64`, `getrandom`, `sha2` and `serde_json` were
+  already direct ones. `cargo tree --locked -e normal --prefix none | sort
+  -u` lists 829 lines for the default build and 479 for the server build;
+  `check-dependency-sources.py` passes.
+
+Tests (fixture names and addresses; every code and key made by the store):
+the secret round-trips, with IPv6 and a 255-byte address, and each parse
+error by kind; the code survives `Hello`; `Debug` of the secret, code,
+store, admission and hellos shows no code, key or secret text. Store: a
+code pairs once and the key admits after, the file holds only digests;
+two pairings get different ids and keys; an expired code, a wrong code, a
+malformed one, a short or wrong key and an unknown id are refused; a
+device revoked by a second store over the same folder is refused, and a
+wrong key for it says `UnknownDevice`; failures are rate limited per
+address, other addresses go on, and a window later it may try again; a
+file made 0644, 0640 or 0606 is refused at open and at a handshake
+(`Unavailable`) and left untouched; a new folder is 0700; a damaged file
+is refused, not replaced; eight threads with their own stores pairing at
+once lose none of 24 devices. Over real sockets on `127.0.0.1:0`: pair,
+ping, reconnect with the issued key (no key the second time), reuse of the
+code refused; an expired code refused; a secret naming another
+certificate is refused by the client before the code is sent, and the code
+still pairs; a connected device revoked from another store is
+disconnected and then refused; three wrong keys then the right one is
+`RateLimited`; and a scripted session (pair, reconnect, reused code, wrong
+key, revoke, refused) whose captured log holds none of the secret text,
+its payload, the code (base64 or hex), the key (base64, hex or bytes), the
+address or the device name. The binary: dates, default port, arguments
+around flags.
+
+Checked on Linux (x86_64) only: `cargo fmt --all --check`; `cargo clippy
+--locked --all-targets -- -D warnings`, with `--all-features` and with
+`--no-default-features --features server`; `cargo test --locked
+--all-targets` (lib 2892 passed, 25 ignored), with `--all-features` (lib
+3028 passed, 25 ignored) and with `--no-default-features --features server`
+(lib 1295 passed, 7 ignored); `RUSTDOCFLAGS='-D warnings' cargo doc
+--locked --all-features --no-deps`. By hand: `status` and `devices` on an
+empty data directory, `pair` without and with `--address`, `revoke` of an
+unknown id, `run --listen 127.0.0.1:0` serving with the store, and `run`
+and `devices` refusing a store made 0644.
+
+Deferred: the desktop's pairing dialog, keeping the key, address and
+fingerprint in the OS keyring, and reconnecting (Phase 3). The rate limit
+is per process and forgotten on restart. Revocation reaches a running
+server by polling, within about 2 s, not at once. `status` cannot tell
+whether a server is running or the address it is reachable at, only the
+listen address it would use; it creates the private server folder and
+lock file if missing. Revoked devices stay listed; there is no command to
+forget one. The secret's address is whatever the operator passes; nothing
+checks it reaches the server. Only Linux was run; the file lock and
+rename are std's on macOS and Windows, compiled for Linux only.
+
 ### 2.5 Blob store (ADR-008)
 
 - Download blobs by reference with chunking and progress, backed by the
