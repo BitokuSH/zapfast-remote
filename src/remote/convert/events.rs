@@ -73,14 +73,20 @@ fn finish(
     mut event: Event,
     files: &ClientFiles<'_>,
     expected: EventClass,
-    wiring: Vec<Wiring>,
+    mut wiring: Vec<Wiring>,
 ) -> Result<Converted<Event>, ConvertError> {
     if event_class(&event) != expected {
         return Err(ConvertError::Misclassified {
             name: event_name(&event),
         });
     }
-    rows::visit(&mut event, &mut Fill { files });
+    rows::visit(
+        &mut event,
+        &mut Fill {
+            files,
+            wiring: &mut wiring,
+        },
+    );
     Ok(Converted {
         value: event,
         wiring,
@@ -950,8 +956,16 @@ fn from_reply(
         ReplyBody::StateReplay(bodies) => Event::StateReplay(
             bodies
                 .into_iter()
-                .filter_map(|body| match from_broadcast(body, files) {
+                .filter_map(|body| match from_broadcast(body.clone(), files) {
                     Ok(event) => Some(event),
+                    // Delivered on its own once its files are here.
+                    Err(ConvertError::NotCached { blobs, .. }) => {
+                        wiring.push(Wiring::Waiting {
+                            body: Box::new(body),
+                            blobs,
+                        });
+                        None
+                    }
                     Err(error) => {
                         log::debug!("left out of a state replay: {error}");
                         None

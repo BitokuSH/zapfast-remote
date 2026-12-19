@@ -16,7 +16,6 @@ use crate::model::{
 #[cfg(feature = "engine")]
 use crate::paths::AccountDirs;
 
-#[cfg(feature = "engine")]
 pub(crate) mod media_files;
 pub(crate) mod picture_edit;
 
@@ -1951,6 +1950,10 @@ pub enum Refusal {
     QuoteUnavailable,
     /// View-once sends must be one photo, not a document or batch.
     UnsupportedViewOnce,
+    /// A remote account's server did not take the file.
+    NotUploaded,
+    /// The file is larger than a remote account's server takes.
+    TooLargeForServer,
 }
 
 /// The content of a refused send.
@@ -2057,11 +2060,7 @@ impl Backend {
         account: crate::remote::client::RemoteAccount,
         waker: Waker,
     ) -> Self {
-        let (commands, events) = link.attach(
-            account,
-            waker,
-            crate::remote::client::AccountFiles::default(),
-        );
+        let (commands, events) = link.attach(account, waker);
         Self {
             startup: None,
             commands,

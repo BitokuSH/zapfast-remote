@@ -1,12 +1,21 @@
 //! Paths nested in model rows: cleared and published on the server, filled
 //! from the cache on the client, under a blob derived from the row itself so
 //! both sides name the same file the same way.
+//!
+//! A path the server published crosses as an empty path, which says "the
+//! server holds this file under the row's blob" without naming it; a path it
+//! cannot name crosses as `None`. The client fills an empty path from its
+//! cache, or leaves `None` and reports the blob ([`Wiring::RowBlob`]), so the
+//! link fetches it and hands the window the path afterwards.
 
 use std::path::PathBuf;
 
-use super::{ClientFiles, ServerFiles, message_blob};
+use super::{ClientFiles, ServerFiles, Wiring, message_blob};
 use crate::backend::Event;
-use crate::model::{Chat, ChatId, Content, InteractiveCard, MediaItem, Message, StatusUpdate};
+use crate::model::{
+    ATTACHMENT_DOWNLOAD_LIMIT, Chat, ChatId, Content, InteractiveCard, MediaItem, Message,
+    StatusUpdate,
+};
 use crate::remote::wire::{BlobKind, BlobRef, RemoteAccountId};
 use crate::settings::NotificationSound;
 
@@ -125,6 +134,25 @@ fn nested_cards<'a>(
     }
 }
 
+/// The declared size of a message's own attachment, which decides whether
+/// its copy is fetched without being asked (the 64 MiB automatic rule).
+fn declared_size(content: &Content) -> Option<u64> {
+    match content {
+        Content::Image { media, .. }
+        | Content::Sticker { media, .. }
+        | Content::Video { media, .. }
+        | Content::Audio { media, .. }
+        | Content::Document { media, .. } => Some(media.size),
+        _ => None,
+    }
+}
+
+/// Whether a path in a row the server sent says the server holds the file.
+fn held(path: &Option<PathBuf>) -> bool {
+    path.as_ref()
+        .is_some_and(|path| path.as_os_str().is_empty())
+}
+
 /// A status post's blob: its picture or video is the post's own.
 fn status_blob(account: &RemoteAccountId, sender: &str, id: &str, kind: BlobKind) -> BlobRef {
     let kind = match kind {
@@ -150,8 +178,11 @@ pub(crate) struct Strip<'f, 'a> {
 
 impl Strip<'_, '_> {
     fn take(&mut self, path: &mut Option<PathBuf>, blob: Option<BlobRef>) {
-        if let (Some(path), Some(blob)) = (path.take(), blob) {
-            self.files.blobs.publish(&blob, &path);
+        if let (Some(taken), Some(blob)) = (path.take(), blob)
+            && self.files.blobs.publish(&blob, &taken)
+        {
+            // Empty: the server holds it under the row's blob.
+            *path = Some(PathBuf::new());
         }
     }
 }
@@ -190,20 +221,38 @@ impl RowVisitor for Strip<'_, '_> {
 }
 
 /// The client side: every nested path the server cleared is filled from the
-/// cache when the blob is there, and stays empty otherwise.
+/// cache when the blob is there, and stays empty otherwise. A file the server
+/// holds and the cache lacks is listed in `wiring`, to fetch at once when
+/// `automatic` (the 64 MiB rule) and when asked otherwise.
 pub(crate) struct Fill<'f, 'a> {
     pub(crate) files: &'f ClientFiles<'a>,
+    pub(crate) wiring: &'f mut Vec<Wiring>,
+}
+
+impl Fill<'_, '_> {
+    fn fill(&mut self, path: &mut Option<PathBuf>, blob: Option<BlobRef>, size: Option<u64>) {
+        let on_server = held(path);
+        *path = blob.as_ref().and_then(|blob| self.files.cache.cached(blob));
+        if let (None, Some(blob), true) = (path.as_ref(), blob, on_server) {
+            self.wiring.push(Wiring::RowBlob {
+                automatic: size.is_none_or(|size| size <= ATTACHMENT_DOWNLOAD_LIMIT),
+                blob,
+            });
+        }
+    }
 }
 
 impl RowVisitor for Fill<'_, '_> {
     fn message(&mut self, message: &mut Message) {
+        let account = self.files.account.clone();
         let (chat, id) = (message.chat.clone(), message.id.clone());
+        let size = declared_size(&message.content);
         for (kind, path) in content_files(&mut message.content) {
-            *path = kind.and_then(|kind| {
-                self.files
-                    .cache
-                    .cached(&message_blob(self.files.account, &chat, &id, kind))
-            });
+            let blob = kind.map(|kind| message_blob(&account, &chat, &id, kind));
+            let size = matches!(kind, Some(BlobKind::Attachment))
+                .then_some(size)
+                .flatten();
+            self.fill(path, blob, size);
         }
     }
 
@@ -212,20 +261,29 @@ impl RowVisitor for Fill<'_, '_> {
     }
 
     fn status(&mut self, status: &mut StatusUpdate) {
+        let account = self.files.account.clone();
         let (sender, id) = (status.sender.clone(), status.id.clone());
+        let size = declared_size(&status.content);
         for (kind, path) in content_files(&mut status.content) {
-            *path = kind.and_then(|kind| {
-                self.files
-                    .cache
-                    .cached(&status_blob(self.files.account, &sender, &id, kind))
-            });
+            let blob = kind.map(|kind| status_blob(&account, &sender, &id, kind));
+            let size = matches!(kind, Some(BlobKind::Attachment))
+                .then_some(size)
+                .flatten();
+            self.fill(path, blob, size);
         }
     }
 
     fn media_item(&mut self, chat: &ChatId, item: &mut MediaItem) {
-        item.path = self
-            .files
-            .cache
-            .cached(&item_blob(self.files.account, chat, item));
+        let blob = item_blob(self.files.account, chat, item);
+        // An album's items are fetched when the viewer asks for one, never
+        // all at once.
+        let on_server = held(&item.path);
+        item.path = self.files.cache.cached(&blob);
+        if item.path.is_none() && on_server {
+            self.wiring.push(Wiring::RowBlob {
+                blob,
+                automatic: false,
+            });
+        }
     }
 }

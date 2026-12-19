@@ -102,6 +102,18 @@ pub enum Wiring {
     /// handed to the window's strip: once the person cancels it, send a
     /// `Cancel` of the request that sent the file.
     UploadGate { upload: u64, gate: UploadGate },
+    /// On the client, a file a row of the event names that the server holds
+    /// and the cache lacks: the row went to the window without its path.
+    /// Fetch it now when `automatic` (within the automatic download rule),
+    /// or once the person asks for it, and hand the window the path then.
+    RowBlob { blob: BlobRef, automatic: bool },
+    /// On the client, a broadcast of a state replay that names files the
+    /// cache lacks, left out of the replay: fetch `blobs`, then convert
+    /// `body` again and deliver it on its own.
+    Waiting {
+        body: Box<Broadcast>,
+        blobs: Vec<BlobRef>,
+    },
 }
 
 /// The server's files, as clients name them.

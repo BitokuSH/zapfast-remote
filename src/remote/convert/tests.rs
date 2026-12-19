@@ -3,7 +3,7 @@
 //! from it crosses `to wire -> JSON -> from wire` and comes back unchanged
 //! apart from the documented substitutions.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -418,10 +418,32 @@ fn rows_paths_stay_empty_until_the_client_has_the_blob() {
     let Outbound::Broadcast(body) = out else {
         panic!("Messages is a broadcast");
     };
-    let mut back = event_from_broadcast(body, &mut files.client())
-        .unwrap()
-        .value;
+    let converted = event_from_broadcast(body, &mut files.client()).unwrap();
+    let mut back = converted.value;
     assert!(!has_files(&mut back));
+    // Each file the server holds is listed for the link to fetch, once, and
+    // only those.
+    let listed: HashSet<BlobRef> = converted
+        .wiring
+        .iter()
+        .map(|wiring| match wiring {
+            Wiring::RowBlob { blob, automatic } => {
+                assert!(automatic, "the scene's photos are small");
+                blob.clone()
+            }
+            other => panic!("only rows' files are listed: {other:?}"),
+        })
+        .collect();
+    assert_eq!(listed.len(), converted.wiring.len());
+    assert_eq!(
+        listed,
+        files
+            .blobs
+            .published
+            .keys()
+            .cloned()
+            .collect::<HashSet<_>>()
+    );
 }
 
 fn server_file(demo: &Demo, name: &str) -> PathBuf {

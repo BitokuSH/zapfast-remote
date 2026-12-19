@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -97,17 +98,30 @@ struct Server {
     fingerprint: Fingerprint,
     fake: Arc<Fake>,
     devices: Arc<Devices>,
+    data: DataDir,
     _root: tempfile::TempDir,
+}
+
+/// A temporary folder for fixture files too large for `/tmp`, under the
+/// build's own folder.
+fn scratch() -> tempfile::TempDir {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tmp");
+    std::fs::create_dir_all(&base).unwrap();
+    tempfile::tempdir_in(base).unwrap()
 }
 
 impl Server {
     fn start(accounts: &[&str]) -> Self {
+        Self::start_with(accounts, HubConfig::default())
+    }
+
+    fn start_with(accounts: &[&str], config: HubConfig) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .unwrap();
-        let root = tempfile::tempdir().unwrap();
+        let root = scratch();
         let data = DataDir::at(root.path());
         for id in accounts {
             data.account(&AccountId((*id).into())).ensure().unwrap();
@@ -116,8 +130,7 @@ impl Server {
         let devices = Arc::new(Devices::default());
         let (hub, listening, fingerprint) = runtime.block_on(async {
             let (hub, _task) =
-                crate::remote::server::start(data.clone(), fake.clone(), HubConfig::default())
-                    .unwrap();
+                crate::remote::server::start(data.clone(), fake.clone(), config).unwrap();
             let (identity, _) = Identity::load_or_create(&data.identity_dir()).unwrap();
             let listening = listen(
                 "127.0.0.1:0",
@@ -137,6 +150,7 @@ impl Server {
             fingerprint,
             fake,
             devices,
+            data,
             _root: root,
         }
     }
@@ -219,6 +233,7 @@ fn account(server_account: &str, root: &Path) -> RemoteAccount {
     }
 }
 
+#[track_caller]
 fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + PATIENCE;
     while !condition() {
@@ -232,6 +247,7 @@ fn connected(link: &RemoteLink) {
 }
 
 /// The next event `backend` delivers that `wanted` accepts.
+#[track_caller]
 fn event(backend: &Backend, wanted: impl Fn(&Event) -> bool) -> Event {
     let deadline = Instant::now() + PATIENCE;
     loop {
@@ -847,4 +863,600 @@ fn a_link_request_is_answered_by_the_server_or_refused_while_offline() {
         answered.recv_timeout(PATIENCE).unwrap(),
         Err(RequestError::NotConnected)
     ));
+}
+
+// Media (step 3.4): fixture files only, written by the tests.
+
+/// Account `id`'s folders on the server.
+fn server_dirs(server: &Server, id: &str) -> AccountDirs {
+    server.data.account(&AccountId(id.into()))
+}
+
+/// A fixture file of `len` bytes, each byte its offset's low bits.
+fn fixture(path: &Path, len: usize) -> Vec<u8> {
+    let bytes: Vec<u8> = (0..len).map(|at| (at % 251) as u8).collect();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, &bytes).unwrap();
+    bytes
+}
+
+/// Every event `backend` delivers until one `last` accepts, that one
+/// included.
+#[track_caller]
+fn events_until(backend: &Backend, last: impl Fn(&Event) -> bool) -> Vec<Event> {
+    let deadline = Instant::now() + PATIENCE;
+    let mut seen = Vec::new();
+    loop {
+        // The whole batch is kept: what came with the last one is not lost.
+        let batch = backend.poll();
+        let done = batch.iter().any(&last);
+        seen.extend(batch);
+        if done {
+            return seen;
+        }
+        assert!(Instant::now() < deadline, "the event arrives");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// A downloaded attachment, as the server's worker reports it.
+fn media_event(message: &str, path: &Path) -> Event {
+    Event::Media {
+        card: None,
+        chat: CHAT.into(),
+        message: message.into(),
+        result: Ok(path.to_path_buf()),
+    }
+}
+
+fn is_media(message: &str) -> impl Fn(&Event) -> bool + '_ {
+    move |event| matches!(event, Event::Media { message: id, .. } if id == message)
+}
+
+/// The local path a `Media` event hands the window.
+fn media_path(event: &Event) -> PathBuf {
+    match event {
+        Event::Media {
+            result: Ok(path), ..
+        } => path.clone(),
+        other => panic!("not a downloaded file: {other:?}"),
+    }
+}
+
+/// A connected desktop with account 1 of `server`, its folders in `root`.
+fn desktop(server: &Server, root: &Path) -> (RemoteLink, Backend) {
+    let link = RemoteLink::connect(server.config());
+    let backend = Backend::remote(&link, account("1", root), Waker::default());
+    connected(&link);
+    (link, backend)
+}
+
+#[test]
+fn a_downloaded_attachment_is_fetched_and_the_window_gets_a_local_copy() {
+    let server = Server::start(&["1"]);
+    let folders = tempfile::tempdir().unwrap();
+    let (_link, backend) = desktop(&server, folders.path());
+    let on_server = server_dirs(&server, "1").media_cache_dir().join("m1.jpg");
+    let bytes = fixture(&on_server, 600 * 1024);
+
+    server.emit("1", media_event("m1", &on_server));
+    let seen = events_until(&backend, is_media("m1"));
+    let local = media_path(seen.last().unwrap());
+    assert!(local.starts_with(account("1", folders.path()).dirs.media_cache_dir()));
+    assert_eq!(local.extension().unwrap(), "jpg", "the server's extension");
+    assert_eq!(std::fs::read(&local).unwrap(), bytes);
+    // The ring moved with the chunks, up to the whole file.
+    let rings: Vec<u8> = seen
+        .iter()
+        .filter_map(|event| match event {
+            Event::DownloadProgress {
+                chat,
+                message,
+                percent,
+            } if chat == CHAT && message == "m1" => Some(*percent),
+            _ => None,
+        })
+        .collect();
+    assert!(rings.len() >= 3, "a ring for each chunk: {rings:?}");
+    assert!(rings.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(rings.last(), Some(&100));
+
+    // The same file named again comes from the copy: the server's is gone,
+    // so a second fetch would fail.
+    std::fs::remove_file(&on_server).unwrap();
+    server.emit("1", media_event("m1", &on_server));
+    let again = event(&backend, is_media("m1"));
+    assert_eq!(media_path(&again), local);
+    // The window asking for it again is answered from the copy too.
+    backend.send(Command::Download {
+        manual: true,
+        card: None,
+        chat: CHAT.into(),
+        message: "m1".into(),
+    });
+    assert_eq!(media_path(&event(&backend, is_media("m1"))), local);
+    std::thread::sleep(QUIET);
+    assert!(
+        !server
+            .commands("1")
+            .iter()
+            .any(|command| matches!(command, Command::Download { .. }))
+    );
+}
+
+#[test]
+fn more_fetches_than_the_server_runs_at_once_all_arrive() {
+    let server = Server::start(&["1"]);
+    let folders = tempfile::tempdir().unwrap();
+    let (_link, backend) = desktop(&server, folders.path());
+    let cache = server_dirs(&server, "1").media_cache_dir();
+    let mut expected = HashMap::new();
+    for index in 0..20 {
+        let id = format!("m{index}");
+        let path = cache.join(format!("{id}.png"));
+        expected.insert(id.clone(), fixture(&path, 300 * 1024 + index));
+        server.emit("1", media_event(&id, &path));
+    }
+    let mut arrived = HashMap::new();
+    let deadline = Instant::now() + PATIENCE;
+    while arrived.len() < expected.len() {
+        for event in backend.poll() {
+            if let Event::Media { message, .. } = &event {
+                arrived.insert(message.clone(), std::fs::read(media_path(&event)).unwrap());
+            }
+        }
+        assert!(Instant::now() < deadline, "every file arrives");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(arrived, expected);
+}
+
+#[test]
+fn a_file_gone_from_the_server_fails_for_the_bubble_to_retry() {
+    let server = Server::start(&["1"]);
+    let folders = tempfile::tempdir().unwrap();
+    let (_link, backend) = desktop(&server, folders.path());
+    let gone = server_dirs(&server, "1").media_cache_dir().join("gone.jpg");
+
+    server.emit("1", media_event("m1", &gone));
+    let failed = event(&backend, is_media("m1"));
+    let Event::Media {
+        result: Err(text), ..
+    } = failed
+    else {
+        panic!("a failure: {failed:?}")
+    };
+    assert_eq!(text, words(Locale::default(), Words::FetchFailed));
+    // Never a toast.
+    assert!(!hears(&backend, |event| matches!(event, Event::Error(_))));
+}
+
+#[test]
+fn a_message_deleted_mid_fetch_cancels_it() {
+    let server = Server::start(&["1"]);
+    let folders = tempfile::tempdir().unwrap();
+    let (_link, backend) = desktop(&server, folders.path());
+    let on_server = server_dirs(&server, "1").media_cache_dir().join("big.mp4");
+    fixture(&on_server, 8 * 1024 * 1024);
+
+    server.emit("1", media_event("m1", &on_server));
+    server.emit(
+        "1",
+        Event::MessageDeleted {
+            chat: CHAT.into(),
+            id: "m1".into(),
+        },
+    );
+    event(&backend, |event| {
+        matches!(event, Event::MessageDeleted { .. })
+    });
+    assert!(!hears(&backend, is_media("m1")));
+    // Nothing of it stays here, whole or partial.
+    let kept = walk(&account("1", folders.path()).dirs.cache);
+    assert!(kept.is_empty(), "{} files left", kept.len());
+    // The connection carries on.
+    server.emit("1", typing(CHAT));
+    event(&backend, is_typing);
+}
+
+/// Every file under `dir`.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(entry.path());
+            } else {
+                files.push(entry.path());
+            }
+        }
+    }
+    files
+}
+
+/// A message with a picture whose file is at `path` on the server, of
+/// declared size `size`.
+fn picture(id: &str, path: &Path, size: u64) -> crate::model::Message {
+    crate::model::Message {
+        id: id.into(),
+        chat: CHAT.into(),
+        sender: CHAT.into(),
+        sender_name: None,
+        from_me: false,
+        timestamp: 1,
+        history_order: None,
+        content: crate::model::Content::Image {
+            caption: None,
+            media: crate::model::Media {
+                mime: "image/png".into(),
+                size,
+                width: None,
+                height: None,
+                album: None,
+                path: Some(path.to_path_buf()),
+                state: crate::model::MediaState::Idle,
+            },
+            motion: None,
+        },
+        status: crate::model::Delivery::None,
+        delivered_at: None,
+        read_at: None,
+        quoted: None,
+        reactions: Vec::new(),
+        edited: false,
+        mentions: Vec::new(),
+        forwarded: false,
+        thumbnail: None,
+    }
+}
+
+#[test]
+fn a_page_of_messages_fetches_small_files_and_big_ones_when_asked() {
+    let server = Server::start(&["1"]);
+    let folders = tempfile::tempdir().unwrap();
+    let (_link, backend) = desktop(&server, folders.path());
+    let cache = server_dirs(&server, "1").media_cache_dir();
+    let small = cache.join("small.png");
+    let small_bytes = fixture(&small, 1000);
+    let big = cache.join("big.png");
+    let big_bytes = fixture(&big, 2000);
+    let over_limit = crate::model::ATTACHMENT_DOWNLOAD_LIMIT + 1;
+
+    server.emit(
+        "1",
+        Event::Messages {
+            chat: CHAT.into(),
+            messages: vec![
+                picture("small", &small, 1000),
+                picture("big", &big, over_limit),
+            ],
+            older: false,
+            complete: true,
+        },
+    );
+    // The small file may come in the same batch as the page.
+    let mut seen = events_until(&backend, |event| matches!(event, Event::Messages { .. }));
+    let Some(Event::Messages { messages, .. }) = seen
+        .iter()
+        .find(|event| matches!(event, Event::Messages { .. }))
+    else {
+        unreachable!()
+    };
+    assert!(
+        messages
+            .iter()
+            .all(|message| message.content.media().unwrap().path.is_none()),
+        "the page comes at once, without the files"
+    );
+    if !seen.iter().any(is_media("small")) {
+        seen.extend(events_until(&backend, is_media("small")));
+    }
+    let fetched = seen.into_iter().find(is_media("small")).unwrap();
+    assert_eq!(std::fs::read(media_path(&fetched)).unwrap(), small_bytes);
+    assert!(
+        !hears(&backend, is_media("big")),
+        "over the automatic limit"
+    );
+
+    // The person clicks it: the server's copy comes, and the server is not
+    // asked to download it again.
+    backend.send(Command::Download {
+        manual: true,
+        card: None,
+        chat: CHAT.into(),
+        message: "big".into(),
+    });
+    let fetched = event(&backend, is_media("big"));
+    assert_eq!(std::fs::read(media_path(&fetched)).unwrap(), big_bytes);
+    std::thread::sleep(QUIET);
+    assert!(
+        !server
+            .commands("1")
+            .iter()
+            .any(|command| matches!(command, Command::Download { .. }))
+    );
+
+    // A copy gone from here is fetched again; once the server's is gone
+    // too, the server is asked to download it again.
+    std::fs::remove_file(&big).unwrap();
+    let local = media_path(&fetched);
+    std::fs::remove_file(&local).unwrap();
+    backend.send(Command::AttachmentMissing {
+        chat: CHAT.into(),
+        message: "big".into(),
+        card: None,
+        path: local,
+    });
+    let asked = server.command("1", |command| matches!(command, Command::Download { .. }));
+    assert!(matches!(asked, Command::Download { message, .. } if message == "big"));
+}
+
+#[test]
+fn avatars_and_stickers_come_as_local_copies_and_a_sticker_goes_back_by_its_blob() {
+    let server = Server::start(&["1"]);
+    let folders = tempfile::tempdir().unwrap();
+    let (_link, backend) = desktop(&server, folders.path());
+    let dirs = server_dirs(&server, "1");
+    let avatar = dirs.avatar_file(CHAT, false);
+    let avatar_bytes = fixture(&avatar, 4000);
+    let sticker = dirs.sticker_cache_dir().join("fixture.webp");
+    let sticker_bytes = fixture(&sticker, 3000);
+
+    server.emit(
+        "1",
+        Event::Avatar {
+            id: CHAT.into(),
+            full: false,
+            path: Some(avatar.clone()),
+        },
+    );
+    let got = event(&backend, |event| matches!(event, Event::Avatar { .. }));
+    let Event::Avatar {
+        path: Some(local), ..
+    } = got
+    else {
+        panic!("a picture: {got:?}")
+    };
+    assert!(local.starts_with(account("1", folders.path()).dirs.avatar_cache_dir()));
+    assert_eq!(std::fs::read(&local).unwrap(), avatar_bytes);
+
+    server.emit(
+        "1",
+        Event::Stickers {
+            favorites: vec![sticker.clone()],
+            packs: Vec::new(),
+            recent: Vec::new(),
+            received: Vec::new(),
+            emojis: HashMap::from([(sticker.clone(), vec!["fixture-emoji".to_owned()])]),
+        },
+    );
+    let got = event(&backend, |event| matches!(event, Event::Stickers { .. }));
+    let Event::Stickers {
+        favorites, emojis, ..
+    } = got
+    else {
+        unreachable!()
+    };
+    assert_eq!(favorites.len(), 1);
+    let local = favorites[0].clone();
+    assert_eq!(std::fs::read(&local).unwrap(), sticker_bytes);
+    assert_eq!(local.extension().unwrap(), "webp");
+    assert_eq!(emojis[&local], vec!["fixture-emoji".to_owned()]);
+
+    // Sending it names the server's own file; nothing is uploaded.
+    backend.send(Command::SendSticker {
+        chat: CHAT.into(),
+        path: local,
+        quoting: None,
+    });
+    let sent = server.command("1", |command| {
+        matches!(command, Command::SendSticker { .. })
+    });
+    let Command::SendSticker { path, .. } = sent else {
+        unreachable!()
+    };
+    assert_eq!(path, sticker);
+}
+
+/// The worker's `SendFiles` that `send` leads to.
+fn send_files(chat: &str, paths: Vec<PathBuf>) -> Command {
+    Command::SendFiles {
+        chat: chat.into(),
+        paths,
+        documents: true,
+        view_once: false,
+        caption: Some("fixture caption".into()),
+        mentions: Vec::new(),
+        quoting: None,
+    }
+}
+
+#[test]
+fn an_attachment_is_uploaded_before_its_send_reaches_the_server() {
+    let server = Server::start(&["1"]);
+    let folders = tempfile::tempdir().unwrap();
+    let (_link, backend) = desktop(&server, folders.path());
+    let files = scratch();
+    let first = files.path().join("report fixture.pdf");
+    let first_bytes = fixture(&first, 700 * 1024);
+    let second = files.path().join("empty.txt");
+    let second_bytes = fixture(&second, 0);
+
+    backend.send(send_files(CHAT, vec![first.clone(), second.clone()]));
+    let sent = server.command("1", |command| matches!(command, Command::SendFiles { .. }));
+    let Command::SendFiles {
+        paths,
+        documents,
+        caption,
+        ..
+    } = sent
+    else {
+        unreachable!()
+    };
+    assert!(documents);
+    assert_eq!(caption.as_deref(), Some("fixture caption"));
+    assert_eq!(paths.len(), 2);
+    assert!(
+        paths
+            .iter()
+            .all(|path| path.starts_with(server.data.uploads_dir()))
+    );
+    assert_eq!(paths[0].file_name().unwrap(), "report fixture.pdf");
+    assert_eq!(std::fs::read(&paths[0]).unwrap(), first_bytes);
+    assert_eq!(std::fs::read(&paths[1]).unwrap(), second_bytes);
+
+    // Each attachment had its strip, from 0 to the whole file, then ended.
+    let mut seen = Vec::new();
+    while seen
+        .iter()
+        .filter(|event| matches!(event, Event::UploadEnded { .. }))
+        .count()
+        < 2
+    {
+        seen.extend(events_until(&backend, |event| {
+            matches!(event, Event::UploadEnded { .. })
+        }));
+    }
+    let percents: Vec<(u64, u8)> = seen
+        .iter()
+        .filter_map(|event| match event {
+            Event::UploadProgress { id, percent, .. } => Some((*id, *percent)),
+            _ => None,
+        })
+        .collect();
+    let strips: HashSet<u64> = percents.iter().map(|(id, _)| *id).collect();
+    assert_eq!(strips.len(), 2);
+    for strip in strips {
+        let mine: Vec<u8> = percents
+            .iter()
+            .filter(|(id, _)| *id == strip)
+            .map(|(_, percent)| *percent)
+            .collect();
+        assert_eq!(mine.first(), Some(&0));
+        assert_eq!(mine.last(), Some(&100));
+    }
+}
+
+#[test]
+fn cancelling_an_upload_sends_nothing() {
+    let server = Server::start(&["1"]);
+    let folders = tempfile::tempdir().unwrap();
+    let (_link, backend) = desktop(&server, folders.path());
+    let files = scratch();
+    let file = files.path().join("long.mp4");
+    fixture(&file, 16 * 1024 * 1024);
+
+    backend.send(send_files(CHAT, vec![file]));
+    // Cancelled the moment its strip shows.
+    let deadline = Instant::now() + PATIENCE;
+    let (id, gate) = 'strip: loop {
+        for event in backend.poll() {
+            if let Event::UploadProgress { id, gate, .. } = event {
+                break 'strip (id, gate);
+            }
+        }
+        assert!(Instant::now() < deadline, "the strip shows");
+        std::hint::spin_loop();
+    };
+    assert!(gate.cancel());
+    event(
+        &backend,
+        |event| matches!(event, Event::UploadEnded { id: ended } if *ended == id),
+    );
+    std::thread::sleep(QUIET);
+    assert!(
+        !server
+            .commands("1")
+            .iter()
+            .any(|command| matches!(command, Command::SendFiles { .. }))
+    );
+    assert!(!hears(&backend, |event| matches!(
+        event,
+        Event::SendRefused { .. } | Event::Error(_)
+    )));
+}
+
+#[test]
+fn a_file_too_large_for_the_server_is_handed_back() {
+    let config = HubConfig {
+        uploads: crate::remote::server::uploads::UploadLimits {
+            per_file: 1000,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let server = Server::start_with(&["1"], config);
+    let folders = tempfile::tempdir().unwrap();
+    let (_link, backend) = desktop(&server, folders.path());
+    let files = scratch();
+    let file = files.path().join("large.bin");
+    fixture(&file, 5000);
+
+    backend.send(send_files(CHAT, vec![file.clone()]));
+    let refused = event(&backend, |event| matches!(event, Event::SendRefused { .. }));
+    let Event::SendRefused {
+        chat,
+        unsent,
+        reason,
+        ..
+    } = refused
+    else {
+        unreachable!()
+    };
+    assert_eq!(chat, CHAT);
+    assert_eq!(reason, crate::backend::Refusal::TooLargeForServer);
+    assert!(matches!(
+        unsent,
+        crate::backend::Unsent::Files { paths, documents: true, caption: Some(_), .. } if paths == vec![file]
+    ));
+    assert!(
+        !server
+            .commands("1")
+            .iter()
+            .any(|command| matches!(command, Command::SendFiles { .. }))
+    );
+}
+
+#[test]
+fn the_media_cache_is_measured_and_emptied_here() {
+    let server = Server::start(&["1"]);
+    let folders = tempfile::tempdir().unwrap();
+    let (_link, backend) = desktop(&server, folders.path());
+    let on_server = server_dirs(&server, "1").media_cache_dir().join("m1.jpg");
+    fixture(&on_server, 5000);
+    server.emit("1", media_event("m1", &on_server));
+    let local = media_path(&event(&backend, is_media("m1")));
+
+    backend.send(Command::LoadStorageStats { token: 4 });
+    let measured = event(&backend, |event| {
+        matches!(event, Event::StorageStats { .. })
+    });
+    let Event::StorageStats {
+        stats: Some(stats),
+        token: 4,
+        cleared: false,
+    } = measured
+    else {
+        panic!("a measurement: {measured:?}")
+    };
+    assert_eq!(stats.files_total(), 1);
+
+    backend.send(Command::ClearMediaCache { token: 5 });
+    let cleared = event(&backend, |event| {
+        matches!(event, Event::StorageStats { .. })
+    });
+    assert!(matches!(
+        cleared,
+        Event::StorageStats {
+            cleared: true,
+            token: 5,
+            ..
+        }
+    ));
+    assert!(!local.exists());
+    // Named again, it is fetched again rather than taken as cached.
+    server.emit("1", media_event("m1", &on_server));
+    let again = media_path(&event(&backend, is_media("m1")));
+    assert!(again.exists());
 }

@@ -1132,7 +1132,7 @@ impl Hub {
             .into_iter()
             .filter_map(|wiring| match wiring {
                 Wiring::UploadGate { upload, gate } => Some((upload, gate)),
-                Wiring::CancelFlag { .. } => None,
+                Wiring::CancelFlag { .. } | Wiring::RowBlob { .. } | Wiring::Waiting { .. } => None,
             })
             .collect();
         match converted.value {

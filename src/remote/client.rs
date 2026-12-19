@@ -31,10 +31,13 @@
 //! link is down nothing is queued (ADR-009): an action the person took is
 //! answered with an error instead.
 //!
-//! Media is step 3.4: the conversion's file seams ([`MediaCache`] and
-//! [`Uploads`]) are [`NoMedia`] for now, so an event that needs a file not
-//! cached yet is dropped and a command that would upload one fails with a
-//! "not yet" error, while text flows work.
+//! Media (step 3.4) travels as blobs (ADR-008): an event that names files
+//! the account's cache lacks waits while they are fetched (the `fetch`
+//! module), a row's file the server holds is fetched by itself within the
+//! automatic download rule, and a command that sends files waits while they
+//! are uploaded (the `upload` module). Each account's copies live in its own
+//! cache folders (the `media` module), so the window sees local paths as it
+//! does for a local account.
 //!
 //! Logs name accounts by the server's number and commands and events by
 //! variant only: no message content, chat, key or address.
@@ -45,7 +48,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -56,15 +59,15 @@ use super::classify::{CommandClass, command_class, command_name};
 use super::codec::{Channel, Message};
 use super::connector::{self, ConnectError};
 use super::convert::{
-    ClientFiles, ConvertError, MediaCache, Uploads, Wiring, event_from_broadcast, event_from_reply,
+    ClientFiles, ConvertError, MediaCache, Wiring, event_from_broadcast, event_from_reply,
     request_body,
 };
 use super::tls::Fingerprint;
 use super::transport::{Transport, TransportError};
 use super::websocket::{HEARTBEAT, IDLE_TIMEOUT};
 use super::wire::{
-    AccountSummary, Action, BlobRef, Cancel, DeviceAuth, DeviceId, Frame, Hello, Notice, Ping,
-    Pong, Refusal, RemoteAccountId, Reply, ReplyBody, Request, RequestBody, RequestFailure,
+    AccountSummary, Action, BlobRef, Broadcast, Cancel, DeviceAuth, DeviceId, Frame, Hello, Notice,
+    Ping, Pong, Refusal, RemoteAccountId, Reply, ReplyBody, Request, RequestBody, RequestFailure,
     RequestId, Secret, Side, Unrequested, UploadId,
 };
 use crate::backend::{Command, Event, Waker};
@@ -73,11 +76,18 @@ use crate::model::UploadGate;
 use crate::paths::AccountDirs;
 use crate::util::{Words, words};
 
+mod fetch;
 mod local;
+mod media;
 pub mod pair;
 pub mod servers;
 #[cfg(all(test, feature = "server"))]
 mod tests;
+mod upload;
+
+use fetch::{Effect, Fetches, Parked};
+use media::ClientMedia;
+use upload::{ReadChunk, Sending, UploadBook};
 
 /// How long a request is remembered for its replies. The hub keeps its
 /// routes as long (step 2.2).
@@ -222,43 +232,26 @@ pub enum RequestError {
 pub type Answer = Box<dyn FnOnce(Result<ReplyBody, RequestError>) + Send>;
 
 /// The files a remote account's conversions use: its copies of the
-/// server's files and its uploads (step 3.4).
-pub struct AccountFiles {
-    pub cache: Box<dyn MediaCache + Send>,
-    pub uploads: Box<dyn Uploads + Send>,
+/// server's files and its uploads.
+pub(crate) struct AccountFiles {
+    media: ClientMedia,
+    uploads: UploadBook,
 }
 
-impl Default for AccountFiles {
-    fn default() -> Self {
+impl AccountFiles {
+    fn new(account: &RemoteAccount) -> Self {
         Self {
-            cache: Box::new(NoMedia),
-            uploads: Box::new(NoMedia),
+            media: ClientMedia::new(account.server_account.clone(), &account.dirs),
+            uploads: UploadBook::default(),
         }
     }
-}
 
-/// The media seam until step 3.4: nothing is cached and nothing uploads.
-/// An event naming a file is dropped, and a command sending one fails.
-pub struct NoMedia;
-
-impl MediaCache for NoMedia {
-    fn cached(&self, _: &BlobRef) -> Option<PathBuf> {
-        None
-    }
-    fn blob_of(&self, _: &Path) -> Option<BlobRef> {
-        None
-    }
-}
-
-impl Uploads for NoMedia {
-    fn upload(&mut self, _: &Path) -> Option<UploadId> {
-        None
-    }
-    fn upload_pack(&mut self, _: &Path) -> Option<Vec<UploadId>> {
-        None
-    }
-    fn path_of(&self, _: UploadId) -> Option<PathBuf> {
-        None
+    fn client<'a>(&'a mut self, account: &'a RemoteAccountId) -> ClientFiles<'a> {
+        ClientFiles {
+            account,
+            cache: &self.media,
+            uploads: &mut self.uploads,
+        }
     }
 }
 
@@ -382,6 +375,7 @@ impl RemoteLink {
             .expect("unable to start the remote link's runtime");
         let (control, inbox) = mpsc::unbounded_channel();
         let (state_tx, state) = watch::channel(ServerState::Connecting { attempt: 1 });
+        let (reads_tx, reads) = mpsc::channel(upload::READ_AHEAD);
         let shared = Arc::new(Shared {
             control,
             state,
@@ -401,6 +395,11 @@ impl RemoteLink {
             requests: Requests::default(),
             answers: HashMap::new(),
             watches: Vec::new(),
+            fetches: Fetches::default(),
+            sending: Sending::new(reads_tx),
+            reads,
+            statuses: HashMap::new(),
+            outbox: VecDeque::new(),
             next_request: 1,
             next_ping: 1,
             dialer: std::marker::PhantomData,
@@ -461,7 +460,6 @@ impl RemoteLink {
         &self,
         account: RemoteAccount,
         waker: Waker,
-        files: AccountFiles,
     ) -> (
         mpsc::UnboundedSender<Command>,
         std::sync::mpsc::Receiver<Event>,
@@ -469,6 +467,8 @@ impl RemoteLink {
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (events, event_rx) = std::sync::mpsc::channel();
         let sink = self.shared.next_sink.fetch_add(1, Ordering::Relaxed);
+        let files = AccountFiles::new(&account);
+        let media = files.media.clone();
         let _ = self.shared.control.send(Control::Register {
             account: account.server_account.clone(),
             sink: Sink {
@@ -490,6 +490,7 @@ impl RemoteLink {
                 waker,
                 reroute: commands.downgrade(),
                 link: self.shared.clone(),
+                media,
             },
         };
         self.shared.runtime.spawn(router.run(command_rx));
@@ -655,6 +656,9 @@ enum Watch {
     Gate(UploadGate, Instant),
 }
 
+/// Which blobs a notice takes the fetches of.
+type BlobFilter = Box<dyn Fn(&BlobRef) -> bool>;
+
 /// The task that owns the connection.
 struct Connection<D: Dial> {
     locale: Locale,
@@ -670,6 +674,17 @@ struct Connection<D: Dial> {
     /// The link's own requests in flight, by id, and when each was sent.
     answers: HashMap<RequestId, (Answer, Instant)>,
     watches: Vec<(RequestId, Watch)>,
+    /// Files being fetched into the accounts' caches.
+    fetches: Fetches,
+    /// Commands waiting for their files to upload.
+    sending: Sending,
+    /// Chunks the uploads read from disk.
+    reads: mpsc::Receiver<ReadChunk>,
+    /// Each account's last statuses, handed again once a post's file is
+    /// here.
+    statuses: HashMap<RemoteAccountId, Broadcast>,
+    /// What the media steps decided, for [`Connection::flush`] to carry out.
+    outbox: VecDeque<Effect>,
     next_request: u64,
     next_ping: u64,
     /// The dialer's link type, which `serve` takes.
@@ -790,6 +805,7 @@ impl<D: Dial> Connection<D> {
             }
             Some(Control::Unregister { account, sink }) => {
                 self.unregister(&account, sink);
+                self.settle_offline();
                 true
             }
             Some(Control::SetLocale(locale)) => {
@@ -842,6 +858,10 @@ impl<D: Dial> Connection<D> {
         {
             self.accounts.remove(account);
             self.online.remove(account);
+            self.statuses.remove(account);
+            let fetches = self.fetches.cancel_where(|blob| blob.account == *account);
+            let uploads = self.sending.forget(account);
+            self.outbox.extend(fetches.into_iter().chain(uploads));
         }
     }
 
@@ -872,6 +892,12 @@ impl<D: Dial> Connection<D> {
         link.close().await;
         self.requests.clear();
         self.watches.clear();
+        // Fetches start again on the next connection; uploads do not
+        // (ADR-009), and what they were sending is handed back.
+        self.fetches.lost();
+        let lost = self.sending.lost(self.locale);
+        self.outbox.extend(lost);
+        self.settle_offline();
         for (_, (answer, _)) in self.answers.drain() {
             answer(Err(RequestError::NotConnected));
         }
@@ -911,6 +937,10 @@ impl<D: Dial> Connection<D> {
                 return Ended::Lost;
             }
         }
+        // Fetches cut short by the last connection start again.
+        if self.flush(link).await.is_err() {
+            return Ended::Lost;
+        }
         let mut heartbeat = tokio::time::interval(self.timing.heartbeat);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         heartbeat.tick().await;
@@ -943,6 +973,9 @@ impl<D: Dial> Connection<D> {
                     }
                     Some(Control::Unregister { account, sink }) => {
                         self.unregister(&account, sink);
+                        if self.flush(link).await.is_err() {
+                            return Ended::Lost;
+                        }
                     }
                     Some(Control::SetLocale(locale)) => self.locale = locale,
                     Some(Control::Request { account, action, answer }) => {
@@ -967,8 +1000,22 @@ impl<D: Dial> Connection<D> {
                         return Ended::Lost;
                     }
                 }
-                _ = watching.tick(), if !self.watches.is_empty() => {
+                Some(read) = self.reads.recv() => {
+                    let effects = self.sending.read_done(read, self.locale);
+                    self.outbox.extend(effects);
+                    if self.flush(link).await.is_err() {
+                        return Ended::Lost;
+                    }
+                }
+                _ = watching.tick(), if !self.watches.is_empty()
+                    || self.sending.is_active()
+                    || self.fetches.is_waiting() => {
                     if self.cancel_watched(link).await.is_err() {
+                        return Ended::Lost;
+                    }
+                    let cancelled = self.sending.watch(self.locale);
+                    self.outbox.extend(cancelled);
+                    if self.flush(link).await.is_err() {
                         return Ended::Lost;
                     }
                 }
@@ -976,7 +1023,9 @@ impl<D: Dial> Connection<D> {
         }
     }
 
-    /// Converts and sends one of an account's commands.
+    /// Sends one of an account's commands: a file the window asks for that
+    /// the server holds is fetched instead, and a command that sends files
+    /// waits for their uploads.
     async fn send_command(
         &mut self,
         link: &mut D::Link,
@@ -985,25 +1034,53 @@ impl<D: Dial> Connection<D> {
         command: Command,
     ) -> Result<(), TransportError> {
         let locale = self.locale;
-        let Some(target) = self
-            .accounts
-            .get_mut(&account)
-            .filter(|known| known.id == sink)
-        else {
+        let Some(target) = self.accounts.get(&account).filter(|known| known.id == sink) else {
             return Ok(());
         };
         if let Command::SetOnline(online) = command {
             self.online.insert(account.clone(), online);
         }
+        if let Some((blob, manual)) = fetch::asked_blob(&account, &command) {
+            if let Some(path) = target.files.media.cached(&blob) {
+                if let Some(event) = fetch::update(&blob, Ok(path)) {
+                    target.emit(event);
+                }
+                return Ok(());
+            }
+            if self.fetches.is_wanted(&blob) || self.fetches.is_held(&blob) {
+                let media = target.files.media.clone();
+                self.fetches.asked(&account, &media, blob, manual);
+                return self.flush(link).await;
+            }
+        }
+        let paths = upload::files_to_upload(&command, &target.files.media);
+        if !paths.is_empty() {
+            let effects =
+                self.sending
+                    .start(&account, command, paths, locale, &mut self.next_request);
+            self.outbox.extend(effects);
+            return self.flush(link).await;
+        }
+        self.convert_and_send(link, account, command, HashMap::new())
+            .await
+    }
+
+    /// Converts a command, its files named by `uploads`, and sends it.
+    async fn convert_and_send(
+        &mut self,
+        link: &mut D::Link,
+        account: RemoteAccountId,
+        command: Command,
+        uploads: HashMap<PathBuf, UploadId>,
+    ) -> Result<(), TransportError> {
+        let locale = self.locale;
+        let Some(target) = self.accounts.get_mut(&account) else {
+            return Ok(());
+        };
         let name = command_name(&command);
-        let converted = request_body(
-            command,
-            &mut ClientFiles {
-                account: &account,
-                cache: &*target.files.cache,
-                uploads: &mut *target.files.uploads,
-            },
-        );
+        target.files.uploads.prepare(uploads);
+        let converted = request_body(command, &mut target.files.client(&account));
+        target.files.uploads.settle();
         let converted = match converted {
             Ok(converted) => converted,
             Err(error) => {
@@ -1035,6 +1112,170 @@ impl<D: Dial> Connection<D> {
             }),
         )
         .await
+    }
+
+    /// Carries out what the media steps decided, then starts the fetches
+    /// that may start.
+    async fn flush(&mut self, link: &mut D::Link) -> Result<(), TransportError> {
+        loop {
+            while let Some(effect) = self.outbox.pop_front() {
+                match effect {
+                    Effect::Frame(frame) => send_frame(link, frame).await?,
+                    Effect::Blob(chunk) => link.send(Message::Blob(chunk)).await?,
+                    Effect::Ask(account, command) => {
+                        self.convert_and_send(link, account, command, HashMap::new())
+                            .await?;
+                    }
+                    Effect::Send {
+                        account,
+                        command,
+                        uploads,
+                    } => {
+                        self.convert_and_send(link, account, *command, uploads)
+                            .await?;
+                    }
+                    effect => self.settle(effect),
+                }
+            }
+            let started = self.fetches.pump(&mut self.next_request);
+            if started.is_empty() {
+                return Ok(());
+            }
+            self.outbox.extend(started);
+        }
+    }
+
+    /// Carries out what needs no connection; what does is dropped, since
+    /// there is none.
+    fn settle_offline(&mut self) {
+        while let Some(effect) = self.outbox.pop_front() {
+            self.settle(effect);
+        }
+    }
+
+    /// Carries out one effect that needs no connection.
+    fn settle(&mut self, effect: Effect) {
+        match effect {
+            Effect::Emit(account, event) => {
+                if let Some(sink) = self.accounts.get(&account) {
+                    sink.emit(event);
+                }
+            }
+            Effect::Failed(account, blob, failure) => {
+                log::debug!("remote account {}: a fetch failed: {failure:?}", account.0);
+                let text = words(self.locale, Words::FetchFailed);
+                if let (Some(sink), Some(event)) =
+                    (self.accounts.get(&account), fetch::update(&blob, Err(text)))
+                {
+                    sink.emit(event);
+                }
+            }
+            Effect::Deliver {
+                account,
+                parked,
+                failed,
+            } => {
+                let text = words(self.locale, Words::FetchFailed);
+                match parked {
+                    Parked::Broadcast(body) => {
+                        if let Some(body) = fetch::without(body, &failed, &text) {
+                            self.notice(account, body);
+                        }
+                    }
+                    Parked::Reply(body) => {
+                        self.reply(None, account, fetch::reply_without(body, &failed, &text));
+                    }
+                }
+            }
+            Effect::Statuses(account) => {
+                if let Some(body) = self.statuses.get(&account).cloned() {
+                    self.notice(account, body);
+                }
+            }
+            Effect::Frame(_) | Effect::Blob(_) | Effect::Ask(..) | Effect::Send { .. } => {}
+        }
+    }
+
+    /// Delivers a notice to its account. One that names files the cache
+    /// lacks waits for them; a row's file the server holds is fetched
+    /// after, or when asked.
+    fn notice(&mut self, account: RemoteAccountId, body: Broadcast) {
+        // A message or chat gone takes its fetches with it.
+        let gone: Option<BlobFilter> = match &body {
+            Broadcast::MessageDeleted { chat, id } => {
+                let (account, chat, id) = (account.clone(), chat.clone(), id.clone());
+                Some(Box::new(move |blob: &BlobRef| {
+                    blob.account == account
+                        && blob.chat.as_deref() == Some(chat.as_str())
+                        && blob.id == id
+                }))
+            }
+            Broadcast::ChatRemoved { chat } => {
+                let (account, chat) = (account.clone(), chat.clone());
+                Some(Box::new(move |blob: &BlobRef| {
+                    blob.account == account && blob.chat.as_deref() == Some(chat.as_str())
+                }))
+            }
+            _ => None,
+        };
+        if let Some(gone) = gone {
+            let cancels = self.fetches.cancel_where(gone);
+            self.outbox.extend(cancels);
+        }
+        let keep = matches!(
+            body,
+            Broadcast::Avatar { .. }
+                | Broadcast::Media { .. }
+                | Broadcast::Motion { .. }
+                | Broadcast::Stickers { .. }
+                | Broadcast::Statuses(_)
+        )
+        .then(|| body.clone());
+        let Some(sink) = self.accounts.get_mut(&account) else {
+            return;
+        };
+        let media = sink.files.media.clone();
+        match event_from_broadcast(body, &mut sink.files.client(&account)) {
+            Ok(converted) => {
+                sink.emit(converted.value);
+                match keep {
+                    Some(statuses @ Broadcast::Statuses(_)) => {
+                        self.statuses.insert(account.clone(), statuses);
+                    }
+                    // A picture taken from the cache is checked against the
+                    // server's, which may be newer.
+                    Some(Broadcast::Avatar {
+                        blob: Some(blob), ..
+                    }) => self.fetches.revalidate(&account, &media, &blob),
+                    _ => {}
+                }
+                self.wire_rows(&account, &media, converted.wiring);
+            }
+            Err(ConvertError::NotCached { blobs, .. }) => {
+                if let Some(body) = keep {
+                    self.fetches
+                        .park(&account, &media, Parked::Broadcast(body), blobs);
+                }
+            }
+            Err(error) => log::debug!("remote account {}: {error}", account.0),
+        }
+    }
+
+    /// Fetches, or remembers, the files rows named that the cache lacks, and
+    /// holds back the parts of a replay that wait for theirs.
+    fn wire_rows(&mut self, account: &RemoteAccountId, media: &ClientMedia, wiring: Vec<Wiring>) {
+        for wiring in wiring {
+            match wiring {
+                Wiring::RowBlob { blob, automatic } => {
+                    self.fetches.row(account, media, blob, automatic);
+                }
+                Wiring::Waiting { body, blobs } => {
+                    self.fetches
+                        .park(account, media, Parked::Broadcast(*body), blobs);
+                }
+                Wiring::CancelFlag { .. } | Wiring::UploadGate { .. } => {}
+            }
+        }
     }
 
     /// Sends a request of the link itself, remembering who hears its
@@ -1115,32 +1356,20 @@ impl<D: Dial> Connection<D> {
     ) -> Result<(), TransportError> {
         let frame = match message {
             Message::Frame { frame, .. } => frame,
-            // Blob chunks are step 3.4's.
-            Message::Blob(_) => {
-                log::debug!("dropped a blob chunk nobody fetched");
-                return Ok(());
+            Message::Blob(chunk) => {
+                let effects = self.fetches.chunk(chunk);
+                self.outbox.extend(effects);
+                return self.flush(link).await;
             }
         };
         match frame {
-            Frame::Notice(Notice { account, body, .. }) => {
-                let Some(sink) = self.accounts.get_mut(&account) else {
-                    return Ok(());
-                };
-                let converted = event_from_broadcast(
-                    body,
-                    &mut ClientFiles {
-                        account: &account,
-                        cache: &*sink.files.cache,
-                        uploads: &mut *sink.files.uploads,
-                    },
-                );
-                match converted {
-                    Ok(converted) => sink.emit(converted.value),
-                    Err(error) => log::debug!("remote account {}: {error}", account.0),
-                }
-            }
+            Frame::Notice(Notice { account, body, .. }) => self.notice(account, body),
             Frame::Reply(Reply { id, body }) => {
-                if let Some((answer, _)) = self.answers.remove(&id) {
+                if let Some(effects) = self.fetches.reply(id, &body) {
+                    self.outbox.extend(effects);
+                } else if let Some(effects) = self.sending.reply(id, &body, self.locale) {
+                    self.outbox.extend(effects);
+                } else if let Some((answer, _)) = self.answers.remove(&id) {
                     answer(match body {
                         ReplyBody::Failed(failure) => Err(RequestError::Failed(failure)),
                         body => Ok(body),
@@ -1159,10 +1388,11 @@ impl<D: Dial> Connection<D> {
             | Frame::Request(_)
             | Frame::Cancel(_) => log::warn!("the server sent a frame out of turn"),
         }
-        Ok(())
+        self.flush(link).await
     }
 
-    /// Delivers a reply, or one raised with no request, to its account.
+    /// Delivers a reply, or one raised with no request, to its account. One
+    /// that names files the cache lacks waits for them.
     fn reply(&mut self, id: Option<RequestId>, account: RemoteAccountId, body: ReplyBody) {
         let locale = self.locale;
         let Some(sink) = self.accounts.get_mut(&account) else {
@@ -1177,7 +1407,8 @@ impl<D: Dial> Connection<D> {
                 sink.emit(Event::Error(failure_text(locale, failure)));
                 return;
             }
-            // Server-wide answers and uploads are steps 3.2 to 3.4's.
+            // Server-wide answers are the link's own; uploads are answered
+            // above.
             ReplyBody::Cancelled
             | ReplyBody::Accounts { .. }
             | ReplyBody::AccountAdded { .. }
@@ -1185,23 +1416,28 @@ impl<D: Dial> Connection<D> {
             | ReplyBody::Uploaded { .. } => return,
             _ => {}
         }
-        let converted = event_from_reply(
-            body,
-            &mut ClientFiles {
-                account: &account,
-                cache: &*sink.files.cache,
-                uploads: &mut *sink.files.uploads,
-            },
-        );
-        match converted {
+        let keep = matches!(body, ReplyBody::StickerPackPreview(Ok(_))).then(|| body.clone());
+        let media = sink.files.media.clone();
+        match event_from_reply(body, &mut sink.files.client(&account)) {
             Ok(converted) => {
                 sink.emit(converted.value);
-                if let Some(id) = id {
-                    for wiring in converted.wiring {
-                        if let Wiring::UploadGate { gate, .. } = wiring {
-                            self.watch(id, Watch::Gate(gate, Instant::now()));
+                let mut rows = Vec::new();
+                for wiring in converted.wiring {
+                    match wiring {
+                        Wiring::UploadGate { gate, .. } => {
+                            if let Some(id) = id {
+                                self.watch(id, Watch::Gate(gate, Instant::now()));
+                            }
                         }
+                        other => rows.push(other),
                     }
+                }
+                self.wire_rows(&account, &media, rows);
+            }
+            Err(ConvertError::NotCached { blobs, .. }) => {
+                if let Some(body) = keep {
+                    self.fetches
+                        .park(&account, &media, Parked::Reply(body), blobs);
                 }
             }
             Err(error) => log::debug!("remote account {}: {error}", account.0),

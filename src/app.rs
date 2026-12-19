@@ -6655,6 +6655,14 @@ impl App {
                 self.locale,
                 "Not sent: view-once mode is available for one photo at a time.",
             ),
+            Refusal::NotUploaded => crate::i18n::gettext(
+                self.locale,
+                "Not sent: the file could not be copied to your server.",
+            ),
+            Refusal::TooLargeForServer => crate::i18n::gettext(
+                self.locale,
+                "Not sent: the file is too large for your server.",
+            ),
         };
         self.toast_error(message.into_owned());
     }

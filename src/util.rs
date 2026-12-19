@@ -1264,6 +1264,29 @@ pub enum Words {
     AccountNotOnServer,
     /// The server did not run a request.
     ServerCouldNot,
+    /// A file the server holds could not be fetched; the bubble adds the
+    /// retry hint.
+    FetchFailed,
+    /// The server did not take a file being sent.
+    UploadFailed,
+    /// A file being sent is larger than the server takes.
+    UploadTooLarge,
+    /// The server holds as many uploads as it takes.
+    ServerStoreFull,
+    /// The title of the dialog that saves a copy of an attachment.
+    SaveAttachment,
+    /// The title of the dialog that saves an album's attachments.
+    SaveAlbum,
+    /// A copy was saved; `{}` is the file's name.
+    SavedFile,
+    /// A copy could not be saved; `{error}` says why.
+    SaveFailed,
+    /// An album was saved; `{saved}` counts its files.
+    AlbumSaved,
+    /// Part of an album was saved: `{saved}`, `{failed}` and `{names}`.
+    AlbumPartlySaved,
+    /// A file shown in its folder is no longer on this computer.
+    FileGoneHere,
     /// Pasted text that is not a pairing secret, or only part of one.
     PairingSecretBad,
     /// A pairing secret of a layout this build does not read.
@@ -1360,6 +1383,26 @@ pub fn words(locale: Locale, words: Words) -> String {
         ),
         Words::AccountNotOnServer => gettext(locale, "This account is no longer on the server."),
         Words::ServerCouldNot => gettext(locale, "The server could not do this."),
+        Words::FetchFailed => gettext(locale, "Could not get the file from your server"),
+        Words::UploadFailed => gettext(locale, "The file could not be copied to your server."),
+        Words::UploadTooLarge => gettext(locale, "This file is too large for your server."),
+        Words::ServerStoreFull => gettext(
+            locale,
+            "Your server has no room for more files just now. Try again in a while.",
+        ),
+        Words::SaveAttachment => gettext(locale, "Save attachment"),
+        Words::SaveAlbum => gettext(locale, "Save album"),
+        Words::SavedFile => gettext(locale, "Saved {}"),
+        Words::SaveFailed => gettext(locale, "Could not save the attachment: {error}"),
+        Words::AlbumSaved => gettext(locale, "Saved {saved} album attachments"),
+        Words::AlbumPartlySaved => gettext(
+            locale,
+            "{saved} saved; {failed} could not be saved: {names}",
+        ),
+        Words::FileGoneHere => gettext(
+            locale,
+            "This file is no longer on this computer. Download it again.",
+        ),
         Words::PairingSecretBad => gettext(
             locale,
             "This isn't a ZapFast pairing secret, or part of it is missing. Copy all of what zapfast-server pair printed.",

@@ -14,7 +14,7 @@ your desktops and your own server.
 Remote mode is in development. It is built only with the `remote` Cargo
 feature (`cargo build --features remote`), and release packages do not
 include it yet. Some features of a local account are still missing on a
-server account, media among them.
+server account.
 
 The connection between a desktop and the server is private to ZapFast. It
 changes with each version, so the server and every desktop must run the
@@ -89,3 +89,20 @@ the server again.
 
 Removing a server account from the account switcher or Settings forgets it
 on this computer only.
+
+## Photos, videos and other files
+
+The server downloads attachments from WhatsApp as a local account would,
+then each desktop copies the ones it shows from the server into its own
+cache, under `server` in the account's media, picture and sticker caches.
+Files within the automatic download limit come as soon as their message
+shows; larger ones when you click them, and a file already copied is not
+copied again. A file the server no longer has is downloaded from WhatsApp
+again. **Settings > Storage** measures and empties this desktop's copies
+only; the server keeps its own.
+
+A file you send is first copied to the server, with its own progress strip
+that you can cancel, and then sent to WhatsApp by the server. A file larger
+than the server accepts (2 GiB) is not sent, and
+the window says so. Sending a whole sticker pack from a desktop is not
+available yet.
