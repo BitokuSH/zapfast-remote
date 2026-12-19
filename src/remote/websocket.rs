@@ -76,7 +76,7 @@ where
 
     /// Sends bytes that skipped the codec, to test what a receiver does with
     /// them.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "server"))]
     pub(crate) async fn send_raw(&mut self, bytes: Vec<u8>) -> Result<(), TransportError> {
         self.stream
             .send(tokio_websockets::Message::binary(bytes))

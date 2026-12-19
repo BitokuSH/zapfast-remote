@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+#[cfg(feature = "engine")]
 use whatsapp_rust::wacore::iq::privacy::{PrivacyCategory, PrivacySettingsResponse, PrivacyValue};
 
 use crate::i18n::{Locale, gettext, pgettext};
@@ -92,6 +93,7 @@ impl PrivacyKind {
         }
     }
 
+    #[cfg(feature = "engine")]
     pub fn from_wire(category: &PrivacyCategory) -> Option<Self> {
         match category {
             PrivacyCategory::Last => Some(Self::LastSeen),
@@ -107,6 +109,7 @@ impl PrivacyKind {
         }
     }
 
+    #[cfg(feature = "engine")]
     pub fn to_wire(self) -> PrivacyCategory {
         match self {
             Self::LastSeen => PrivacyCategory::Last,
@@ -145,6 +148,7 @@ impl PrivacyChoice {
         }
     }
 
+    #[cfg(feature = "engine")]
     pub fn from_wire(value: &PrivacyValue) -> Option<Self> {
         match value {
             PrivacyValue::All => Some(Self::Everyone),
@@ -157,6 +161,7 @@ impl PrivacyChoice {
         }
     }
 
+    #[cfg(feature = "engine")]
     pub fn to_wire(self) -> PrivacyValue {
         match self {
             Self::Everyone => PrivacyValue::All,
@@ -265,6 +270,7 @@ impl Snapshot {
     }
 }
 
+#[cfg(feature = "engine")]
 /// The categories and values the phone reported that ZapFast shows. A value
 /// the library does not consider valid for its category is left out.
 pub fn values_from_response(
@@ -283,6 +289,7 @@ pub fn values_from_response(
         .collect()
 }
 
+#[cfg(feature = "engine")]
 /// The wire form of a write, for a value the picker offers.
 pub fn wire_set(
     kind: PrivacyKind,
@@ -296,7 +303,7 @@ pub fn wire_set(
     category.is_valid_value(&value).then_some((category, value))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine"))]
 mod tests {
     use super::*;
     use whatsapp_rust::wacore::iq::privacy::PrivacySetting;

@@ -2,6 +2,11 @@
 //!
 //! Imported packs become named directories of WebP files.
 
+// A remote-only build (no engine) has no local worker to import or keep
+// sticker packs yet; the remote client's own pack handling will use these
+// as they are, so they stay compiled rather than gated one by one.
+#![cfg_attr(not(feature = "engine"), allow(dead_code))]
+
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -763,6 +768,7 @@ mod tests {
         assert!(decoder.has_animation(), "the motion survives");
     }
 
+    #[cfg(feature = "engine")]
     #[test]
     fn a_whatsapp_pack_unpacks_in_order_with_its_emojis() {
         use whatsapp_rust::sticker_pack::{StickerInput, create_sticker_pack_zip};

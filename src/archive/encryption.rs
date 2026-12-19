@@ -138,9 +138,18 @@ fn identity_for(parent: &Path) -> Result<String> {
     ))
 }
 
+/// A remote-only desktop (neither `local` nor `server`) keeps no archive of
+/// its own until the replica of Phase 5, so it has no key store: every key
+/// operation fails as a locked keyring does, and nothing falls back to a
+/// disposable archive.
+#[cfg(not(any(feature = "local", feature = "server")))]
+fn platform_store() -> Result<std::sync::Arc<dyn CredentialStoreApi>> {
+    anyhow::bail!("This build keeps no archives of its own")
+}
+
 /// The OS keyring on a desktop; on a server, which has none, the key file
 /// `ZAPFAST_KEY_FILE` names (ADR-013).
-#[cfg(not(feature = "local"))]
+#[cfg(all(feature = "server", not(feature = "local")))]
 fn platform_store() -> Result<std::sync::Arc<dyn CredentialStoreApi>> {
     Ok(
         crate::remote::key_file::Store::from_env().map_err(keyring_error)?

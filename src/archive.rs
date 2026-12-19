@@ -689,7 +689,7 @@ impl Archive {
         self.in_batch()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "engine"))]
     pub(crate) fn count_messages_for_test(&self) -> Result<i64> {
         self.connection
             .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))
@@ -2270,7 +2270,7 @@ impl Archive {
     }
 
     /// Runs `sql` on the archive, for tests that need a row it cannot read.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "engine"))]
     pub(crate) fn execute_for_tests(&self, sql: &str) {
         self.connection.execute_batch(sql).unwrap();
     }
@@ -3693,6 +3693,7 @@ fn status_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StatusUpdate> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[cfg(feature = "engine")]
     /// Makes filing the message `id` fail, as a full disk would.
     pub(crate) fn reject_message(archive: &super::Archive, id: &str) {
         archive
@@ -3704,6 +3705,7 @@ pub(crate) mod tests {
             .unwrap();
     }
 
+    #[cfg(feature = "engine")]
     /// Every row of the tables history fills, in insertion order, to tell
     /// two archives apart.
     pub(crate) fn dump(archive: &super::Archive) -> Vec<String> {
@@ -3801,12 +3803,14 @@ pub(crate) mod tests {
         assert!(archive.chat("2@s.whatsapp.net").unwrap().is_some());
     }
 
+    #[cfg(feature = "engine")]
     pub(crate) fn reject_archive_updates(archive: &super::Archive) {
         archive.connection.execute_batch(
             "CREATE TRIGGER reject_archive_update BEFORE UPDATE OF archived ON chats BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;"
         ).unwrap();
     }
 
+    #[cfg(feature = "engine")]
     pub(crate) fn set_derived_update_failure(archive: &super::Archive, fail: bool) {
         archive.connection.execute_batch(if fail {
             "CREATE TRIGGER reject_derived_update BEFORE UPDATE OF content ON messages BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;"

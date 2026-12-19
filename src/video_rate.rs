@@ -155,18 +155,43 @@ impl Default for RateShare {
         Self {
             bitrate: AtomicU32::new(start.bitrate),
             tier: AtomicUsize::new(start.tier),
-            video_share: AtomicU32::new(millionths(configured_video_share(
-                whatsapp_rust::voip::VideoFecConfig::default(),
-            ))),
+            video_share: AtomicU32::new(millionths(configured_video_share(DEFAULT_FEC))),
             queue_drops: AtomicU32::new(0),
             sent_bytes: AtomicU64::new(0),
         }
     }
 }
 
+/// What rate control needs of the library's video FEC configuration (`voip::VideoFecConfig`), kept
+/// apart so the rate control builds without the protocol (a remote client runs it, ADR-010).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FecShape {
+    /// Whether FEC is sent at all.
+    pub enabled: bool,
+    /// Video packets per FEC packet on a clean path.
+    pub clean_group: u8,
+}
+
+/// The library's default FEC: one repair packet per eight video packets. A test of the engine build
+/// holds it to `VideoFecConfig::default()`.
+pub const DEFAULT_FEC: FecShape = FecShape {
+    enabled: true,
+    clean_group: 8,
+};
+
+#[cfg(feature = "engine")]
+impl From<whatsapp_rust::voip::VideoFecConfig> for FecShape {
+    fn from(config: whatsapp_rust::voip::VideoFecConfig) -> Self {
+        Self {
+            enabled: config.enabled,
+            clean_group: config.clean_group,
+        }
+    }
+}
+
 /// The encoder's share of the rate a FEC configuration leaves before anything was measured: one
 /// repair packet per `clean_group` video packets, about as large as they are.
-pub fn configured_video_share(config: whatsapp_rust::voip::VideoFecConfig) -> f64 {
+pub fn configured_video_share(config: FecShape) -> f64 {
     if !config.enabled {
         return 1.0;
     }
@@ -1235,12 +1260,26 @@ mod tests {
 
     #[test]
     fn before_anything_is_measured_the_encoder_leaves_room_for_the_configured_fec() {
-        use whatsapp_rust::voip::VideoFecConfig;
         let (control, share) = control();
         // The library's default: one repair packet per eight video packets.
         let expected = scale(START_BITRATE, 8.0 / 9.0);
         assert_eq!(share.encoder_bitrate(control.setting()), expected);
-        assert_eq!(configured_video_share(VideoFecConfig::disabled()), 1.0);
+        let disabled = FecShape {
+            enabled: false,
+            ..DEFAULT_FEC
+        };
+        assert_eq!(configured_video_share(disabled), 1.0);
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn the_default_fec_is_the_librarys() {
+        use whatsapp_rust::voip::VideoFecConfig;
+        assert_eq!(FecShape::from(VideoFecConfig::default()), DEFAULT_FEC);
+        assert_eq!(
+            configured_video_share(VideoFecConfig::disabled().into()),
+            1.0
+        );
     }
 
     #[test]

@@ -16,7 +16,7 @@ pub use crate::call_audio::{
 };
 #[cfg(feature = "gui")]
 pub use crate::camera::{Read, Source, cameras};
-#[cfg(feature = "gui")]
+#[cfg(all(feature = "gui", feature = "engine"))]
 pub(crate) use crate::video::{orientation_turns, rgb_image};
 
 #[cfg(not(feature = "gui"))]

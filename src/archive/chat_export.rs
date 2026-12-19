@@ -1,5 +1,10 @@
 //! Stream one chat to a readable file, optionally with its already-saved attachments.
 
+// A remote-only build (no engine) exports nothing yet: the export is a Local
+// command the remote client will run from its replica (Phase 5), with this
+// code as it is, so it stays compiled rather than gated item by item.
+#![cfg_attr(not(feature = "engine"), allow(dead_code, unused_imports))]
+
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

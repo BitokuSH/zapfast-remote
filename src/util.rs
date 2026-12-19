@@ -1136,6 +1136,111 @@ fn badged(mut rgba: Vec<u8>, size: usize, level: u32, template: bool) -> Vec<u8>
     rgba
 }
 
+/// Why a sticker or a picture could not be made, imported or kept, said in
+/// the interface's language. The maker, the editor and the importer name
+/// their reasons in English, since they have no language; a reason that
+/// carries the system's words is recognised by its start. Anything else is
+/// passed on as it came.
+pub fn sticker_failure(locale: Locale, failure: &str) -> String {
+    match failure {
+        "Could not encode the sticker" => {
+            crate::i18n::gettext(locale, "Could not encode the sticker")
+        }
+        "This picture could not be read" => {
+            crate::i18n::gettext(locale, "This picture could not be read")
+        }
+        "A pack needs a name" => crate::i18n::gettext(locale, "A pack needs a name"),
+        "Missing pack_id. Copy the full signal.art link" => {
+            crate::i18n::gettext(locale, "Missing pack_id. Copy the full signal.art link")
+        }
+        "Missing or invalid pack_key. Copy the full signal.art link" => crate::i18n::gettext(
+            locale,
+            "Missing or invalid pack_key. Copy the full signal.art link",
+        ),
+        "The sticker data is incomplete" => {
+            crate::i18n::gettext(locale, "The sticker data is incomplete")
+        }
+        "Could not derive the sticker key" => {
+            crate::i18n::gettext(locale, "Could not derive the sticker key")
+        }
+        "The key does not match this pack" => {
+            crate::i18n::gettext(locale, "The key does not match this pack")
+        }
+        "Could not decrypt the sticker pack" => {
+            crate::i18n::gettext(locale, "Could not decrypt the sticker pack")
+        }
+        "The sticker manifest is incomplete" => {
+            crate::i18n::gettext(locale, "The sticker manifest is incomplete")
+        }
+        "The sticker manifest contains an invalid number" => {
+            crate::i18n::gettext(locale, "The sticker manifest contains an invalid number")
+        }
+        "The sticker manifest contains an unknown field" => {
+            crate::i18n::gettext(locale, "The sticker manifest contains an unknown field")
+        }
+        "This pack contains no stickers" => {
+            crate::i18n::gettext(locale, "This pack contains no stickers")
+        }
+        "No stickers could be read from this pack" => {
+            crate::i18n::gettext(locale, "No stickers could be read from this pack")
+        }
+        "Too many sticker packs have this name" => {
+            crate::i18n::gettext(locale, "Too many sticker packs have this name")
+        }
+        // Around the system's or WhatsApp's own words.
+        written => {
+            if let Some(rest) = written.strip_prefix("This picture could not be read: ") {
+                return crate::i18n::gettext(locale, "This picture could not be read: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not write the picture: ") {
+                return crate::i18n::gettext(locale, "Could not write the picture: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not open the file: ") {
+                return crate::i18n::gettext(locale, "Could not open the file: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("This file is not a sticker archive: ") {
+                return crate::i18n::gettext(locale, "This file is not a sticker archive: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("This is not a sticker pack: ") {
+                return crate::i18n::gettext(locale, "This is not a sticker pack: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not write the sticker pack: ") {
+                return crate::i18n::gettext(locale, "Could not write the sticker pack: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not create the pack folder: ") {
+                return crate::i18n::gettext(locale, "Could not create the pack folder: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not read the Signal certificate: ") {
+                return crate::i18n::gettext(
+                    locale,
+                    "Could not read the Signal certificate: {error}",
+                )
+                .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("signal.art request failed: ") {
+                return crate::i18n::gettext(locale, "signal.art request failed: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not read the signal.art response: ") {
+                return crate::i18n::gettext(
+                    locale,
+                    "Could not read the signal.art response: {error}",
+                )
+                .replace("{error}", rest);
+            }
+            std::borrow::Cow::Borrowed(written)
+        }
+    }
+    .into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     /// A title ending in Σ and a query typed with Σ compare as the same letter.

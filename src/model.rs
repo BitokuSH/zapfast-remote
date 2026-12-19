@@ -1282,11 +1282,22 @@ impl PollDraft {
     }
 }
 
-/// The longest group name WhatsApp accepts, in characters.
-pub const GROUP_NAME_LIMIT: usize = whatsapp_rust::wacore::iq::groups::GROUP_SUBJECT_MAX_LENGTH;
-/// The longest group description WhatsApp takes.
-pub const GROUP_DESCRIPTION_LIMIT: usize =
-    whatsapp_rust::wacore::iq::groups::GROUP_DESCRIPTION_MAX_LENGTH;
+/// The longest group name WhatsApp accepts, in characters. The protocol's own
+/// number, copied so a build without it (remote mode) has it too; a test of
+/// the engine build holds the two together.
+pub const GROUP_NAME_LIMIT: usize = 100;
+/// The longest group description WhatsApp takes, copied as the name's is.
+pub const GROUP_DESCRIPTION_LIMIT: usize = 2048;
+
+#[cfg(all(test, feature = "engine"))]
+#[test]
+fn group_limits_match_the_protocol() {
+    use whatsapp_rust::wacore::iq::groups::{
+        GROUP_DESCRIPTION_MAX_LENGTH, GROUP_SUBJECT_MAX_LENGTH,
+    };
+    assert_eq!(GROUP_NAME_LIMIT, GROUP_SUBJECT_MAX_LENGTH);
+    assert_eq!(GROUP_DESCRIPTION_LIMIT, GROUP_DESCRIPTION_MAX_LENGTH);
+}
 
 /// WhatsApp's longest live location share, in seconds.
 pub const LIVE_LOCATION_LIMIT: i64 = 8 * 60 * 60;

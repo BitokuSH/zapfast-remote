@@ -83,6 +83,7 @@ use crate::model::{
 };
 use crate::paths::AccountDirs;
 use crate::privacy::{self, PrivacyChoice, PrivacyKind};
+use crate::util::sticker_failure;
 
 /// Delay after the last history chunk before sync is complete.
 const SYNC_QUIET: Duration = Duration::from_secs(20);
@@ -133,111 +134,6 @@ fn attachment_limit_text(locale: crate::i18n::Locale) -> String {
         locale,
         "This attachment is larger than the 64 MiB automatic download limit",
     )
-    .into_owned()
-}
-
-/// Why a sticker or a picture could not be made, imported or kept, said in
-/// the interface's language. The maker, the editor and the importer name
-/// their reasons in English, since they have no language; a reason that
-/// carries the system's words is recognised by its start. Anything else is
-/// passed on as it came.
-fn sticker_failure(locale: crate::i18n::Locale, failure: &str) -> String {
-    match failure {
-        "Could not encode the sticker" => {
-            crate::i18n::gettext(locale, "Could not encode the sticker")
-        }
-        "This picture could not be read" => {
-            crate::i18n::gettext(locale, "This picture could not be read")
-        }
-        "A pack needs a name" => crate::i18n::gettext(locale, "A pack needs a name"),
-        "Missing pack_id. Copy the full signal.art link" => {
-            crate::i18n::gettext(locale, "Missing pack_id. Copy the full signal.art link")
-        }
-        "Missing or invalid pack_key. Copy the full signal.art link" => crate::i18n::gettext(
-            locale,
-            "Missing or invalid pack_key. Copy the full signal.art link",
-        ),
-        "The sticker data is incomplete" => {
-            crate::i18n::gettext(locale, "The sticker data is incomplete")
-        }
-        "Could not derive the sticker key" => {
-            crate::i18n::gettext(locale, "Could not derive the sticker key")
-        }
-        "The key does not match this pack" => {
-            crate::i18n::gettext(locale, "The key does not match this pack")
-        }
-        "Could not decrypt the sticker pack" => {
-            crate::i18n::gettext(locale, "Could not decrypt the sticker pack")
-        }
-        "The sticker manifest is incomplete" => {
-            crate::i18n::gettext(locale, "The sticker manifest is incomplete")
-        }
-        "The sticker manifest contains an invalid number" => {
-            crate::i18n::gettext(locale, "The sticker manifest contains an invalid number")
-        }
-        "The sticker manifest contains an unknown field" => {
-            crate::i18n::gettext(locale, "The sticker manifest contains an unknown field")
-        }
-        "This pack contains no stickers" => {
-            crate::i18n::gettext(locale, "This pack contains no stickers")
-        }
-        "No stickers could be read from this pack" => {
-            crate::i18n::gettext(locale, "No stickers could be read from this pack")
-        }
-        "Too many sticker packs have this name" => {
-            crate::i18n::gettext(locale, "Too many sticker packs have this name")
-        }
-        // Around the system's or WhatsApp's own words.
-        written => {
-            if let Some(rest) = written.strip_prefix("This picture could not be read: ") {
-                return crate::i18n::gettext(locale, "This picture could not be read: {error}")
-                    .replace("{error}", rest);
-            }
-            if let Some(rest) = written.strip_prefix("Could not write the picture: ") {
-                return crate::i18n::gettext(locale, "Could not write the picture: {error}")
-                    .replace("{error}", rest);
-            }
-            if let Some(rest) = written.strip_prefix("Could not open the file: ") {
-                return crate::i18n::gettext(locale, "Could not open the file: {error}")
-                    .replace("{error}", rest);
-            }
-            if let Some(rest) = written.strip_prefix("This file is not a sticker archive: ") {
-                return crate::i18n::gettext(locale, "This file is not a sticker archive: {error}")
-                    .replace("{error}", rest);
-            }
-            if let Some(rest) = written.strip_prefix("This is not a sticker pack: ") {
-                return crate::i18n::gettext(locale, "This is not a sticker pack: {error}")
-                    .replace("{error}", rest);
-            }
-            if let Some(rest) = written.strip_prefix("Could not write the sticker pack: ") {
-                return crate::i18n::gettext(locale, "Could not write the sticker pack: {error}")
-                    .replace("{error}", rest);
-            }
-            if let Some(rest) = written.strip_prefix("Could not create the pack folder: ") {
-                return crate::i18n::gettext(locale, "Could not create the pack folder: {error}")
-                    .replace("{error}", rest);
-            }
-            if let Some(rest) = written.strip_prefix("Could not read the Signal certificate: ") {
-                return crate::i18n::gettext(
-                    locale,
-                    "Could not read the Signal certificate: {error}",
-                )
-                .replace("{error}", rest);
-            }
-            if let Some(rest) = written.strip_prefix("signal.art request failed: ") {
-                return crate::i18n::gettext(locale, "signal.art request failed: {error}")
-                    .replace("{error}", rest);
-            }
-            if let Some(rest) = written.strip_prefix("Could not read the signal.art response: ") {
-                return crate::i18n::gettext(
-                    locale,
-                    "Could not read the signal.art response: {error}",
-                )
-                .replace("{error}", rest);
-            }
-            std::borrow::Cow::Borrowed(written)
-        }
-    }
     .into_owned()
 }
 
@@ -902,11 +798,7 @@ fn discard_attachment_staging(dir: &Path) {
     }
 }
 
-/// WhatsApp keeps at most three pinned chats without WhatsApp Plus, and
-/// replaces an existing pin on the phone when a linked device adds a fourth.
-pub const PINNED_CHATS: usize = 3;
-/// WhatsApp Plus raises the limit to twenty.
-pub const PLUS_PINNED_CHATS: usize = 20;
+pub use super::{PINNED_CHATS, PLUS_PINNED_CHATS};
 
 /// Seven days: the pin length WhatsApp offers for a message pinned in a chat.
 const PIN_SECS: i64 = 7 * 24 * 60 * 60;
@@ -19966,9 +19858,14 @@ mod tests {
             "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "PRAGMA", "ATTACH", "DETACH", "WITH",
             "DROP", "ALTER", "BEGIN",
         ];
-        // Only logged by the worker, so never shown.
-        const ONLY_LOGGED: [&str; 1] = ["Only packs made in ZapFast can change"];
-        const SAID: &str = include_str!("worker.rs");
+        // Only logged by the worker, so never shown. A build without
+        // archives (the remote-only client) never opens one.
+        const ONLY_LOGGED: [&str; 2] = [
+            "Only packs made in ZapFast can change",
+            "This build keeps no archives of its own",
+        ];
+        // Said here, or in `util::sticker_failure`.
+        const SAID: [&str; 2] = [include_str!("worker.rs"), include_str!("../util.rs")];
         for source in [
             include_str!("../archive/encryption.rs"),
             include_str!("sticker_import.rs"),
@@ -19986,8 +19883,9 @@ mod tests {
                     continue;
                 }
                 let start = text.split("{error}").next().unwrap();
+                let quoted = format!("\"{start}");
                 assert!(
-                    SAID.contains(&format!("\"{start}")),
+                    SAID.iter().any(|said| said.contains(&quoted)),
                     "not said in the interface's language: {text}"
                 );
             }

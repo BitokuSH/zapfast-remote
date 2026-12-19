@@ -5,13 +5,17 @@
 //! are supported, with an optional `user:password@`.
 
 use std::sync::{OnceLock, RwLock};
+#[cfg(feature = "engine")]
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
+#[cfg(feature = "engine")]
 use whatsapp_rust::transport::{Connector, TransportFactory};
+#[cfg(feature = "engine")]
 use whatsapp_rust::wacore::net::WHATSAPP_WEB_WS_URL;
 
+#[cfg(feature = "engine")]
 /// Time allowed to reach the proxy and open the tunnel.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Longest proxy reply header accepted for an HTTP tunnel.
@@ -106,6 +110,7 @@ impl Proxy {
         })
     }
 
+    #[cfg(feature = "engine")]
     /// The normalized URL with credentials, for HTTP clients; never log it.
     pub(crate) fn url(&self) -> &str {
         &self.url
@@ -422,11 +427,13 @@ pub fn reqwest_proxy() -> Option<reqwest::Proxy> {
 }
 
 /// Opens the WhatsApp WebSocket through a proxy.
+#[cfg(feature = "engine")]
 pub struct ProxyTransportFactory {
     proxy: Proxy,
     connector: OnceLock<Connector>,
 }
 
+#[cfg(feature = "engine")]
 impl ProxyTransportFactory {
     pub fn new(proxy: Proxy) -> Self {
         Self {
@@ -436,6 +443,7 @@ impl ProxyTransportFactory {
     }
 }
 
+#[cfg(feature = "engine")]
 #[whatsapp_rust::async_trait]
 impl TransportFactory for ProxyTransportFactory {
     async fn create_transport(
@@ -445,6 +453,7 @@ impl TransportFactory for ProxyTransportFactory {
     }
 }
 
+#[cfg(feature = "engine")]
 impl ProxyTransportFactory {
     async fn dial(&self) -> Result<crate::transport::Link, anyhow::Error> {
         let uri: http::Uri = WHATSAPP_WEB_WS_URL.parse()?;
@@ -573,7 +582,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine"))]
 mod live {
     use super::*;
 

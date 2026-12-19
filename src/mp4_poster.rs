@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+#[cfg(any(test, feature = "engine"))]
 /// Width a poster frame is scaled down to.
 const POSTER_WIDTH: u32 = 320;
 
@@ -107,6 +108,7 @@ pub(crate) fn decode_from<R: std::io::Read + std::io::Seek>(
     Some(frames)
 }
 
+#[cfg(any(test, feature = "engine"))]
 /// What an MP4 says about itself, with a picture from its start: what the
 /// message sending it carries, so it shows as a video before it is downloaded.
 pub(crate) struct Poster {
@@ -118,6 +120,7 @@ pub(crate) struct Poster {
     pub seconds: u32,
 }
 
+#[cfg(any(test, feature = "engine"))]
 /// Reads the size, length, and a poster frame of the MP4 in `bytes`.
 pub(crate) fn poster(bytes: &[u8]) -> Option<Poster> {
     let size = bytes.len() as u64;

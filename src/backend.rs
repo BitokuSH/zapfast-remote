@@ -13,17 +13,27 @@ use crate::model::{
     Chat, ChatActivity, ChatId, Contact, Content, Gif, GifError, GifPage, Message, PollDraft,
     StatusUpdate, StickerPack, StorageStats,
 };
+#[cfg(feature = "engine")]
 use crate::paths::AccountDirs;
 
 pub(crate) mod picture_edit;
 
 // Re-exported so the picker can detect pasted Signal pack links.
+#[cfg(feature = "engine")]
 mod read_sync;
 pub(crate) mod sticker_import;
-mod sticker_maker;
+pub(crate) mod sticker_maker;
 pub(crate) mod sticker_store;
+#[cfg(feature = "engine")]
 mod worker;
-pub use worker::{PINNED_CHATS, PLUS_PINNED_CHATS, host_owned_presence};
+#[cfg(feature = "engine")]
+pub use worker::host_owned_presence;
+
+/// WhatsApp keeps at most three pinned chats without WhatsApp Plus, and
+/// replaces an existing pin on the phone when a linked device adds a fourth.
+pub const PINNED_CHATS: usize = 3;
+/// WhatsApp Plus raises the limit to twenty.
+pub const PLUS_PINNED_CHATS: usize = 20;
 
 /// Result of a deletion request, without protocol errors crossing the bridge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +69,7 @@ impl LinkStatus {
         matches!(self, Self::Connected)
     }
 
+    #[cfg(feature = "engine")]
     /// Stable, non-sensitive description suitable for the desktop log.
     pub(crate) fn log_label(&self) -> &'static str {
         match self {
@@ -75,6 +86,7 @@ impl LinkStatus {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "engine")]
     use super::LinkStatus;
 
     /// Quitting stops waiting for a runtime still busy at the deadline,
@@ -97,6 +109,7 @@ mod tests {
         assert!(never_started.wait_for_shutdown(Instant::now()));
     }
 
+    #[cfg(feature = "engine")]
     #[test]
     fn backend_waits_for_window_acknowledgement_before_touching_storage() {
         let directory = tempfile::tempdir().unwrap();
@@ -115,6 +128,7 @@ mod tests {
         assert!(!dirs.archive_db().exists());
     }
 
+    #[cfg(feature = "engine")]
     #[test]
     fn link_logs_redact_pairing_credentials() {
         let qr = "qr-payload-that-links-an-account";
@@ -1984,6 +1998,7 @@ impl Backend {
     /// `locale` is the interface's language from the first moment: the worker
     /// opens the archive and links before it reads its first command, and it
     /// may have to say why that failed.
+    #[cfg(feature = "engine")]
     pub fn spawn(dirs: AccountDirs, locale: crate::i18n::Locale, waker: Waker) -> Self {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = std::sync::mpsc::channel();

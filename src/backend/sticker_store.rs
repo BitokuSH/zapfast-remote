@@ -8,6 +8,11 @@
 //! and moving the profile keeps every pack intact. Deleting a local pack
 //! removes its copies only.
 
+// A remote-only build (no engine) has no local worker to import or keep
+// sticker packs yet; the remote client's own pack handling will use these
+// as they are, so they stay compiled rather than gated one by one.
+#![cfg_attr(not(feature = "engine"), allow(dead_code))]
+
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};

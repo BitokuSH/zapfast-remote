@@ -13,6 +13,9 @@
 //! policy the lifecycle consults before every automatic announcement, and
 //! the validation outcome of the explicit announcements zapfast sends.
 
+// The policy is the engine's; a remote-only build has no engine to test.
+#![cfg(feature = "engine")]
+
 use whatsapp_rust::features::{PresenceError, PresencePolicy};
 use whatsapp_rust::prelude::Bot;
 use whatsapp_rust::store::SqliteStore;

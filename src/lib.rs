@@ -90,6 +90,7 @@ pub mod theme;
 pub mod timestretch;
 #[cfg(feature = "gui")]
 pub mod transcript;
+#[cfg(feature = "engine")]
 pub mod transport;
 #[cfg(feature = "gui")]
 pub mod ui;

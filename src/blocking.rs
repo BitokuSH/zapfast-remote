@@ -57,6 +57,7 @@ impl Blocklist {
         self.ids.is_some() && !self.loading && !self.pending
     }
 
+    #[cfg(feature = "engine")]
     /// A click may reach the worker before the UI sees an in-flight read.
     /// Supersede that read rather than silently losing the requested change.
     pub(crate) fn begin_change(&mut self) -> Option<u64> {
@@ -68,6 +69,7 @@ impl Blocklist {
         Some(self.generation)
     }
 
+    #[cfg(feature = "engine")]
     /// Discard older tasks while retaining the last confirmed list.
     pub(crate) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);

@@ -988,7 +988,7 @@ impl AudioOutput {
     /// Not whether one is open now: the test's switch to a camera that does not exist can take
     /// longer than the window to fail (macOS's camera stack does), and the window has then already
     /// closed again by the time the test looks.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "engine"))]
     pub(crate) fn relink_told(&self) -> bool {
         self.relink
             .lock()

@@ -13,24 +13,35 @@
 //! units decode back to `egui` images with the `openh264` decoder `crate::video` already uses.
 //! Frames cross to the UI through [`VideoTick`]; no decode work happens on the UI thread.
 
+#[cfg(feature = "engine")]
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(feature = "engine")]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "engine")]
 use crate::model::Rgba;
+#[cfg(feature = "engine")]
 use anyhow::{Context, Result, anyhow};
 
 use crate::model::CallDirection;
+#[cfg(feature = "engine")]
 use crate::video_rate::{Cadence, Change as RateChange, FrameClock, RateControl, RateShare};
+#[cfg(feature = "engine")]
 use whatsapp_rust::prelude::{Client, Jid};
+#[cfg(feature = "engine")]
 use whatsapp_rust::types::call::{CallAction, IncomingCall};
+#[cfg(feature = "engine")]
 use whatsapp_rust::types::group_call::{GroupCallParticipant, GroupCallUpdate};
+#[cfg(feature = "engine")]
 use whatsapp_rust::voip::{
     CallEvent, CallHandle, TimedVideoFrame, VideoFrame, VideoSink, VideoSource,
 };
 
 pub mod media;
 
+#[cfg(feature = "engine")]
 /// The pixel budget one camera session encodes within: a landscape frame at most 1280 by 720, a
 /// portrait one at most 720 by 1280. It is the largest step of [`crate::video_rate::TIERS`]; a path
 /// that carries less is sent one of the smaller ones.
@@ -41,25 +52,33 @@ pub mod media;
 /// what the peer's screen is: a smaller frame is scaled up twice (once by this side's bitrate and
 /// again by the phone) and reads as the soft, blocky picture a 640 by 360 call is.
 const CAPTURE_LONG_SIDE: usize = TOP_TIER.long_side;
+#[cfg(feature = "engine")]
 const CAPTURE_SHORT_SIDE: usize = TOP_TIER.short_side;
+#[cfg(feature = "engine")]
 const TOP_TIER: crate::video_rate::Tier =
     crate::video_rate::TIERS[crate::video_rate::TIERS.len() - 1];
+#[cfg(feature = "engine")]
 /// The largest the corner preview may be, in the same orientation as the capture. The preview is a
 /// thumbnail rather than the call, so it stays the size of one and costs nothing to draw.
 const PREVIEW_LONG_SIDE: usize = 320;
+#[cfg(feature = "engine")]
 const PREVIEW_SHORT_SIDE: usize = 180;
+#[cfg(feature = "engine")]
 /// The cadence the camera is asked for: what WhatsApp's own clients send at most. A camera that
 /// grants fewer frames is used at what it gives; one that grants more is thinned to an even
 /// fraction of its own rate (see [`crate::video_rate::decimation`]), and the frames carry their own
 /// capture times, so nothing plays back at the wrong speed.
 const VIDEO_FPS: u32 = TOP_TIER.fps;
+#[cfg(feature = "engine")]
 /// RTP video clock (90 kHz) divided by the capture cadence.
 const VIDEO_TS_STRIDE: u32 = 90_000 / VIDEO_FPS;
 /// How long a call may ring here with no word of how it ended. WhatsApp stops ringing an
 /// unanswered call well within this, so a call still ringing past it lost its ending.
 pub const RING_LIMIT: Duration = Duration::from_secs(120);
+#[cfg(feature = "engine")]
 /// How often the decoder, while it waits for the peer's first keyframe, asks for one again.
 const FIRST_KEYFRAME_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+#[cfg(feature = "engine")]
 /// After a frame failed to reach the engine, how long before another keyframe is tried.
 const RESYNC_GAP: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -424,6 +443,7 @@ pub fn lost_camera(list: &DeviceList, camera: Option<&str>) -> Option<LostDevice
     })
 }
 
+#[cfg(feature = "engine")]
 /// The corner preview's size for a capture of `capture`, in the capture's own orientation.
 fn preview_size(capture: (usize, usize)) -> (usize, usize) {
     let bounds = if capture.1 > capture.0 {
@@ -434,6 +454,7 @@ fn preview_size(capture: (usize, usize)) -> (usize, usize) {
     media::fit_even(capture, bounds)
 }
 
+#[cfg(feature = "engine")]
 /// Whether an offer announces video.
 pub fn offer_is_video(action: &CallAction) -> bool {
     match action {
@@ -442,6 +463,7 @@ pub fn offer_is_video(action: &CallAction) -> bool {
     }
 }
 
+#[cfg(feature = "engine")]
 /// Whether a stanza is an offer, which is the only one that may start ringing.
 pub fn is_offer(action: &CallAction) -> bool {
     matches!(action, CallAction::Offer { .. })
@@ -490,6 +512,7 @@ fn cameras() -> Vec<CameraDevice> {
 /// engine's channel, so nothing about the call's codec or stream state is rebuilt for it.
 pub use media::{AudioInput, AudioOutput, RATE};
 
+#[cfg(feature = "engine")]
 /// What a call still cannot open on this machine, if anything.
 ///
 /// Read against the devices this call would really open rather than the system defaults alone: a
@@ -499,6 +522,7 @@ fn missing_audio_device(microphone: Option<&str>, speaker: Option<&str>) -> Opti
     media::unavailable(microphone, speaker)
 }
 
+#[cfg(feature = "engine")]
 /// The same check, run where it cannot stall the caller.
 ///
 /// `missing_audio_device` opens every device to name it, which is a blocking enumeration. Both
@@ -519,6 +543,7 @@ async fn missing_audio_device_off_thread(
     .unwrap_or(None)
 }
 
+#[cfg(feature = "engine")]
 /// Whether a requested video path really came up.
 ///
 /// The user pressed the video button, or the peer offered video; connecting with a media type
@@ -537,6 +562,7 @@ fn require_video(requested: bool, pipeline: bool) -> Result<()> {
 // Video
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "engine")]
 /// One frame on its way to the UI.
 #[derive(Clone, Debug)]
 pub enum VideoTick {
@@ -551,13 +577,16 @@ pub enum VideoTick {
     Lost,
 }
 
+#[cfg(feature = "engine")]
 /// The most group members whose pictures are decoded at once. Each has a decoder of its own; a new
 /// sender past the cap takes the place of the one that began first.
 const MAX_REMOTE_STREAMS: usize = 16;
 
+#[cfg(feature = "engine")]
 /// The largest a group member's picture is converted at, either way round.
 const TILE_PICTURE: (usize, usize) = (640, 360);
 
+#[cfg(feature = "engine")]
 /// The size a group member's picture of `size` is converted at: its own, or smaller to fit
 /// [`TILE_PICTURE`] at its own shape. Never larger than it came.
 fn tile_picture(size: (usize, usize)) -> (usize, usize) {
@@ -568,6 +597,7 @@ fn tile_picture(size: (usize, usize)) -> (usize, usize) {
     media::fit_even(size, TILE_PICTURE)
 }
 
+#[cfg(feature = "engine")]
 /// One sender's picture being decoded.
 struct RemoteStream {
     decoder: openh264::decoder::Decoder,
@@ -577,6 +607,7 @@ struct RemoteStream {
     orientation: u8,
 }
 
+#[cfg(feature = "engine")]
 /// The camera side of the call: the camera module delivers YUV 4:2:0 at a fixed size, so the
 /// encoder and the preview both have a known layout, and the frames the engine wants are complete
 /// H.264 Annex-B access units led by an access-unit delimiter.
@@ -593,15 +624,18 @@ struct CameraCapture {
     finished: std::sync::mpsc::Receiver<()>,
 }
 
+#[cfg(feature = "engine")]
 /// How long a camera is given to open and build its encoder before the video direction gives up.
 ///
 /// The wait is what keeps a busy camera or an encoder that will not start from signaling a video
 /// call with no outgoing picture. It covers macOS's permission prompt the first time a camera is
 /// used, which the capture thread waits on.
 const CAMERA_STARTUP: std::time::Duration = std::time::Duration::from_secs(20);
+#[cfg(feature = "engine")]
 /// How long a stopping camera is waited for before its thread is left to finish on its own.
 const CAMERA_RELEASE: std::time::Duration = std::time::Duration::from_secs(2);
 
+#[cfg(feature = "engine")]
 impl CameraCapture {
     /// Opens `device` (the first camera when `None`) on a thread of its own and waits until it
     /// delivers, so a call never signals video it cannot send. Blocking: call it off the async loop.
@@ -666,21 +700,25 @@ impl CameraCapture {
     }
 }
 
+#[cfg(feature = "engine")]
 impl Drop for CameraCapture {
     fn drop(&mut self) {
         self.stop();
     }
 }
 
+#[cfg(feature = "engine")]
 /// Clears a capture's running flag on the way out, including when the thread panics.
 struct CaptureAlive(Arc<AtomicBool>);
 
+#[cfg(feature = "engine")]
 impl Drop for CaptureAlive {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Relaxed);
     }
 }
 
+#[cfg(feature = "engine")]
 /// Where a call's encoded camera frames go, for the whole call: one channel the engine reads, and
 /// one origin their timestamps count from.
 ///
@@ -699,6 +737,7 @@ struct FrameLine {
     gate: Arc<std::sync::Mutex<Gate>>,
 }
 
+#[cfg(feature = "engine")]
 #[derive(Default)]
 struct Gate {
     /// The camera that may send: each start takes the next.
@@ -709,6 +748,7 @@ struct Gate {
     latest_us: Option<u64>,
 }
 
+#[cfg(feature = "engine")]
 /// What became of a frame handed to [`FrameLine::send`].
 #[derive(Debug, PartialEq, Eq)]
 enum Sent {
@@ -719,6 +759,7 @@ enum Sent {
     Stopped,
 }
 
+#[cfg(feature = "engine")]
 impl FrameLine {
     fn new() -> Self {
         let (tx, rx) = async_channel::bounded::<TimedVideoFrame>(4);
@@ -762,6 +803,7 @@ impl FrameLine {
     }
 }
 
+#[cfg(feature = "engine")]
 /// The `VideoSource` the engine pulls access units from.
 struct LocalVideoSource {
     timed: async_channel::Receiver<TimedVideoFrame>,
@@ -769,6 +811,7 @@ struct LocalVideoSource {
     empty: async_channel::Receiver<Vec<u8>>,
 }
 
+#[cfg(feature = "engine")]
 impl VideoSource for LocalVideoSource {
     fn frames(&self) -> async_channel::Receiver<Vec<u8>> {
         self.empty.clone()
@@ -783,17 +826,20 @@ impl VideoSource for LocalVideoSource {
     }
 }
 
+#[cfg(feature = "engine")]
 /// The `VideoSink` the engine hands the peer's access units to.
 struct RemoteVideoSink {
     tx: async_channel::Sender<VideoFrame>,
 }
 
+#[cfg(feature = "engine")]
 impl VideoSink for RemoteVideoSink {
     fn playout(&self) -> async_channel::Sender<VideoFrame> {
         self.tx.clone()
     }
 }
 
+#[cfg(feature = "engine")]
 /// Everything the video direction owns, plus what a device change or camera toggle needs.
 pub struct VideoPipeline {
     ticks: async_channel::Sender<VideoTick>,
@@ -819,6 +865,7 @@ pub struct VideoPipeline {
     peer_jitter: Option<u32>,
 }
 
+#[cfg(feature = "engine")]
 impl VideoPipeline {
     /// Starts the camera and the peer's decoder. The returned receiver carries both directions'
     /// frames to the UI. Waits for the camera, so it runs on a blocking thread.
@@ -994,6 +1041,7 @@ impl VideoPipeline {
     }
 }
 
+#[cfg(feature = "engine")]
 /// Captures from the camera, encodes each frame to an Annex-B access unit, and feeds the preview.
 ///
 /// Runs on its own thread: the platforms' capture objects are not all `Send`, the camera read is
@@ -1034,6 +1082,7 @@ fn capture(
     source.stop();
 }
 
+#[cfg(feature = "engine")]
 /// What the camera thread reads between frames.
 struct CaptureControls<'a> {
     /// Cleared when the camera is no longer wanted.
@@ -1052,6 +1101,7 @@ struct CaptureControls<'a> {
     diag: &'a crate::call_diag::CallVideo,
 }
 
+#[cfg(feature = "engine")]
 /// How the camera's frames are being sent right now: at what size, how many of them, and how fast.
 #[derive(Debug)]
 struct SendPlan {
@@ -1066,6 +1116,7 @@ struct SendPlan {
     every: u32,
 }
 
+#[cfg(feature = "engine")]
 impl SendPlan {
     fn new(full: (usize, usize), camera_fps: f64, setting: crate::video_rate::Setting) -> Self {
         let tier = setting.tier();
@@ -1102,6 +1153,7 @@ impl SendPlan {
     }
 }
 
+#[cfg(feature = "engine")]
 /// The encoder for one step of picture size and frame rate, and the rate it runs at.
 struct CameraEncoder {
     encoder: openh264::encoder::Encoder,
@@ -1112,6 +1164,7 @@ struct CameraEncoder {
     refused: bool,
 }
 
+#[cfg(feature = "engine")]
 impl CameraEncoder {
     /// Built at the step's ceiling. openh264 takes its rate limit from the configuration when the
     /// first frame initialises it, and a rate set later cannot pass that limit, so the wanted rate
@@ -1153,6 +1206,7 @@ impl CameraEncoder {
     }
 }
 
+#[cfg(feature = "engine")]
 /// How often the camera sends a keyframe unasked.
 ///
 /// A keyframe is several times a delta frame's size, and it leaves at once: on a path near its
@@ -1161,6 +1215,7 @@ impl CameraEncoder {
 /// four minutes), so the unasked ones are only a backstop.
 const KEYFRAME_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
+#[cfg(feature = "engine")]
 /// The H.264 encoder a call's camera feeds: Constrained Baseline, which is what WhatsApp's clients
 /// decode, with a keyframe every [`KEYFRAME_EVERY`] so a peer that lost one recovers on its own.
 ///
@@ -1186,6 +1241,7 @@ fn video_encoder(
     Encoder::with_api_config(openh264::OpenH264API::from_source(), config)
 }
 
+#[cfg(feature = "engine")]
 /// Moves a running encoder to `bitrate` without restarting it, so a rate change costs no keyframe.
 /// `false` if openh264 refused.
 fn set_encoder_bitrate(encoder: &mut openh264::encoder::Encoder, bitrate: u32) -> bool {
@@ -1207,6 +1263,7 @@ fn set_encoder_bitrate(encoder: &mut openh264::encoder::Encoder, bitrate: u32) -
     status == 0
 }
 
+#[cfg(feature = "engine")]
 /// Reads frames from one camera until the call stops it, encoding and previewing the ones it sends.
 ///
 /// The camera is thinned to an even fraction of its own rate, every `n`th frame, so the frames
@@ -1376,6 +1433,7 @@ fn capture_frames(
     }
 }
 
+#[cfg(feature = "engine")]
 /// A camera frame as `openh264` wants it: three contiguous planes with no row padding.
 struct Yuv420<'a> {
     y: &'a [u8],
@@ -1384,6 +1442,7 @@ struct Yuv420<'a> {
     size: (usize, usize),
 }
 
+#[cfg(feature = "engine")]
 impl openh264::formats::YUVSource for Yuv420<'_> {
     fn dimensions(&self) -> (usize, usize) {
         self.size
@@ -1406,6 +1465,7 @@ impl openh264::formats::YUVSource for Yuv420<'_> {
     }
 }
 
+#[cfg(feature = "engine")]
 /// Decodes the peer's access units into pictures for the UI.
 ///
 /// A decoder cannot start on a delta frame, so frames are skipped until the sink marks one as a
@@ -1545,9 +1605,11 @@ fn decode_remote(
     }
 }
 
+#[cfg(feature = "engine")]
 /// RTCP payload-specific feedback (RFC 4585), the packet type a receiver estimate (REMB) rides.
 const RTCP_PAYLOAD_SPECIFIC: u8 = 206;
 
+#[cfg(feature = "engine")]
 /// Says in the log how the camera's rate moved and why. Numbers only.
 ///
 /// The slow climb on a clean path moves the rate every second or so, so only a new picture size
@@ -1583,12 +1645,14 @@ fn log_rate_change(call_id: &str, change: RateChange) {
     );
 }
 
+#[cfg(feature = "engine")]
 /// While the decoder waits for the peer's first keyframe, when to ask for one again.
 #[derive(Debug, Default)]
 struct FirstKeyframe {
     asked: Option<Instant>,
 }
 
+#[cfg(feature = "engine")]
 impl FirstKeyframe {
     /// A frame arrived that the decoder cannot start on: whether to ask the peer for a keyframe
     /// now. The first time at once, then once a [`FIRST_KEYFRAME_RETRY`], since a request can be
@@ -1701,6 +1765,7 @@ impl GroupRefusal {
     /// only that it could not read it, as a call-service response error. So such an error reads as
     /// the 427 when the account's gate is off, or when the library names the code itself (as its
     /// other call acks do, "... rejected with error 427"). Anything else is an ordinary failure.
+    #[cfg(feature = "engine")]
     pub fn of(error: &whatsapp_rust::CallError, gate: Option<bool>) -> Self {
         let detail = error.to_string();
         let not_enabled = match error {
@@ -1725,6 +1790,7 @@ pub fn next_generation() -> u64 {
     GENERATION.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+#[cfg(feature = "engine")]
 /// A live 1:1 call: its signaling identity, its media, and the state the UI renders.
 ///
 /// One per worker. The worker refuses to start or accept a second call while this exists, which is
@@ -1773,6 +1839,7 @@ pub struct Call {
     join_task: Option<tokio::task::AbortHandle>,
 }
 
+#[cfg(feature = "engine")]
 /// What a group call's own signaling says about who is on it.
 ///
 /// Kept in the library's terms (its JIDs and its participant records) and translated for the window
@@ -1798,6 +1865,7 @@ struct GroupRoster {
     seen: Vec<GroupCallParticipant>,
 }
 
+#[cfg(feature = "engine")]
 /// Whether two roster records are the same person. The service names one person by phone number
 /// in one snapshot and by privacy id in another, or by both at once.
 fn same_person(first: &GroupCallParticipant, second: &GroupCallParticipant) -> bool {
@@ -1808,6 +1876,7 @@ fn same_person(first: &GroupCallParticipant, second: &GroupCallParticipant) -> b
     ids(first).any(|id| theirs.contains(&id))
 }
 
+#[cfg(feature = "engine")]
 impl GroupRoster {
     /// Whether anyone but us is on the call: what answers a group call we started.
     fn others_joined(&self) -> bool {
@@ -1934,12 +2003,14 @@ impl GroupRoster {
     }
 }
 
+#[cfg(feature = "engine")]
 /// The id a roster entry is drawn under: the phone number when the roster carries it, so the
 /// person is named the way their chat is; otherwise their privacy id.
 fn participant_id(person: &GroupCallParticipant) -> String {
     person.pn.as_ref().unwrap_or(&person.jid).to_non_ad_string()
 }
 
+#[cfg(feature = "engine")]
 /// Who rang us with `incoming`: the member named on the call wrapper when the call service sent it
 /// (an invitation into a call already running), else the device that sent the offer, else the call's
 /// creator.
@@ -1955,6 +2026,7 @@ fn offer_caller(incoming: &IncomingCall) -> Jid {
         .to_non_ad()
 }
 
+#[cfg(feature = "engine")]
 /// The group an offer belongs to, when it names one.
 pub fn offer_group(incoming: &IncomingCall) -> Option<Jid> {
     match &incoming.action {
@@ -1969,11 +2041,13 @@ pub fn offer_group(incoming: &IncomingCall) -> Option<Jid> {
     }
 }
 
+#[cfg(feature = "engine")]
 /// Whether an offer is a group call's, which rings under its group rather than its sender.
 pub fn offer_is_group(incoming: &IncomingCall) -> bool {
     GroupRoster::of_offer(incoming).is_some()
 }
 
+#[cfg(feature = "engine")]
 impl Call {
     /// Places an outgoing 1:1 call. `video` offers video from the first frame, which is what makes
     /// the peer's phone ring as a video call. `generation` is the one the window drew the call
@@ -3716,6 +3790,7 @@ impl Call {
     }
 }
 
+#[cfg(feature = "engine")]
 /// How a `<reject>`'s reason reads as an outcome. The peer refusing for a reason we do not know is
 /// still a refusal.
 fn rejection_outcome(reason: Option<&str>) -> CallOutcome {
@@ -3726,6 +3801,7 @@ fn rejection_outcome(reason: Option<&str>) -> CallOutcome {
     }
 }
 
+#[cfg(feature = "engine")]
 /// How a `<terminate>`'s reason reads as an outcome, given whether the call had been up.
 ///
 /// The reasons that talk about the call's own progress are read against whether it had been up,
@@ -3762,6 +3838,7 @@ fn termination_outcome(reason: Option<&str>, connected: bool) -> CallOutcome {
     }
 }
 
+#[cfg(feature = "engine")]
 /// The engine's silence reason under this app's own name, so the model never leaks the library's
 /// enum into the interface.
 fn silence_reason(reason: whatsapp_rust::voip_control::MediaSilenceReason) -> SilenceReason {
@@ -3776,7 +3853,7 @@ fn silence_reason(reason: whatsapp_rust::voip_control::MediaSilenceReason) -> Si
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine"))]
 mod tests {
     use super::*;
 
@@ -5747,7 +5824,7 @@ mod tests {
 /// hardware. Run it with `cargo test --lib -- --ignored --nocapture calls::hardware_tests` to see
 /// what a call would be offered, which is how a report about a device that is missing from the
 /// pickers gets answered.
-#[cfg(test)]
+#[cfg(all(test, feature = "engine"))]
 mod hardware_tests {
     #[test]
     #[ignore = "reads this machine's real devices"]
@@ -5778,7 +5855,7 @@ mod hardware_tests {
 
 /// Group call offers and rosters as the library hands them over, for the tests here and the
 /// worker's.
-#[cfg(test)]
+#[cfg(all(test, feature = "engine"))]
 pub(crate) mod test_offers {
     use super::*;
 
