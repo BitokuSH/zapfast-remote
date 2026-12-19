@@ -157,6 +157,83 @@ local accounts.
 - Clear, translated messages for: bad secret, expired code, fingerprint
   mismatch, version mismatch, revoked device, server unreachable.
 
+#### Step 3.3 outcome
+
+Settings > Servers, pairing, the keyring store and adding accounts on a
+server are in place behind `remote`; the default build draws and saves
+exactly as before. Default, all-features, server and `gui,remote` builds
+pass clippy with `-D warnings` and their tests on Linux (2,906, 3,105,
+1,325 and 2,296 library tests, the final run under the release profile, so
+debug assertions ran only in an earlier debug run of the same tests and in
+CI); `cargo doc` passes with `-D warnings`; the
+default `cargo tree -e normal` still lists 829 lines and `Cargo.lock` is
+unchanged. The `gui,remote` tree grows from 677 to 688 lines with the
+keyring stores. Only Linux was built and tested; the macOS and Windows
+keyring stores are the archive's, compiled there by CI only.
+
+- Keyring: `servers.json` now holds each server's id and name only. The
+  address, the certificate's fingerprint and the device id and key are
+  `ServerSecrets` in one OS keyring entry per server
+  (`KeyringCredentials`: service `rocks.zapfast.ZapFast`, the archive
+  keys', user `server-<profile digest>-<id>`), read back after every save
+  and cached for the session. The `remote` feature brings the same three
+  keyring stores as `local`. A keyring that cannot open leaves `NoKeyring`,
+  which makes a pairing fail rather than keep a key that would be lost.
+  `Debug` shows neither address nor key.
+- Pairing (`remote::client::pair`): the pasted secret is parsed in the
+  window, then a thread dials with the pairing hello under this computer's
+  name (default: its host name), saves the issued key under the id the
+  server will get, and reports back as `ServerNews` on a channel the
+  window drains each frame. Success lists the server (named by its host),
+  writes `servers.json`, opens its link, wipes the secret field, and offers
+  the server's existing accounts. `PairError` maps every refusal and
+  failure to its own message in `util::words` (bad secret, other format,
+  code refused as wrong, expired or used, wrong certificate, either side
+  older, revoked or unknown device, unreachable, rate limited with the
+  wait, server unavailable, keyring). A stopped link's state reads the
+  same way in Settings.
+- Link requests: `RemoteLink::request(account, action, answer)` sends a
+  request of the link itself (server-wide `ListAccounts` and `AddAccount`,
+  or one about an account no window shows), answered once by the reply or
+  `RequestError::NotConnected`; nothing is queued while offline.
+- Settings > Servers (`ui/servers.rs`, a section of the one settings page):
+  each server with its connection state (from `ServerState`) and Forget,
+  then the masked secret field, the device name and Pair. Forget asks
+  first, then forgets the server's accounts here only (no `RemoveAccount`
+  is sent), its link, its entry and, on a thread, its keyring entry.
+- Account switcher: with a paired server, "Add account" becomes a heading
+  over "On this computer" (builds with `local`) and "On <server>" for each
+  server, enabled while it is connected; a remote-only build without a
+  server offers "Pair a server", which opens Settings on the section; a
+  local-only build is unchanged. A server first answers `ListAccounts`;
+  accounts this desktop lacks are offered in a dialog beside "Link a new
+  account" (`AddAccount`), and with none a new one is made directly. A new
+  account shows the usual linking screen, its QR code and pair code reach
+  only this desktop, and cancelling it before it links sends its
+  `RemoveAccount`, so no half-made account is left on the server.
+- Downgrade safety: `accounts.json` keeps only local accounts in `order`,
+  which every build reads, and the whole order in `all` beside it while any
+  account is remote. An older build therefore never starts WhatsApp in a
+  remote account's folder; if it saves the roster it drops `all` and
+  `remote`, so the remote accounts must be added again from the server
+  (their folders here hold only settings and cache). A roster with no
+  remote account reads and writes exactly as upstream's.
+- Demo: `servers`, `servers-pairing`, `accounts-servers`, `server-accounts`
+  and `forget-server` pages (with `remote`), laid out in both themes and a
+  narrow window by `demo::servers`.
+- Docs: a Remote mode reference page (running the server with
+  `Dockerfile.server` and `contrib/server/compose.yaml`, `pair`, `devices`,
+  `revoke`, `status`, pairing and adding accounts), described as
+  self-hosted, not an interface, and not stable across versions.
+
+Deferred: the Add account button under the profile in Settings still adds
+a local account in a remote-only build; there is no rename of a server, no
+re-pairing in place of a revoked one (forget, then pair), and no button for
+unlinking a server account for every desktop (`Action::UnlinkRemoteAccount`
+has none yet). A new account left unlinked when the app quits stays on the
+server until removed. The proxy setting still does not apply to server
+links or pairing.
+
 ### 3.4 Media
 
 - Downloads go through blob requests into the client's media cache; progress
