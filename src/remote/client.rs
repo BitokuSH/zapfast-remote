@@ -16,6 +16,12 @@
 //! each account's last `SetOnline` again, since the hub keeps presence per
 //! connection (ADR-006).
 //!
+//! Until the replica (Phase 5) the window holds only what the server tells
+//! it, so each account asks for its state (`Command::ReplayState`) when it
+//! attaches and again after every reconnect: the server's worker answers
+//! with its startup events in one `Event::StateReplay`, to this connection
+//! alone.
+//!
 //! Each account's commands go through a router by their class
 //! ([`classify`]): Actions and Queries are converted ([`convert`]) and sent
 //! as requests; Local ones run in this process (the `local` module) without the
@@ -833,6 +839,22 @@ impl<D: Dial> Connection<D> {
                 return Ended::Lost;
             }
         }
+        // Whatever changed while away, each account starts again from the
+        // server's state, asked for this connection alone.
+        let attached: Vec<(RemoteAccountId, u64)> = self
+            .accounts
+            .iter()
+            .map(|(account, sink)| (account.clone(), sink.id))
+            .collect();
+        for (account, sink) in attached {
+            if self
+                .send_command(link, account, sink, Command::ReplayState)
+                .await
+                .is_err()
+            {
+                return Ended::Lost;
+            }
+        }
         let mut heartbeat = tokio::time::interval(self.timing.heartbeat);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         heartbeat.tick().await;
@@ -856,7 +878,13 @@ impl<D: Dial> Connection<D> {
                 control = self.inbox.recv() => match control {
                     None | Some(Control::Close) => return Ended::Closed,
                     Some(Control::Reconnect) => return Ended::Again,
-                    Some(Control::Register { account, sink }) => self.register(account, sink),
+                    Some(Control::Register { account, sink }) => {
+                        let id = sink.id;
+                        self.register(account.clone(), sink);
+                        if self.send_command(link, account, id, Command::ReplayState).await.is_err() {
+                            return Ended::Lost;
+                        }
+                    }
                     Some(Control::Unregister { account, sink }) => {
                         self.unregister(&account, sink);
                     }

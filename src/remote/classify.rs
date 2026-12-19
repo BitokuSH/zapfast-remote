@@ -245,6 +245,7 @@ classify! {
     Command::ForwardLimit { .. } => Query, "Reads the archived raw messages' forward counts.";
     Command::WatchReceipts(..) => Query, "Per client: it rereads the receipts after each change it applies.";
     Command::RecentStickers => Query, "Reads the picker's stickers; the download of missing ones splits off as an action.";
+    Command::ReplayState => Query, "The account's startup state for a window that attaches; from the replica once it exists.";
 
     // Local: pickers and local files.
     #[cfg(feature = "gui")]
@@ -464,6 +465,7 @@ classify! {
 
     // Reply: the answer to one client's request.
     Event::Stars { .. } => Reply, "Answers LoadChat.";
+    Event::StateReplay(..) => Reply, "Answers ReplayState; the state the others already have.";
     Event::ChatHits { .. } => Reply, "Answers SearchChatMessages.";
     Event::SearchHits { .. } => Reply, "Answers SearchMessages.";
     Event::ChatShared { .. } => Reply, "Answers ListChatShared.";

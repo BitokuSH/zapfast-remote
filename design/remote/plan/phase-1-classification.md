@@ -42,14 +42,14 @@ How the classes were decided:
 | Class | Count |
 | --- | --- |
 | Command Action | 86 |
-| Command Query | 13 |
+| Command Query | 14 |
 | Command Local | 52 |
 | Command Internal | 78 |
-| Commands | 229 |
+| Commands | 230 |
 | Event Broadcast | 43 |
-| Event Reply | 32 |
+| Event Reply | 33 |
 | Event Local | 25 |
-| Events | 100 |
+| Events | 101 |
 
 ## Commands
 
@@ -154,6 +154,7 @@ How the classes were decided:
 | `ForwardLimit` | Query | Reads the archived raw messages' forward counts. |  |
 | `WatchReceipts` | Query | Per client: it rereads the receipts after each change it applies. |  |
 | `RecentStickers` | Query | Reads the picker's stickers; the download of missing ones splits off as an action. |  |
+| `ReplayState` | Query | The account's startup state for a window that attaches; from the replica once it exists. |  |
 | `PickFiles` | Local | File picker. |  |
 | `PickStatusImage` | Local | File picker. |  |
 | `PickProfilePicture` | Local | File picker; the client then sends SetProfilePicture. |  |
@@ -333,6 +334,7 @@ How the classes were decided:
 | `AccountRemoved` | Broadcast | The account is gone for every client. |  |
 | `ArchiveFailed` | Broadcast | The server's archive failed; a replica failure is the client's own. |  |
 | `Stars` | Reply | Answers LoadChat. |  |
+| `StateReplay` | Reply | Answers ReplayState; the state the others already have. |  |
 | `ChatHits` | Reply | Answers SearchChatMessages. |  |
 | `SearchHits` | Reply | Answers SearchMessages. |  |
 | `ChatShared` | Reply | Answers ListChatShared. |  |
@@ -427,6 +429,13 @@ How the classes were decided:
   that cannot open is fixed on the server, never from a client.
 - `Shutdown` is Local: dropping a remote `Backend` closes the connection and
   must never stop the server's worker.
+- `ReplayState` (added in step 3.2) is a Query: a window that attaches to a
+  worker already running asks for its startup state, and `StateReplay`, a
+  Reply, carries it to that connection alone. Until the replica the server
+  answers it; afterwards the replica does. `LoadChat` and `LoadUntil` pages
+  still arrive as `Messages` broadcasts in Phase 3, so every desktop of the
+  account receives the pages one of them asks for; the window merges them
+  harmlessly, and the replica ends it.
 
 ## Decisions for the maintainer
 

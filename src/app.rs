@@ -5709,6 +5709,12 @@ impl App {
                 self.apply_backend_event(Event::Error(error), live);
             }
             Event::AccountRemoved => {}
+            // A remote account's state as it attached, applied in order.
+            Event::StateReplay(events) => {
+                for event in events {
+                    self.apply_backend_event(event, live);
+                }
+            }
             Event::ArchiveFailed { archived, failure } => {
                 use crate::backend::ArchiveFailure;
                 let message = match failure {

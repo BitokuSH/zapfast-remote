@@ -20,8 +20,9 @@
 //!
 //! What matches nothing: `Info` and `Error` go to every connection of the
 //! account as `Unrequested` (an archive or sync failure has no request); a
-//! reply carrying a secret (an invite link or code) or a number of the hub's
-//! own is dropped; any other goes to every connection as `Unrequested`.
+//! reply carrying a secret (an invite link or code), a number of the hub's
+//! own or an account's state replay is dropped; any other goes to every
+//! connection as `Unrequested`.
 //!
 //! Entries a reply never came for are dropped after [`PENDING_LIFETIME`],
 //! the oldest first past [`MAX_PENDING`] per account, and with their
@@ -73,6 +74,7 @@ enum Family {
     History,
     ForwardLimit,
     Receipts,
+    State,
     Interactive,
     PollCreated,
     PollVoted,
@@ -252,6 +254,9 @@ impl Routes {
                     if watched.is_some() {
                         keys.push((fields(Family::Receipts, &[]), None, 0));
                     }
+                }
+                QueryBody::ReplayState => {
+                    keys.push((fields(Family::State, &[]), None, 0));
                 }
                 _ => {}
             },
@@ -485,6 +490,10 @@ impl Routes {
                 self.by_key(account, &fields(Family::ForwardLimit, &values), true)
             }
             ReplyBody::Receipts(_) => self.by_key(account, &fields(Family::Receipts, &[]), false),
+            // The others have the state already: never to all.
+            ReplyBody::StateReplay(_) => {
+                secret(self.by_key(account, &fields(Family::State, &[]), true))
+            }
             ReplyBody::InteractiveReplyState {
                 chat,
                 message,

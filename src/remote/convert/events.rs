@@ -466,6 +466,24 @@ fn to_wire(
             limit,
         }),
         Event::Receipts(receipts) => R(ReplyBody::Receipts(receipts)),
+        Event::StateReplay(events) => {
+            let mut bodies = Vec::with_capacity(events.len());
+            for event in events {
+                let name = event_name(&event);
+                if event_class(&event) != EventClass::Broadcast {
+                    log::debug!("{name} is not part of an account's state");
+                    continue;
+                }
+                match to_wire(event, files, &mut Vec::new()) {
+                    Ok(Outbound::Broadcast(body)) => bodies.push(body),
+                    Ok(Outbound::Reply(_)) => {
+                        log::debug!("{name} left out of a state replay: misclassified");
+                    }
+                    Err(error) => log::debug!("left out of a state replay: {error}"),
+                }
+            }
+            R(ReplyBody::StateReplay(bodies))
+        }
         Event::InteractiveReplyState {
             chat,
             message,
@@ -929,6 +947,18 @@ fn from_reply(
             limit,
         },
         ReplyBody::Receipts(receipts) => Event::Receipts(receipts),
+        ReplyBody::StateReplay(bodies) => Event::StateReplay(
+            bodies
+                .into_iter()
+                .filter_map(|body| match from_broadcast(body, files) {
+                    Ok(event) => Some(event),
+                    Err(error) => {
+                        log::debug!("left out of a state replay: {error}");
+                        None
+                    }
+                })
+                .collect(),
+        ),
         ReplyBody::InteractiveReplyState {
             chat,
             message,

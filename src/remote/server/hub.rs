@@ -17,6 +17,10 @@
 //! the phone being paired carries them only to the connection that is
 //! linking the account; the others hear it unlinked, without them.
 //!
+//! A connection that attaches an account asks for its state (`ReplayState`);
+//! the worker's `StateReplay` answers that connection only, its link state
+//! without the QR code unless the connection is the one linking.
+//!
 //! Presence: the worker is told the account is online while any connection
 //! last said so, and offline once none does or the last such connection
 //! goes away, so the server never holds an account online on its own
@@ -1162,6 +1166,9 @@ impl Hub {
                                 !matches!(known, Cancellable::Gate { upload, .. } if *upload == ended)
                             });
                         }
+                        if let ReplyBody::StateReplay(bodies) = &mut body {
+                            self.replay_link(id, route.connection, bodies);
+                        }
                         self.reply(route, body);
                     }
                     Routed::Everyone => {
@@ -1179,6 +1186,23 @@ impl Hub {
         }
         if removed {
             self.remove(id);
+        }
+    }
+
+    /// A state replay's link state keeps its QR code and pair code only for
+    /// the connection linking the account, as [`Self::link`] sends them.
+    fn replay_link(&self, id: &AccountId, connection: ConnectionId, bodies: &mut [Broadcast]) {
+        let linking = self
+            .accounts
+            .get(id)
+            .is_some_and(|slot| slot.linking == Some(connection));
+        if linking {
+            return;
+        }
+        for body in bodies {
+            if let Broadcast::Link(state) = body {
+                *state = without_secrets(state);
+            }
         }
     }
 

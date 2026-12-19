@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{AccountSummary, BlobRef, RemoteAccountId, Secret, UploadId};
+use super::{AccountSummary, BlobRef, Broadcast, RemoteAccountId, Secret, UploadId};
 use crate::backend::Refusal as SendRefusal;
 use crate::group_admin::{Added, Failure as GroupFailure, MemberChange, Permission};
 use crate::model::{
@@ -145,6 +145,9 @@ wire_enum! {
             limit: usize,
         },
         Receipts(MessageReceipts),
+        /// Answers `ReplayState`: the account's state, as the notices that
+        /// carry it, to the asking connection only.
+        StateReplay(Vec<Broadcast>),
 
         // Answers to actions.
         InteractiveReplyState {

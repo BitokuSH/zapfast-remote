@@ -575,3 +575,168 @@ fn debug_shows_no_key_or_address() {
     };
     assert_eq!(format!("{state:?}"), "Connected(1)");
 }
+
+/// A second desktop's link to the same server, as another paired computer
+/// would open it.
+fn second_desktop(server: &Server) -> RemoteLink {
+    RemoteLink::connect(server.config())
+}
+
+fn chat_list(name: &str) -> Event {
+    Event::Chats(vec![crate::model::Chat::new(CHAT.into(), name.into())])
+}
+
+fn is_replay(event: &Event) -> bool {
+    matches!(event, Event::StateReplay(_))
+}
+
+#[test]
+fn an_attaching_account_gets_the_state_and_the_others_do_not() {
+    let server = Server::start(&["1"]);
+    let first_link = RemoteLink::connect(server.config());
+    let folders = tempfile::tempdir().unwrap();
+    let first = Backend::remote(&first_link, account("1", folders.path()), Waker::default());
+    connected(&first_link);
+    server.command("1", |command| matches!(command, Command::ReplayState));
+    server.emit(
+        "1",
+        Event::StateReplay(vec![
+            Event::Link(crate::backend::LinkStatus::Connected),
+            chat_list("Fixture Chat"),
+        ]),
+    );
+    let Event::StateReplay(replayed) = event(&first, is_replay) else {
+        unreachable!()
+    };
+    assert!(matches!(
+        replayed.as_slice(),
+        [Event::Link(crate::backend::LinkStatus::Connected), Event::Chats(chats)]
+            if chats.len() == 1 && chats[0].id == CHAT
+    ));
+
+    // A second desktop attaches: its replay reaches it alone, with the QR
+    // code left out, since that desktop is not the one linking.
+    let second_link = second_desktop(&server);
+    let second = Backend::remote(&second_link, account("1", folders.path()), Waker::default());
+    connected(&second_link);
+    server.command("1", |command| matches!(command, Command::ReplayState));
+    server.emit(
+        "1",
+        Event::StateReplay(vec![
+            Event::Link(crate::backend::LinkStatus::Unlinked {
+                qr: Some("qr-fixture".into()),
+                pair_code: None,
+                pairing_phone: None,
+            }),
+            chat_list("Fixture Chat"),
+        ]),
+    );
+    let Event::StateReplay(replayed) = event(&second, is_replay) else {
+        unreachable!()
+    };
+    assert!(matches!(
+        replayed.first(),
+        Some(Event::Link(crate::backend::LinkStatus::Unlinked {
+            qr: None,
+            ..
+        }))
+    ));
+    assert!(!hears(&first, is_replay), "the first desktop has its state");
+
+    // A replay nobody asked for goes nowhere.
+    server.emit("1", Event::StateReplay(vec![chat_list("Unasked")]));
+    assert!(!hears(&first, is_replay));
+    assert!(!hears(&second, is_replay));
+}
+
+#[test]
+fn a_reconnect_asks_for_the_state_again() {
+    let server = Server::start(&["1"]);
+    let link = RemoteLink::connect(server.config());
+    let folders = tempfile::tempdir().unwrap();
+    let backend = Backend::remote(&link, account("1", folders.path()), Waker::default());
+    connected(&link);
+    server.command("1", |command| matches!(command, Command::ReplayState));
+    server.drop_connections();
+    server.command("1", |command| matches!(command, Command::ReplayState));
+    server.emit("1", Event::StateReplay(vec![chat_list("Again")]));
+    event(&backend, is_replay);
+}
+
+#[test]
+fn a_chat_opens_and_pages_through_the_server() {
+    let server = Server::start(&["1"]);
+    let link = RemoteLink::connect(server.config());
+    let folders = tempfile::tempdir().unwrap();
+    let backend = Backend::remote(&link, account("1", folders.path()), Waker::default());
+    connected(&link);
+
+    backend.send(Command::LoadChat {
+        chat: CHAT.into(),
+        before: None,
+    });
+    server.command(
+        "1",
+        |command| matches!(command, Command::LoadChat { chat, before: None } if chat == CHAT),
+    );
+    server.emit(
+        "1",
+        Event::Messages {
+            chat: CHAT.into(),
+            messages: Vec::new(),
+            older: false,
+            complete: true,
+        },
+    );
+    server.emit(
+        "1",
+        Event::Stars {
+            chat: CHAT.into(),
+            ids: vec!["fixture-id".into()],
+        },
+    );
+    let mut heard = Vec::new();
+    wait_until("the page and its stars arrive", || {
+        heard.extend(backend.poll());
+        heard.iter().any(
+            |event| matches!(event, Event::Messages { chat, older: false, .. } if chat == CHAT),
+        ) && heard
+            .iter()
+            .any(|event| matches!(event, Event::Stars { chat, .. } if chat == CHAT))
+    });
+
+    // An older page from the archive, then from the phone.
+    backend.send(Command::LoadChat {
+        chat: CHAT.into(),
+        before: Some((1_700_000_000, "fixture-id".into())),
+    });
+    server.command("1", |command| {
+        matches!(
+            command,
+            Command::LoadChat {
+                before: Some(_),
+                ..
+            }
+        )
+    });
+    server.emit(
+        "1",
+        Event::Messages {
+            chat: CHAT.into(),
+            messages: Vec::new(),
+            older: true,
+            complete: true,
+        },
+    );
+    event(&backend, |event| {
+        matches!(event, Event::Messages { older: true, .. })
+    });
+    backend.send(Command::FetchOlder {
+        chat: CHAT.into(),
+        explicit: true,
+    });
+    server.command(
+        "1",
+        |command| matches!(command, Command::FetchOlder { chat, explicit: true } if chat == CHAT),
+    );
+}

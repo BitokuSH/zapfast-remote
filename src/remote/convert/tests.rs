@@ -547,6 +547,11 @@ fn other_events(demo: &Demo) -> Vec<Event> {
             silent: false,
         },
         Event::ReceiptsPrivacy { disabled: true },
+        Event::StateReplay(vec![
+            Event::Link(LinkStatus::Connected),
+            Event::Chats(demo.app.chats.clone()),
+            Event::LinkPreviewsDisabled(false),
+        ]),
         Event::AccountPrivacy {
             values: vec![(
                 crate::privacy::PrivacyKind::LastSeen,
@@ -735,6 +740,29 @@ fn every_other_broadcast_and_reply_survives_the_wire() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn a_state_replay_carries_only_the_account_s_state() {
+    let demo = demo(None);
+    let mut files = Files::new(&demo.root);
+    let replay = Event::StateReplay(vec![
+        Event::Syncing(false),
+        Event::Error("not state".into()),
+        Event::SearchHits {
+            query: "q".into(),
+            messages: Vec::new(),
+        },
+        Event::Chats(Vec::new()),
+    ]);
+    let (back, _) = event_trip(replay, &mut files);
+    let Event::StateReplay(events) = back.value else {
+        panic!("a replay");
+    };
+    assert!(matches!(
+        events.as_slice(),
+        [Event::Syncing(false), Event::Chats(chats)] if chats.is_empty()
+    ));
 }
 
 #[test]
@@ -1456,6 +1484,7 @@ fn sample_commands(demo: &Demo, paths: &CommandFiles) -> Vec<Command> {
         Command::WatchReceipts(Some((chat.clone(), message))),
         Command::WatchReceipts(None),
         Command::RecentStickers,
+        Command::ReplayState,
     ]
 }
 

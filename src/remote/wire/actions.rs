@@ -451,5 +451,8 @@ wire_enum! {
         /// The chat and message to follow, or `None` to stop. Per connection.
         WatchReceipts(Option<(ChatId, String)>),
         RecentStickers,
+        /// The account's state as a window attaching needs it; answered by
+        /// `ReplyBody::StateReplay` to this connection only.
+        ReplayState,
     }
 }

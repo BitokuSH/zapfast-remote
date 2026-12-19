@@ -405,6 +405,11 @@ pub enum Command {
     },
     /// Asks for the starred messages.
     LoadStarred,
+    /// Asks for the account's state as the worker gave it at startup (our
+    /// profile, the link, contacts and the chat list), all at once as
+    /// `Event::StateReplay`. A window in this process never needs it; a
+    /// remote one asks when it attaches.
+    ReplayState,
     /// Result of a star or unstar request.
     Starred {
         chat: ChatId,
@@ -1825,6 +1830,8 @@ pub enum Event {
     },
     /// The account folders were deleted after RemoveAccount.
     AccountRemoved,
+    /// Answers `Command::ReplayState`: the startup events again, in order.
+    StateReplay(Vec<Event>),
     ArchiveFailed {
         archived: bool,
         failure: ArchiveFailure,

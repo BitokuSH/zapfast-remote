@@ -573,6 +573,7 @@ fn to_wire(
         }),
         Command::WatchReceipts(target) => Q(QueryBody::WatchReceipts(target)),
         Command::RecentStickers => Q(QueryBody::RecentStickers),
+        Command::ReplayState => Q(QueryBody::ReplayState),
 
         // `classify` placed everything else Local or Internal, which the
         // caller refused before this; a variant classified Action or Query
@@ -1068,5 +1069,6 @@ fn from_query(query: QueryBody) -> Command {
         },
         QueryBody::WatchReceipts(target) => Command::WatchReceipts(target),
         QueryBody::RecentStickers => Command::RecentStickers,
+        QueryBody::ReplayState => Command::ReplayState,
     }
 }

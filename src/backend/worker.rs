@@ -64,6 +64,7 @@ mod poll_history;
 mod polls;
 mod prefetch;
 mod star_recovery;
+mod state_replay;
 mod statuses;
 mod sticker_pace;
 mod stickers;
@@ -8297,6 +8298,7 @@ impl Worker {
                 until,
             } => self.search_chat_messages(chat, query, from, until),
             Command::LoadStarred => self.emit_starred(),
+            Command::ReplayState => self.replay_state(),
             Command::SetStar {
                 chat,
                 message,

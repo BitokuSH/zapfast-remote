@@ -61,6 +61,9 @@ pub(crate) fn visit(event: &mut Event, visitor: &mut dyn RowVisitor) {
                 .iter_mut()
                 .for_each(|item| visitor.media_item(chat, item));
         }
+        Event::StateReplay(events) => {
+            events.iter_mut().for_each(|event| visit(event, visitor));
+        }
         _ => {}
     }
 }
