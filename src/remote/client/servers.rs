@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
-use super::{Credentials, LinkConfig, RemoteAccount, RemoteLink, ServerState, Timing};
+use super::{Credentials, LinkConfig, Reach, RemoteAccount, RemoteLink, ServerState, Timing};
 use crate::backend::{Backend, Waker};
 use crate::i18n::Locale;
 use crate::paths::AccountDirs;
@@ -532,6 +532,18 @@ impl ServerLinks {
             return Some(shown.clone());
         }
         self.links.get(server).map(RemoteLink::state)
+    }
+
+    /// How far this app reaches `server`; `NotPaired` while no link is open
+    /// for it.
+    pub fn reach(&self, server: &ServerId) -> Reach {
+        #[cfg(any(test, feature = "demo"))]
+        if let Some(shown) = self.shown.get(server) {
+            return shown.reach();
+        }
+        self.links
+            .get(server)
+            .map_or(Reach::NotPaired, RemoteLink::reach)
     }
 
     /// Shows `state` for `server` without a link (the demo's pages).

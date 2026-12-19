@@ -438,6 +438,92 @@ fn a_revoked_device_stops_for_good() {
     event(&backend, |event| matches!(event, Event::Error(_)));
 }
 
+/// A wake handle that notes whether the window would be repainted.
+struct Wakes {
+    #[cfg(feature = "gui")]
+    ctx: egui::Context,
+    #[cfg(not(feature = "gui"))]
+    count: Arc<AtomicUsize>,
+}
+
+impl Wakes {
+    fn new() -> (Waker, Self) {
+        #[cfg(feature = "gui")]
+        {
+            let waker = Waker::default();
+            let ctx = egui::Context::default();
+            waker.attach(&ctx);
+            (waker, Self { ctx })
+        }
+        #[cfg(not(feature = "gui"))]
+        {
+            let count = Arc::new(AtomicUsize::new(0));
+            let counted = count.clone();
+            let waker = Waker::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            });
+            (waker, Self { count })
+        }
+    }
+
+    /// Whether the window was woken since it last drew a frame.
+    fn woken(&self) -> bool {
+        #[cfg(feature = "gui")]
+        {
+            self.ctx.has_requested_repaint()
+        }
+        #[cfg(not(feature = "gui"))]
+        {
+            self.count.load(Ordering::SeqCst) > 0
+        }
+    }
+
+    /// Draws a frame, as the window does after a wake.
+    fn drawn(&self) {
+        #[cfg(feature = "gui")]
+        let _ = self.ctx.run_ui(Default::default(), |_| {});
+        #[cfg(not(feature = "gui"))]
+        self.count.store(0, Ordering::SeqCst);
+    }
+}
+
+/// The window draws the connection (step 3.5), so each change of it wakes
+/// the window: no repaint timer polls the state.
+#[test]
+fn a_change_of_the_connection_wakes_the_window() {
+    let server = Server::start(&["1"]);
+    let link = RemoteLink::connect(server.config());
+    let folders = tempfile::tempdir().unwrap();
+    let (waker, wakes) = Wakes::new();
+    let _backend = Backend::remote(&link, account("1", folders.path()), waker);
+    connected(&link);
+    assert_eq!(link.reach(), Reach::Up);
+    wait_until("the opening settles", || {
+        std::thread::sleep(Duration::from_millis(60));
+        wakes.drawn();
+        std::thread::sleep(Duration::from_millis(60));
+        !wakes.woken()
+    });
+
+    // The connection drops and the link tries again.
+    server.drop_connections();
+    wait_until("the window is told", || wakes.woken());
+    wait_until("the link is back", || link.reach() == Reach::Up);
+
+    // Then the server refuses this computer for good.
+    wait_until("the window is quiet", || {
+        std::thread::sleep(Duration::from_millis(60));
+        wakes.drawn();
+        !wakes.woken()
+    });
+    server.devices.revoked.lock().unwrap().insert(DEVICE.into());
+    server.drop_connections();
+    wait_until("the link stops", || {
+        link.reach() == Reach::Stopped(Stop::Revoked)
+    });
+    assert!(wakes.woken(), "the stop reaches the window");
+}
+
 #[test]
 fn two_accounts_on_one_link_hear_only_their_own() {
     let server = Server::start(&["1", "2"]);

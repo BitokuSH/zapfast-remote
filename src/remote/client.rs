@@ -201,6 +201,32 @@ impl ServerState {
     pub fn is_connected(&self) -> bool {
         matches!(self, Self::Connected { .. })
     }
+
+    /// What the window needs of the state: no account list, and no retry
+    /// time, which would be stale a second after it was read.
+    pub fn reach(&self) -> Reach {
+        match self {
+            Self::Connected { .. } => Reach::Up,
+            Self::Connecting { .. } | Self::Waiting { .. } => Reach::Reconnecting,
+            Self::Stopped(stop) => Reach::Stopped(*stop),
+        }
+    }
+}
+
+/// How far this app reaches its server, for the window's banner and for
+/// disabling what would send (step 3.5). Cheap to copy, unlike
+/// [`ServerState`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// Connected and welcomed.
+    Up,
+    /// Dialing or waiting for the next try; the link retries by itself.
+    Reconnecting,
+    /// Stopped for good; only the person can fix it.
+    Stopped(Stop),
+    /// No link is open for the server: this computer holds no pairing for
+    /// it (or its key could not be read).
+    NotPaired,
 }
 
 impl std::fmt::Debug for ServerState {
@@ -417,6 +443,11 @@ impl RemoteLink {
     /// The connection's state now.
     pub fn state(&self) -> ServerState {
         self.shared.state.borrow().clone()
+    }
+
+    /// The connection's reach now, without copying its accounts.
+    pub fn reach(&self) -> Reach {
+        self.shared.state.borrow().reach()
     }
 
     /// Follows the connection's state.
