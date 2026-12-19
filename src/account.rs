@@ -18,6 +18,9 @@ use crate::model::{
 use crate::paths::{AccountDirs, AppDirs};
 use crate::settings::AccountSettings;
 
+mod remote;
+pub use remote::Remotes;
+
 /// How old a remembered chat picture may be before opening the chat asks
 /// WhatsApp for it again. A picture changed on the phone then shows without
 /// waiting out the worker's day-long cache.

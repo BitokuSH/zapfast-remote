@@ -3879,8 +3879,18 @@ pub enum Action {
     AddAccount,
     /// Leaves an account being added before it was linked.
     CancelAddAccount,
-    /// Unlinks an account and deletes what is stored here for it.
+    /// Unlinks an account and deletes what is stored here for it. An
+    /// account on a server is only forgotten on this computer.
     RemoveAccount(AccountId),
+    /// Adds an account of a paired server, by the server's id here and the
+    /// server's number for the account.
+    AddRemoteAccount {
+        server: String,
+        account: String,
+    },
+    /// Unlinks an account on its server, for every desktop using it; each
+    /// then forgets it as the server reports it gone.
+    UnlinkRemoteAccount(AccountId),
     /// Deletes one account's cached attachments, never its archive.
     ClearMediaCache(AccountId),
     /// Turns one account's desktop notifications on or off, from the account

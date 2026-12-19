@@ -742,6 +742,24 @@ fn a_chat_opens_and_pages_through_the_server() {
 }
 
 #[test]
+fn unlinking_on_the_server_reaches_every_desktop() {
+    let server = Server::start(&["1"]);
+    let folders = tempfile::tempdir().unwrap();
+    let here_link = RemoteLink::connect(server.config());
+    let here = Backend::remote(&here_link, account("1", folders.path()), Waker::default());
+    let there_link = second_desktop(&server);
+    let there = Backend::remote(&there_link, account("1", folders.path()), Waker::default());
+    connected(&here_link);
+    connected(&there_link);
+
+    here.send(Command::RemoveAccount);
+    server.command("1", |command| matches!(command, Command::RemoveAccount));
+    server.emit("1", Event::AccountRemoved);
+    event(&here, |event| matches!(event, Event::AccountRemoved));
+    event(&there, |event| matches!(event, Event::AccountRemoved));
+}
+
+#[test]
 fn two_accounts_of_one_server_share_one_link() {
     use super::servers::{MemoryCredentials, ServerLinks, ServerRegistry};
     let server = Server::start(&["1", "2"]);

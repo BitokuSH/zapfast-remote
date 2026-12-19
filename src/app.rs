@@ -517,6 +517,8 @@ pub struct App {
     settings_dirty: bool,
     last_settings_save: Instant,
     pub roster: AccountRoster,
+    /// The paired servers remote accounts open on.
+    pub remotes: crate::account::Remotes,
     pub accounts: Vec<Account>,
     pub active: usize,
     pub adding_account: bool,
@@ -1519,11 +1521,19 @@ impl App {
             roster = AccountRoster::default();
         }
         let mut accounts = Vec::new();
+        let mut remotes = crate::account::Remotes::load(&dirs);
         for id in &roster.order {
             let Some(id) = AccountId::parse(id) else {
                 continue;
             };
-            accounts.push(Account::spawn(&dirs, id, &settings, waker)?);
+            accounts.push(Account::open(
+                &dirs,
+                id,
+                &roster,
+                &settings,
+                waker,
+                &mut remotes,
+            )?);
         }
         if accounts.is_empty() {
             accounts.push(Account::spawn(&dirs, AccountId::first(), &settings, waker)?);
@@ -1536,6 +1546,7 @@ impl App {
             .unwrap_or(0)
             .min(accounts.len() - 1);
         let mut app = Self::with_accounts(dirs, settings, roster, accounts, active, waker.clone());
+        app.remotes = remotes;
         app.pauses_media = true;
         app.call_tones = crate::call_tones::Tones::new(true);
         app.badge = Some(crate::notify::Badge::new(fastframe_desktop::desktop_entry(
@@ -1580,9 +1591,12 @@ impl App {
             account
                 .backend
                 .send(Command::SetDownloadFolder(folder.clone()));
-            account.backend.send(Command::SetKeepChatsArchived(
-                app.settings.keep_chats_archived,
-            ));
+            // A server's account keeps the setting its people last chose.
+            if app.roster.remote_of(&account.id).is_none() {
+                account.backend.send(Command::SetKeepChatsArchived(
+                    app.settings.keep_chats_archived,
+                ));
+            }
         }
         let login_waker = waker.clone();
         app.login_item.read(move || login_waker.wake());
@@ -1679,6 +1693,7 @@ impl App {
             files: fastframe_file::Writer::new(),
             clipboard_reader: ClipboardReader::default(),
             roster,
+            remotes: Default::default(),
             accounts,
             active,
             adding_account: false,
@@ -2222,6 +2237,14 @@ impl App {
 
     fn add_account(&mut self) {
         let id = self.roster.allocate();
+        let Some(account) = self.new_local_account(id) else {
+            return;
+        };
+        self.show_added_account(account);
+    }
+
+    /// A new local account numbered `id`, offline while every account is.
+    fn new_local_account(&mut self, id: AccountId) -> Option<Account> {
         let account = if self
             .accounts
             .iter()
@@ -2230,34 +2253,42 @@ impl App {
             match Account::detached(&self.dirs, id, crate::settings::AccountSettings::default()) {
                 Ok((account, _)) => account,
                 Err(error) => {
-                    self.toast_error(
-                        crate::i18n::gettext(self.locale, "Could not add an account: {error}")
-                            .replace("{error}", &error.to_string()),
-                    );
-                    return;
+                    self.toast_add_failed(&error);
+                    return None;
                 }
             }
         } else {
             match Account::spawn(&self.dirs, id, &self.settings, &self.waker) {
                 Ok(account) => account,
                 Err(error) => {
-                    self.toast_error(
-                        crate::i18n::gettext(self.locale, "Could not add an account: {error}")
-                            .replace("{error}", &error.to_string()),
-                    );
-                    return;
+                    self.toast_add_failed(&error);
+                    return None;
                 }
             }
         };
+        Some(account)
+    }
+
+    fn toast_add_failed(&mut self, error: &std::io::Error) {
+        self.toast_error(
+            crate::i18n::gettext(self.locale, "Could not add an account: {error}")
+                .replace("{error}", &error.to_string()),
+        );
+    }
+
+    /// Puts a newly added account on screen, waiting to be linked.
+    fn show_added_account(&mut self, account: Account) {
         account.backend.send(Command::SetDownloadFolder(
             self.settings.download_folder.clone(),
         ));
         account
             .backend
             .send(Command::SetPreferredDevices(self.settings.devices.clone()));
-        account.backend.send(Command::SetKeepChatsArchived(
-            self.settings.keep_chats_archived,
-        ));
+        if self.roster.remote_of(&account.id).is_none() {
+            account.backend.send(Command::SetKeepChatsArchived(
+                self.settings.keep_chats_archived,
+            ));
+        }
         self.account_before_adding = Some(self.account().id.clone());
         self.park_composer();
         self.clear_account_ui();
@@ -2278,6 +2309,12 @@ impl App {
         let Some(index) = self.accounts.iter().position(|account| account.id == id) else {
             return;
         };
+        // A server's account is only forgotten here; unlinking it is
+        // `unlink_remote_account`, for every desktop.
+        if self.roster.remote_of(&id).is_some() {
+            self.finish_removed(index);
+            return;
+        }
         if self.accounts.len() <= 1 {
             self.accounts[index].backend.send(Command::Unlink);
             return;
@@ -2286,6 +2323,12 @@ impl App {
     }
 
     fn finish_removed(&mut self, index: usize) {
+        let remote = self.roster.remote_of(&self.accounts[index].id).is_some();
+        // The window always shows an account: a server's last one gives way
+        // to a new local one waiting to be linked.
+        if remote && self.accounts.len() <= 1 && !self.push_replacement_account() {
+            return;
+        }
         if self.accounts.len() <= 1 {
             // Another removal got there first. Keep this one listed and
             // linkable instead of leaving the window on a stopped backend.
@@ -2303,8 +2346,10 @@ impl App {
         self.forget_call_of(&removed);
         let dirs = self.accounts[index].dirs.clone();
         // The key outlives the archive only by mistake: forget it once the
-        // archive is gone, never before.
-        let key = crate::archive::archive_key_identity(&dirs.archive_db()).ok();
+        // archive is gone, never before. A server's account has neither here.
+        let key = (!remote)
+            .then(|| crate::archive::archive_key_identity(&dirs.archive_db()).ok())
+            .flatten();
         let state_error = std::fs::remove_dir_all(&dirs.state).err();
         let cache_error = std::fs::remove_dir_all(&dirs.cache)
             .err()
@@ -2317,6 +2362,7 @@ impl App {
             log::warn!("could not delete a removed account's archive key: {error:#}");
         }
         self.accounts.remove(index);
+        self.roster.forget_remote(&removed);
         if !self.offers_all_unread_now() {
             // One number left: the rail offers that list no more.
             self.show_all_unread = false;
@@ -11261,6 +11307,10 @@ impl App {
                 }
             }
             Action::RemoveAccount(id) => self.remove_account(id),
+            Action::AddRemoteAccount { server, account } => {
+                self.add_remote_account(crate::settings::RemoteAccountRef { server, account });
+            }
+            Action::UnlinkRemoteAccount(id) => self.unlink_remote_account(&id),
             Action::ClearMediaCache(id) => {
                 if let Some(account) = self.accounts.iter_mut().find(|known| known.id == id) {
                     account.storage_token += 1;
@@ -13921,6 +13971,7 @@ fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
 }
 
 mod calls;
+mod remote_accounts;
 pub use calls::CallPerson;
 
 /// The composer characters in `start..end`, if the range is a real one.
