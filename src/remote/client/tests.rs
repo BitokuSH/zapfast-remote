@@ -765,13 +765,18 @@ fn two_accounts_of_one_server_share_one_link() {
     let server = Server::start(&["1", "2"]);
     let config = server.config();
     let mut registry = ServerRegistry::default();
-    let id = registry.add(
-        "Fixture server".into(),
-        config.address.clone(),
-        config.fingerprint,
-    );
+    let id = registry.add("Fixture server".into());
     let credentials = MemoryCredentials::default();
-    super::servers::CredentialStore::save(&credentials, &id, config.credentials.clone()).unwrap();
+    super::servers::CredentialStore::save(
+        &credentials,
+        &id,
+        super::servers::ServerSecrets {
+            address: config.address.clone(),
+            fingerprint: config.fingerprint,
+            credentials: config.credentials.clone(),
+        },
+    )
+    .unwrap();
     let mut links = ServerLinks::new(registry, Arc::new(credentials)).with_timing(config.timing);
     let folders = tempfile::tempdir().unwrap();
     let dirs = |number: &str| {
@@ -804,4 +809,42 @@ fn two_accounts_of_one_server_share_one_link() {
         assert!(!dirs.session_db().exists());
         assert!(!dirs.archive_db().exists());
     }
+}
+
+#[test]
+fn a_link_request_is_answered_by_the_server_or_refused_while_offline() {
+    let server = Server::start(&["1"]);
+    let link = RemoteLink::connect(server.config());
+    connected(&link);
+    let (answers, answered) = std::sync::mpsc::channel();
+    let sender = answers.clone();
+    link.request(None, Action::ListAccounts, move |reply| {
+        sender.send(reply).unwrap();
+    });
+    let reply = answered.recv_timeout(PATIENCE).unwrap();
+    assert!(
+        matches!(&reply, Ok(ReplyBody::Accounts { accounts }) if accounts.len() == 1 && accounts[0].account.0 == "1"),
+        "{reply:?}"
+    );
+    // A server-wide action naming an account is refused by the server.
+    let sender = answers.clone();
+    link.request(
+        Some(RemoteAccountId("1".into())),
+        Action::ListAccounts,
+        move |reply| sender.send(reply).unwrap(),
+    );
+    assert!(matches!(
+        answered.recv_timeout(PATIENCE).unwrap(),
+        Err(RequestError::Failed(RequestFailure::WrongScope))
+    ));
+
+    drop(server);
+    wait_until("the link notices", || !link.state().is_connected());
+    link.request(None, Action::AddAccount, move |reply| {
+        answers.send(reply).unwrap();
+    });
+    assert!(matches!(
+        answered.recv_timeout(PATIENCE).unwrap(),
+        Err(RequestError::NotConnected)
+    ));
 }

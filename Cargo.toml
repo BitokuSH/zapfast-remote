@@ -469,8 +469,16 @@ local = [
     "dep:apple-native-keyring-store",
     "dep:windows-native-keyring-store",
 ]
-# The client side of remote mode: talk to a zapfast-server instead.
-remote = ["dep:rmp-serde", "dep:tokio-rustls", "dep:futures-util"]
+# The client side of remote mode: talk to a zapfast-server instead, with
+# each paired server's device key in the OS keyring.
+remote = [
+    "dep:rmp-serde",
+    "dep:tokio-rustls",
+    "dep:futures-util",
+    "dep:zbus-secret-service-keyring-store",
+    "dep:apple-native-keyring-store",
+    "dep:windows-native-keyring-store",
+]
 # The headless zapfast-server binary, which runs the engine.
 server = [
     "engine",

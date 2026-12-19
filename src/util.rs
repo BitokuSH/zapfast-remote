@@ -1264,6 +1264,78 @@ pub enum Words {
     AccountNotOnServer,
     /// The server did not run a request.
     ServerCouldNot,
+    /// Pasted text that is not a pairing secret, or only part of one.
+    PairingSecretBad,
+    /// A pairing secret of a layout this build does not read.
+    PairingSecretOtherVersion,
+    /// The server refused the pairing code: wrong, expired or used.
+    PairingCodeRefused,
+    /// The server's certificate is not the pinned one.
+    ServerWrongCertificate,
+    /// The server speaks a newer protocol: this app should update.
+    ServerNewer,
+    /// The server speaks an older protocol: the server should update.
+    ServerOlder,
+    /// The server revoked this device.
+    DeviceRevoked,
+    /// The server did not answer.
+    ServerUnreachable,
+    /// Too many failed attempts; `{minutes}` is the wait.
+    ServerRateLimited,
+    /// The server could not check its devices just now.
+    ServerUnavailable,
+    /// The OS keyring did not keep a device key.
+    KeyringUnavailable,
+    /// Settings: the servers section's title.
+    Servers,
+    /// Settings: what the servers section is for.
+    ServersIntro,
+    /// Settings: the pairing secret field's hint.
+    PairingSecret,
+    /// Settings: the device name field's title.
+    DeviceName,
+    /// Settings: where the device name shows.
+    DeviceNameNote,
+    /// Settings: the pair button.
+    Pair,
+    /// Settings: a pairing under way.
+    Pairing,
+    /// A server's state: connected.
+    ServerConnected,
+    /// A server's state: dialing.
+    ServerConnecting,
+    /// A server's state: waiting `{seconds}` before the next attempt.
+    ServerRetrying,
+    /// A server's state: no link open.
+    ServerNotOpen,
+    /// Settings: forgets a server.
+    Forget,
+    /// The forget dialog's question.
+    ForgetServerQuestion,
+    /// What forgetting `{server}` does.
+    ForgetServerBody,
+    /// How to use a forgotten server again.
+    ForgetServerNote,
+    /// Toast: pairing with `{server}` worked.
+    PairedWith,
+    /// The account switcher: add an account in this process.
+    OnThisComputer,
+    /// The account switcher: add an account on server `{server}`.
+    OnServer,
+    /// The account switcher in a remote-only build with no server yet.
+    PairAServer,
+    /// The server accounts dialog's title, for `{server}`.
+    AddFromServer,
+    /// The server accounts dialog's explanation.
+    AddFromServerBody,
+    /// The server accounts dialog: start linking a new account.
+    LinkNewAccount,
+    /// A server account with no name yet, `{number}` its number there.
+    ServerAccount,
+    /// An account not linked to a phone.
+    NotLinked,
+    /// Cancel, in a dialog.
+    Cancel,
 }
 
 /// [`Words`] in the interface's language.
@@ -1288,6 +1360,87 @@ pub fn words(locale: Locale, words: Words) -> String {
         ),
         Words::AccountNotOnServer => gettext(locale, "This account is no longer on the server."),
         Words::ServerCouldNot => gettext(locale, "The server could not do this."),
+        Words::PairingSecretBad => gettext(
+            locale,
+            "This isn't a ZapFast pairing secret, or part of it is missing. Copy all of what zapfast-server pair printed.",
+        ),
+        Words::PairingSecretOtherVersion => gettext(
+            locale,
+            "This pairing secret comes from another version of the server. Update ZapFast or the server so they match.",
+        ),
+        Words::PairingCodeRefused => gettext(
+            locale,
+            "The server did not accept this pairing secret. It may have expired or been used already: run zapfast-server pair again and paste the new one.",
+        ),
+        Words::ServerWrongCertificate => gettext(
+            locale,
+            "The server's certificate is not the one this pairing secret names. Make sure the address reaches your own server, then pair again.",
+        ),
+        Words::ServerNewer => gettext(
+            locale,
+            "The server runs a newer version. Update ZapFast on this computer.",
+        ),
+        Words::ServerOlder => gettext(
+            locale,
+            "The server runs an older version. Update the server, then try again.",
+        ),
+        Words::DeviceRevoked => gettext(
+            locale,
+            "The server revoked this computer. Pair it again with a new secret from zapfast-server pair.",
+        ),
+        Words::ServerUnreachable => gettext(
+            locale,
+            "Could not reach the server. Check that it is running and that this computer can reach its address.",
+        ),
+        Words::ServerRateLimited => gettext(
+            locale,
+            "Too many failed attempts from this computer. Wait {minutes} min and try again.",
+        ),
+        Words::ServerUnavailable => gettext(
+            locale,
+            "The server could not check its devices just now. Please try again later.",
+        ),
+        Words::KeyringUnavailable => gettext(
+            locale,
+            "The OS keyring could not keep this server's key. Unlock your keyring and try again.",
+        ),
+        Words::Servers => gettext(locale, "Servers"),
+        Words::ServersIntro => gettext(
+            locale,
+            "Run your WhatsApp accounts on a server you host and use them from several computers. On the server, run zapfast-server pair and paste what it prints here.",
+        ),
+        Words::PairingSecret => gettext(locale, "Pairing secret"),
+        Words::DeviceName => gettext(locale, "Name of this computer"),
+        Words::DeviceNameNote => gettext(locale, "Shown in the server's device list."),
+        Words::Pair => gettext(locale, "Pair"),
+        Words::Pairing => gettext(locale, "Pairing…"),
+        Words::ServerConnected => gettext(locale, "Connected"),
+        Words::ServerConnecting => gettext(locale, "Connecting…"),
+        Words::ServerRetrying => gettext(locale, "Not reachable, trying again in {seconds} s"),
+        Words::ServerNotOpen => gettext(locale, "Not connected"),
+        Words::Forget => gettext(locale, "Forget"),
+        Words::ForgetServerQuestion => gettext(locale, "Forget this server?"),
+        Words::ForgetServerBody => gettext(
+            locale,
+            "This computer stops using {server} and deletes its key. Its accounts leave this computer only: they stay on the server, linked, for your other computers.",
+        ),
+        Words::ForgetServerNote => gettext(
+            locale,
+            "To use it again, pair with a new secret from zapfast-server pair.",
+        ),
+        Words::PairedWith => gettext(locale, "Paired with {server}."),
+        Words::OnThisComputer => gettext(locale, "On this computer"),
+        Words::OnServer => gettext(locale, "On {server}"),
+        Words::PairAServer => gettext(locale, "Pair a server"),
+        Words::AddFromServer => gettext(locale, "Add an account from {server}"),
+        Words::AddFromServerBody => gettext(
+            locale,
+            "These accounts run on the server and are not on this computer yet.",
+        ),
+        Words::LinkNewAccount => gettext(locale, "Link a new account"),
+        Words::ServerAccount => gettext(locale, "Account {number}"),
+        Words::NotLinked => gettext(locale, "Not linked"),
+        Words::Cancel => gettext(locale, "Cancel"),
     }
     .into_owned()
 }

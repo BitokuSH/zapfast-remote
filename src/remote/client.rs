@@ -63,9 +63,9 @@ use super::tls::Fingerprint;
 use super::transport::{Transport, TransportError};
 use super::websocket::{HEARTBEAT, IDLE_TIMEOUT};
 use super::wire::{
-    AccountSummary, BlobRef, Cancel, DeviceAuth, DeviceId, Frame, Hello, Notice, Ping, Pong,
-    Refusal, RemoteAccountId, Reply, ReplyBody, Request, RequestFailure, RequestId, Secret, Side,
-    Unrequested, UploadId,
+    AccountSummary, Action, BlobRef, Cancel, DeviceAuth, DeviceId, Frame, Hello, Notice, Ping,
+    Pong, Refusal, RemoteAccountId, Reply, ReplyBody, Request, RequestBody, RequestFailure,
+    RequestId, Secret, Side, Unrequested, UploadId,
 };
 use crate::backend::{Command, Event, Waker};
 use crate::i18n::Locale;
@@ -74,6 +74,7 @@ use crate::paths::AccountDirs;
 use crate::util::{Words, words};
 
 mod local;
+pub mod pair;
 pub mod servers;
 #[cfg(all(test, feature = "server"))]
 mod tests;
@@ -87,7 +88,7 @@ const MAX_REQUESTS: usize = 1024;
 const MAX_WATCHES: usize = 256;
 
 /// A paired device's id and key. The key never leaves through `Debug`.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Credentials {
     pub device_id: DeviceId,
     pub key: Secret,
@@ -206,6 +207,20 @@ impl std::fmt::Debug for ServerState {
     }
 }
 
+/// Why a request made on the link itself ([`RemoteLink::request`]) has no
+/// answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestError {
+    /// The server could not be reached, or the connection ended first.
+    NotConnected,
+    /// The server did not run it.
+    Failed(RequestFailure),
+}
+
+/// What hears the answer to a request made on the link itself. Called once,
+/// on the link's thread.
+pub type Answer = Box<dyn FnOnce(Result<ReplyBody, RequestError>) + Send>;
+
 /// The files a remote account's conversions use: its copies of the
 /// server's files and its uploads (step 3.4).
 pub struct AccountFiles {
@@ -320,6 +335,13 @@ enum Control {
         sink: u64,
         command: Box<Command>,
     },
+    /// A request of the link itself rather than an attached account's: a
+    /// server-wide one, or one about an account no window shows.
+    Request {
+        account: Option<RemoteAccountId>,
+        action: Action,
+        answer: Answer,
+    },
     SetLocale(Locale),
     Reconnect,
     Close,
@@ -377,6 +399,7 @@ impl RemoteLink {
             accounts: HashMap::new(),
             online: HashMap::new(),
             requests: Requests::default(),
+            answers: HashMap::new(),
             watches: Vec::new(),
             next_request: 1,
             next_ping: 1,
@@ -400,6 +423,29 @@ impl RemoteLink {
     /// Follows the connection's state.
     pub fn watch_state(&self) -> watch::Receiver<ServerState> {
         self.shared.state.clone()
+    }
+
+    /// Sends `action` as a request of the link itself: server-wide
+    /// (`ListAccounts`, `AddAccount`) with no `account`, or about `account`
+    /// when no window has it attached. `answer` hears the reply once, or
+    /// [`RequestError::NotConnected`] if the server cannot be reached or
+    /// the connection ends first; nothing is queued (ADR-009).
+    pub fn request(
+        &self,
+        account: Option<RemoteAccountId>,
+        action: Action,
+        answer: impl FnOnce(Result<ReplyBody, RequestError>) + Send + 'static,
+    ) {
+        let control = Control::Request {
+            account,
+            action,
+            answer: Box::new(answer),
+        };
+        if let Err(mpsc::error::SendError(Control::Request { answer, .. })) =
+            self.shared.control.send(control)
+        {
+            answer(Err(RequestError::NotConnected));
+        }
     }
 
     /// Drops the connection and dials again at once, as after the computer
@@ -621,6 +667,8 @@ struct Connection<D: Dial> {
     /// Each account's last `SetOnline`, sent again on every connection.
     online: HashMap<RemoteAccountId, bool>,
     requests: Requests,
+    /// The link's own requests in flight, by id, and when each was sent.
+    answers: HashMap<RequestId, (Answer, Instant)>,
     watches: Vec<(RequestId, Watch)>,
     next_request: u64,
     next_ping: u64,
@@ -748,6 +796,10 @@ impl<D: Dial> Connection<D> {
                 self.locale = locale;
                 true
             }
+            Some(Control::Request { answer, .. }) => {
+                answer(Err(RequestError::NotConnected));
+                true
+            }
             Some(Control::Reconnect) => true,
             Some(Control::Send {
                 account,
@@ -820,6 +872,9 @@ impl<D: Dial> Connection<D> {
         link.close().await;
         self.requests.clear();
         self.watches.clear();
+        for (_, (answer, _)) in self.answers.drain() {
+            answer(Err(RequestError::NotConnected));
+        }
         ended
     }
 
@@ -890,6 +945,11 @@ impl<D: Dial> Connection<D> {
                         self.unregister(&account, sink);
                     }
                     Some(Control::SetLocale(locale)) => self.locale = locale,
+                    Some(Control::Request { account, action, answer }) => {
+                        if self.send_own(link, account, action, answer).await.is_err() {
+                            return Ended::Lost;
+                        }
+                    }
                     Some(Control::Send { account, sink, command }) => {
                         if self.send_command(link, account, sink, *command).await.is_err() {
                             return Ended::Lost;
@@ -977,6 +1037,41 @@ impl<D: Dial> Connection<D> {
         .await
     }
 
+    /// Sends a request of the link itself, remembering who hears its
+    /// answer. Answers waited on too long are given up first.
+    async fn send_own(
+        &mut self,
+        link: &mut D::Link,
+        account: Option<RemoteAccountId>,
+        action: Action,
+        answer: Answer,
+    ) -> Result<(), TransportError> {
+        let expired: Vec<RequestId> = self
+            .answers
+            .iter()
+            .filter(|(_, (_, at))| at.elapsed() >= REQUEST_MEMORY)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in expired {
+            if let Some((answer, _)) = self.answers.remove(&id) {
+                answer(Err(RequestError::NotConnected));
+            }
+        }
+        let id = RequestId(self.next_request);
+        self.next_request += 1;
+        log::debug!("link request {}", id.0);
+        self.answers.insert(id, (answer, Instant::now()));
+        send_frame(
+            link,
+            Frame::Request(Request {
+                id,
+                account,
+                body: RequestBody::Action(action),
+            }),
+        )
+        .await
+    }
+
     fn watch(&mut self, id: RequestId, watch: Watch) {
         if self.watches.len() >= MAX_WATCHES {
             self.watches.remove(0);
@@ -1045,7 +1140,12 @@ impl<D: Dial> Connection<D> {
                 }
             }
             Frame::Reply(Reply { id, body }) => {
-                if let Some(account) = self.requests.account(id).cloned() {
+                if let Some((answer, _)) = self.answers.remove(&id) {
+                    answer(match body {
+                        ReplyBody::Failed(failure) => Err(RequestError::Failed(failure)),
+                        body => Ok(body),
+                    });
+                } else if let Some(account) = self.requests.account(id).cloned() {
                     self.reply(Some(id), account, body);
                 }
             }
