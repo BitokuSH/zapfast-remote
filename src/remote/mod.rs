@@ -32,4 +32,6 @@ pub mod websocket;
 pub mod wire;
 
 #[cfg(test)]
+mod coverage;
+#[cfg(test)]
 mod loopback_tests;
