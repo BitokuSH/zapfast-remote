@@ -595,6 +595,59 @@ impl Dial for Pinned {
     }
 }
 
+/// A link to a hub in this process over an in-memory transport, with no
+/// socket, TLS or device check: the demo's server account. `keep` lives as
+/// long as the link's connection task and is dropped with it.
+#[cfg(all(feature = "server", any(test, feature = "demo")))]
+pub(crate) fn in_process(
+    hub: crate::remote::server::HubHandle,
+    device: DeviceId,
+    config: LinkConfig,
+    keep: Box<dyn Send>,
+) -> RemoteLink {
+    RemoteLink::start(
+        InProcess {
+            hub,
+            device,
+            _keep: keep,
+        },
+        config,
+    )
+}
+
+/// Dials a hub in this process, as the listener would after the handshake.
+#[cfg(all(feature = "server", any(test, feature = "demo")))]
+struct InProcess {
+    hub: crate::remote::server::HubHandle,
+    device: DeviceId,
+    _keep: Box<dyn Send>,
+}
+
+#[cfg(all(feature = "server", any(test, feature = "demo")))]
+impl Dial for InProcess {
+    type Link = super::transport::Loopback;
+
+    async fn dial(
+        &mut self,
+        _hello: Hello,
+    ) -> Result<(Self::Link, super::wire::Welcome), ConnectError> {
+        let (client, server) = super::transport::loopback();
+        let accounts = self.hub.accounts().await;
+        self.hub
+            .attach(server, self.device.clone())
+            .await
+            .ok_or(ConnectError::Closed)?;
+        let welcome = super::wire::Welcome {
+            protocol: super::PROTOCOL_VERSION,
+            server_version: env!("CARGO_PKG_VERSION").to_owned(),
+            device_id: self.device.clone(),
+            device_key: None,
+            accounts,
+        };
+        Ok((client, welcome))
+    }
+}
+
 /// What a failed attempt leads to.
 enum After {
     Retry { at_least: Duration },

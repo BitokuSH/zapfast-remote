@@ -552,6 +552,14 @@ impl ServerLinks {
         self.shown.insert(server.clone(), state);
     }
 
+    /// Lists `server` under `name` with `link` already open to it (the
+    /// demo's server in this process).
+    #[cfg(any(test, feature = "demo"))]
+    pub fn insert_link(&mut self, server: ServerId, name: String, link: RemoteLink) {
+        self.registry.insert(server.clone(), name);
+        self.links.insert(server, link);
+    }
+
     /// How many links are open, one per server with an account open.
     pub fn open_links(&self) -> usize {
         self.links.len()

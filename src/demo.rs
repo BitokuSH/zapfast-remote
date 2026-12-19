@@ -7,6 +7,8 @@ pub mod tour;
 mod focus_trace;
 #[cfg(test)]
 mod perf;
+#[cfg(all(feature = "remote", feature = "server"))]
+mod remote;
 #[cfg(feature = "remote")]
 mod servers;
 
@@ -2461,6 +2463,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
         match part {
             #[cfg(feature = "remote")]
             part if servers::apply(app, part) => {}
+            #[cfg(all(feature = "remote", feature = "server"))]
+            part if remote::apply(app, part) => {}
             "history-date" => history_date_sample(app),
             "chat" | "" => {}
             "blocked" | "blocked-contacts" | "block-confirm" => {

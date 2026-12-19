@@ -143,6 +143,25 @@ impl App {
     }
 }
 
+/// What the demo's server account (`demo::remote`) needs of the window: its
+/// waker, and the backends' events applied now rather than at the next
+/// frame.
+#[cfg(all(
+    any(test, feature = "demo"),
+    feature = "gui",
+    feature = "remote",
+    feature = "server"
+))]
+impl App {
+    pub(crate) fn demo_waker(&self) -> crate::backend::Waker {
+        self.waker.clone()
+    }
+
+    pub(crate) fn demo_apply_events(&mut self) {
+        self.handle_events();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
