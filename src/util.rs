@@ -1241,6 +1241,63 @@ pub fn sticker_failure(locale: Locale, failure: &str) -> String {
     .into_owned()
 }
 
+/// The words of the local work a remote account's desktop does itself
+/// (`remote::client`): the pickers' titles and filters, which say what the
+/// local worker's say, and what a remote account cannot do yet. Kept here,
+/// in a source the translation template already reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Words {
+    SendToWhatsApp,
+    ChooseStatusPicture,
+    Images,
+    ChooseNotificationSound,
+    Audio,
+    ChooseDownloadFolder,
+    ChooseWallpaper,
+    MakeASticker,
+    Pictures,
+    /// Something a remote account cannot do yet.
+    NotYetOnServer,
+    /// An action taken while the server cannot be reached.
+    ServerNotConnected,
+    /// The server no longer has the account.
+    AccountNotOnServer,
+    /// The server did not run a request.
+    ServerCouldNot,
+}
+
+/// [`Words`] in the interface's language.
+pub fn words(locale: Locale, words: Words) -> String {
+    use crate::i18n::gettext;
+    match words {
+        Words::SendToWhatsApp => gettext(locale, "Send to WhatsApp"),
+        Words::ChooseStatusPicture => gettext(locale, "Choose a picture for your status"),
+        Words::Images => gettext(locale, "Images"),
+        Words::ChooseNotificationSound => gettext(locale, "Choose a notification sound"),
+        Words::Audio => gettext(locale, "Audio"),
+        Words::ChooseDownloadFolder => gettext(locale, "Choose a folder for downloads"),
+        Words::ChooseWallpaper => gettext(locale, "Choose a wallpaper image"),
+        Words::MakeASticker => gettext(locale, "Make a sticker"),
+        Words::Pictures => gettext(locale, "Pictures"),
+        Words::NotYetOnServer => {
+            gettext(locale, "This isn't available yet for accounts on a server.")
+        }
+        Words::ServerNotConnected => gettext(
+            locale,
+            "Not connected to the server. Try again once it is back.",
+        ),
+        Words::AccountNotOnServer => gettext(locale, "This account is no longer on the server."),
+        Words::ServerCouldNot => gettext(locale, "The server could not do this."),
+    }
+    .into_owned()
+}
+
+/// Why a sticker could not be made, in the interface's language.
+pub fn sticker_not_made(locale: Locale, failure: &str) -> String {
+    crate::i18n::gettext(locale, "Could not make the sticker: {error}")
+        .replace("{error}", &sticker_failure(locale, failure))
+}
+
 #[cfg(test)]
 mod tests {
     /// A title ending in Σ and a query typed with Σ compare as the same letter.

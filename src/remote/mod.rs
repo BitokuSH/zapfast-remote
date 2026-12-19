@@ -9,6 +9,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 pub mod bytes;
 pub mod classify;
+#[cfg(feature = "remote")]
+pub mod client;
 #[cfg(any(feature = "remote", feature = "server"))]
 pub mod codec;
 #[cfg(any(feature = "remote", all(test, feature = "server")))]

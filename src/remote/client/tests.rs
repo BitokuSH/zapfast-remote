@@ -1,0 +1,577 @@
+//! `Backend::remote` against the Phase 2 hub behind its real TLS listener
+//! on 127.0.0.1, the workers replaced by recording backends whose events
+//! the tests inject. No WhatsApp and no user data: the accounts are empty
+//! folders in temporary directories, and every chat, text, device id and
+//! key is a fixture.
+
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use super::*;
+use crate::backend::Backend;
+use crate::model::AccountId;
+use crate::remote::server::{
+    Admitted, DataDir, DeviceVerifier, Engine, HubConfig, HubHandle, Identity, ListenerConfig,
+    Listening, listen,
+};
+
+/// How long a test waits for something that must happen.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// How long a test waits to be sure something does not happen.
+const QUIET: Duration = Duration::from_millis(300);
+
+const DEVICE: &str = "desk-fixture";
+const KEY: &str = "device-key-fixture";
+const CHAT: &str = "100000000001@s.whatsapp.net";
+
+/// One account's stand-in worker.
+struct Worker {
+    inbox: UnboundedReceiver<Command>,
+    events: std::sync::mpsc::Sender<Event>,
+}
+
+/// Recording workers, by account folder.
+#[derive(Default)]
+struct Fake {
+    workers: Mutex<HashMap<String, Worker>>,
+}
+
+impl Engine for Fake {
+    fn start(&self, dirs: &AccountDirs, _waker: Waker) -> Backend {
+        let (backend, inbox, events) = Backend::recording_with_events();
+        self.workers
+            .lock()
+            .unwrap()
+            .insert(dirs.id.as_str().to_owned(), Worker { inbox, events });
+        backend
+    }
+
+    fn key_identity(&self, _dirs: &AccountDirs) -> Option<String> {
+        None
+    }
+
+    fn forget_key(&self, _identity: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// One paired device, which a test may revoke. Counts every handshake.
+#[derive(Default)]
+struct Devices {
+    revoked: Mutex<HashSet<String>>,
+    handshakes: AtomicUsize,
+}
+
+impl DeviceVerifier for Devices {
+    fn verify(&self, hello: &Hello, _peer: SocketAddr) -> Result<Admitted, Refusal> {
+        self.handshakes.fetch_add(1, Ordering::SeqCst);
+        match &hello.device {
+            DeviceAuth::Device { device_id, key } if device_id.0 == DEVICE => {
+                if self.revoked.lock().unwrap().contains(DEVICE) {
+                    Err(Refusal::Revoked)
+                } else if key.expose() == KEY {
+                    Ok(Admitted {
+                        device: device_id.clone(),
+                        issued_key: None,
+                    })
+                } else {
+                    Err(Refusal::UnknownDevice)
+                }
+            }
+            DeviceAuth::Device { .. } => Err(Refusal::UnknownDevice),
+            DeviceAuth::Pairing { .. } => Err(Refusal::BadPairingCode),
+        }
+    }
+}
+
+/// A hub with `accounts`, listening on 127.0.0.1, on a runtime of its own.
+struct Server {
+    runtime: tokio::runtime::Runtime,
+    hub: HubHandle,
+    listening: Listening,
+    fingerprint: Fingerprint,
+    fake: Arc<Fake>,
+    devices: Arc<Devices>,
+    _root: tempfile::TempDir,
+}
+
+impl Server {
+    fn start(accounts: &[&str]) -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::at(root.path());
+        for id in accounts {
+            data.account(&AccountId((*id).into())).ensure().unwrap();
+        }
+        let fake = Arc::new(Fake::default());
+        let devices = Arc::new(Devices::default());
+        let (hub, listening, fingerprint) = runtime.block_on(async {
+            let (hub, _task) =
+                crate::remote::server::start(data.clone(), fake.clone(), HubConfig::default())
+                    .unwrap();
+            let (identity, _) = Identity::load_or_create(&data.identity_dir()).unwrap();
+            let listening = listen(
+                "127.0.0.1:0",
+                &identity,
+                hub.clone(),
+                devices.clone(),
+                ListenerConfig::default(),
+            )
+            .await
+            .unwrap();
+            (hub, listening, identity.fingerprint())
+        });
+        Self {
+            runtime,
+            hub,
+            listening,
+            fingerprint,
+            fake,
+            devices,
+            _root: root,
+        }
+    }
+
+    fn config(&self) -> LinkConfig {
+        LinkConfig {
+            address: self.listening.local_addr().to_string(),
+            fingerprint: self.fingerprint,
+            credentials: Credentials {
+                device_id: DeviceId(DEVICE.into()),
+                key: Secret::new(KEY),
+            },
+            app_version: "test".into(),
+            locale: Locale::default(),
+            timing: Timing {
+                heartbeat: Duration::from_millis(200),
+                idle: Duration::from_secs(5),
+                backoff_min: Duration::from_millis(20),
+                backoff_max: Duration::from_millis(200),
+                watch_tick: Duration::from_millis(20),
+            },
+        }
+    }
+
+    /// Hands `event` to the hub as account `account`'s worker would.
+    fn emit(&self, account: &str, event: Event) {
+        self.fake.workers.lock().unwrap()[account]
+            .events
+            .send(event)
+            .unwrap();
+        self.hub.wake();
+    }
+
+    /// The next command account `account`'s worker gets that `wanted`
+    /// accepts; others are skipped.
+    fn command(&self, account: &str, wanted: impl Fn(&Command) -> bool) -> Command {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            if let Some(worker) = self.fake.workers.lock().unwrap().get_mut(account) {
+                while let Ok(command) = worker.inbox.try_recv() {
+                    if wanted(&command) {
+                        return command;
+                    }
+                }
+            }
+            assert!(Instant::now() < deadline, "the worker gets the command");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Every command account `account`'s worker got so far.
+    fn commands(&self, account: &str) -> Vec<Command> {
+        let mut workers = self.fake.workers.lock().unwrap();
+        let worker = workers.get_mut(account).unwrap();
+        std::iter::from_fn(|| worker.inbox.try_recv().ok()).collect()
+    }
+
+    /// Drops every connection of the paired device, as revoking does.
+    fn drop_connections(&self) {
+        self.runtime
+            .block_on(self.hub.disconnect_devices(vec![DeviceId(DEVICE.into())]));
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.listening.stop();
+        self.runtime.block_on(self.hub.shutdown());
+    }
+}
+
+/// A remote account's desktop folders, in a temporary directory.
+fn account(server_account: &str, root: &Path) -> RemoteAccount {
+    let dirs = crate::paths::AppDirs::under(root).account(&AccountId("7".into()));
+    dirs.ensure().unwrap();
+    RemoteAccount {
+        server_account: RemoteAccountId(server_account.into()),
+        dirs,
+        locale: Locale::default(),
+    }
+}
+
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn connected(link: &RemoteLink) {
+    wait_until("the link connects", || link.state().is_connected());
+}
+
+/// The next event `backend` delivers that `wanted` accepts.
+fn event(backend: &Backend, wanted: impl Fn(&Event) -> bool) -> Event {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        if let Some(event) = backend.poll().into_iter().find(|event| wanted(event)) {
+            return event;
+        }
+        assert!(Instant::now() < deadline, "the event arrives");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Whether `backend` delivers an event `wanted` accepts within [`QUIET`].
+fn hears(backend: &Backend, wanted: impl Fn(&Event) -> bool) -> bool {
+    let deadline = Instant::now() + QUIET;
+    while Instant::now() < deadline {
+        if backend.poll().iter().any(&wanted) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+fn typing(chat: &str) -> Event {
+    Event::Typing {
+        chat: chat.into(),
+        sender: chat.into(),
+        activity: None,
+    }
+}
+
+fn is_typing(event: &Event) -> bool {
+    matches!(event, Event::Typing { chat, .. } if chat == CHAT)
+}
+
+#[test]
+fn an_action_reaches_the_worker_and_its_broadcast_comes_back() {
+    let server = Server::start(&["1"]);
+    let link = RemoteLink::connect(server.config());
+    let folders = tempfile::tempdir().unwrap();
+    let backend = Backend::remote(&link, account("1", folders.path()), Waker::default());
+    connected(&link);
+
+    backend.send(Command::SendText {
+        chat: CHAT.into(),
+        text: "fixture text".into(),
+        quoting: None,
+        mentions: Vec::new(),
+        preview: None,
+    });
+    let sent = server.command("1", |command| matches!(command, Command::SendText { .. }));
+    let Command::SendText { chat, text, .. } = sent else {
+        unreachable!()
+    };
+    assert_eq!((chat.as_str(), text.as_str()), (CHAT, "fixture text"));
+
+    server.emit("1", Event::ChatRemoved { chat: CHAT.into() });
+    let removed = event(&backend, |event| matches!(event, Event::ChatRemoved { .. }));
+    assert!(matches!(removed, Event::ChatRemoved { chat } if chat == CHAT));
+}
+
+#[test]
+fn a_query_gets_its_reply() {
+    let server = Server::start(&["1"]);
+    let link = RemoteLink::connect(server.config());
+    let folders = tempfile::tempdir().unwrap();
+    let backend = Backend::remote(&link, account("1", folders.path()), Waker::default());
+    connected(&link);
+
+    backend.send(Command::SearchMessages {
+        query: "fixture query".into(),
+    });
+    server.command(
+        "1",
+        |command| matches!(command, Command::SearchMessages { query } if query == "fixture query"),
+    );
+    server.emit(
+        "1",
+        Event::SearchHits {
+            query: "fixture query".into(),
+            messages: Vec::new(),
+        },
+    );
+    let hits = event(&backend, |event| matches!(event, Event::SearchHits { .. }));
+    assert!(
+        matches!(hits, Event::SearchHits { query, messages } if query == "fixture query" && messages.is_empty())
+    );
+}
+
+#[test]
+fn a_local_command_runs_here_and_never_reaches_the_server() {
+    let server = Server::start(&["1"]);
+    let link = RemoteLink::connect(server.config());
+    let folders = tempfile::tempdir().unwrap();
+    let backend = Backend::remote(&link, account("1", folders.path()), Waker::default());
+    connected(&link);
+    // Whatever the hub tells the worker on its own as the desktop attaches.
+    std::thread::sleep(QUIET);
+    let _ = server.commands("1");
+
+    let target: crate::model::AttachmentId = 3;
+    backend.send(Command::PreparePicturePreview {
+        target,
+        width: 2,
+        height: 2,
+        rgba: Arc::new(vec![255; 16]),
+    });
+    let ready = event(&backend, |event| {
+        matches!(event, Event::PicturePreviewReady { .. })
+    });
+    let Event::PicturePreviewReady { target: got, image } = ready else {
+        unreachable!()
+    };
+    assert_eq!(got, target);
+    assert_eq!(image.expect("a preview").size, [2, 2]);
+
+    // An internal command from the window goes nowhere either.
+    backend.send(Command::Relink);
+    std::thread::sleep(QUIET);
+    assert!(server.commands("1").is_empty());
+}
+
+#[test]
+fn the_link_reconnects_after_a_drop_and_events_continue() {
+    let server = Server::start(&["1"]);
+    let link = RemoteLink::connect(server.config());
+    let folders = tempfile::tempdir().unwrap();
+    let backend = Backend::remote(&link, account("1", folders.path()), Waker::default());
+    connected(&link);
+    backend.send(Command::SetOnline(true));
+    server.command("1", |command| matches!(command, Command::SetOnline(true)));
+
+    let mut states = link.watch_state();
+    server.drop_connections();
+    // The account goes offline with the connection, and online again once
+    // the link has dialed again and repeated its presence.
+    server.command("1", |command| matches!(command, Command::SetOnline(false)));
+    server.command("1", |command| matches!(command, Command::SetOnline(true)));
+    connected(&link);
+    assert!(
+        states.has_changed().unwrap(),
+        "the state went through a reconnect"
+    );
+
+    server.emit("1", typing(CHAT));
+    event(&backend, is_typing);
+    // Requests go through the new connection too.
+    backend.send(Command::SearchMessages {
+        query: "after".into(),
+    });
+    server.command(
+        "1",
+        |command| matches!(command, Command::SearchMessages { query } if query == "after"),
+    );
+    let _ = states.borrow_and_update();
+}
+
+#[test]
+fn a_revoked_device_stops_for_good() {
+    let server = Server::start(&["1"]);
+    let link = RemoteLink::connect(server.config());
+    let folders = tempfile::tempdir().unwrap();
+    let backend = Backend::remote(&link, account("1", folders.path()), Waker::default());
+    connected(&link);
+
+    server.devices.revoked.lock().unwrap().insert(DEVICE.into());
+    server.drop_connections();
+    wait_until("the link stops", || {
+        matches!(link.state(), ServerState::Stopped(Stop::Revoked))
+    });
+    let handshakes = server.devices.handshakes.load(Ordering::SeqCst);
+    // Many backoff periods later it has not dialed again.
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(server.devices.handshakes.load(Ordering::SeqCst), handshakes);
+    link.reconnect_now();
+    std::thread::sleep(QUIET);
+    assert_eq!(server.devices.handshakes.load(Ordering::SeqCst), handshakes);
+    assert!(matches!(link.state(), ServerState::Stopped(Stop::Revoked)));
+
+    // An action the person takes is answered, not queued.
+    backend.send(Command::SendText {
+        chat: CHAT.into(),
+        text: "fixture text".into(),
+        quoting: None,
+        mentions: Vec::new(),
+        preview: None,
+    });
+    event(&backend, |event| matches!(event, Event::Error(_)));
+}
+
+#[test]
+fn two_accounts_on_one_link_hear_only_their_own() {
+    let server = Server::start(&["1", "2"]);
+    let link = RemoteLink::connect(server.config());
+    let folders = tempfile::tempdir().unwrap();
+    let first = Backend::remote(&link, account("1", folders.path()), Waker::default());
+    let second = Backend::remote(&link, account("2", folders.path()), Waker::default());
+    connected(&link);
+    let ServerState::Connected { accounts } = link.state() else {
+        unreachable!()
+    };
+    assert_eq!(accounts.len(), 2);
+
+    server.emit("2", typing(CHAT));
+    event(&second, is_typing);
+    assert!(!hears(&first, is_typing));
+
+    server.emit("1", typing(CHAT));
+    event(&first, is_typing);
+    assert!(!hears(&second, is_typing));
+
+    // Each one's commands reach its own worker.
+    second.send(Command::SearchMessages {
+        query: "second".into(),
+    });
+    server.command(
+        "2",
+        |command| matches!(command, Command::SearchMessages { query } if query == "second"),
+    );
+    assert!(
+        !server
+            .commands("1")
+            .iter()
+            .any(|command| matches!(command, Command::SearchMessages { .. }))
+    );
+}
+
+#[test]
+fn a_closed_backend_lets_its_account_go() {
+    let server = Server::start(&["1"]);
+    let link = RemoteLink::connect(server.config());
+    let folders = tempfile::tempdir().unwrap();
+    let mut backend = Backend::remote(&link, account("1", folders.path()), Waker::default());
+    connected(&link);
+    backend.shutdown();
+    // A later account on the same server attaches afresh and hears it.
+    let again = Backend::remote(&link, account("1", folders.path()), Waker::default());
+    std::thread::sleep(QUIET);
+    server.emit("1", typing(CHAT));
+    event(&again, is_typing);
+}
+
+#[test]
+fn backoff_doubles_up_to_its_cap_with_jitter() {
+    let timing = Timing {
+        backoff_min: Duration::from_millis(100),
+        backoff_max: Duration::from_secs(1),
+        ..Timing::default()
+    };
+    for _ in 0..50 {
+        let first = backoff(1, &timing);
+        assert!(first >= Duration::from_millis(50) && first <= Duration::from_millis(100));
+        let third = backoff(3, &timing);
+        assert!(third >= Duration::from_millis(200) && third <= Duration::from_millis(400));
+        let late = backoff(40, &timing);
+        assert!(late >= Duration::from_millis(500) && late <= Duration::from_secs(1));
+    }
+}
+
+#[test]
+fn every_command_a_person_took_is_an_action() {
+    use crate::remote::classify::COMMANDS;
+    let named = [
+        "ReplyInteractive",
+        "Forward",
+        "CreatePoll",
+        "VotePoll",
+        "EditText",
+        "Revoke",
+        "DeleteLocal",
+        "React",
+        "CreateGroup",
+        "SetProfile",
+        "SetGroupName",
+        "SetGroupDescription",
+        "SetGroupPicture",
+        "StartCall",
+    ];
+    for name in named {
+        let row = COMMANDS.iter().find(|row| row.variant == name);
+        assert!(row.is_some(), "{name} is not a command");
+        assert!(told_by_person(name));
+    }
+    let sends = COMMANDS
+        .iter()
+        .filter(|row| told_by_person(row.variant))
+        .filter(|row| row.class != CommandClass::Action)
+        .map(|row| row.variant)
+        .collect::<Vec<_>>();
+    assert!(sends.is_empty(), "not actions: {sends:?}");
+}
+
+#[test]
+fn only_refusals_retrying_cannot_change_stop_the_link() {
+    let stops = |error: ConnectError| matches!(after_failure(&error), After::Stop(_));
+    assert!(stops(ConnectError::Refused(Refusal::Revoked)));
+    assert!(stops(ConnectError::Refused(Refusal::UnknownDevice)));
+    assert!(stops(ConnectError::Refused(Refusal::VersionMismatch {
+        server: 2,
+        client: 1,
+        update: Side::Client,
+    })));
+    assert!(stops(ConnectError::WrongCertificate));
+    assert!(!stops(ConnectError::Refused(Refusal::Unavailable)));
+    assert!(!stops(ConnectError::TimedOut));
+    assert!(!stops(ConnectError::Network(
+        std::io::ErrorKind::ConnectionRefused
+    )));
+    let After::Retry { at_least } = after_failure(&ConnectError::Refused(Refusal::RateLimited {
+        retry_after_secs: 7,
+    })) else {
+        panic!("a rate limit is waited out");
+    };
+    assert_eq!(at_least, Duration::from_secs(7));
+}
+
+#[test]
+fn debug_shows_no_key_or_address() {
+    let server_address = "192.0.2.7:47130";
+    let config = LinkConfig {
+        address: server_address.into(),
+        fingerprint: Fingerprint([7; 32]),
+        credentials: Credentials {
+            device_id: DeviceId(DEVICE.into()),
+            key: Secret::new(KEY),
+        },
+        app_version: "test".into(),
+        locale: Locale::default(),
+        timing: Timing::default(),
+    };
+    let printed = format!("{config:?}");
+    assert!(!printed.contains(KEY));
+    assert!(!printed.contains(server_address));
+    assert!(printed.contains(DEVICE));
+    let state = ServerState::Connected {
+        accounts: vec![crate::remote::wire::AccountSummary {
+            account: RemoteAccountId("1".into()),
+            name: Some("Fixture Name".into()),
+            linked: true,
+        }],
+    };
+    assert_eq!(format!("{state:?}"), "Connected(1)");
+}

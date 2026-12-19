@@ -2038,6 +2038,36 @@ impl Backend {
         }
     }
 
+    /// One account of a `zapfast-server`, behind the same surface as
+    /// [`Backend::spawn`]: its commands go to the server or run here by their
+    /// class, and the server's events come back through `poll`. There is no
+    /// startup permit and no thread of its own; `link` runs the connection.
+    #[cfg(feature = "remote")]
+    pub fn remote(
+        link: &crate::remote::client::RemoteLink,
+        account: crate::remote::client::RemoteAccount,
+        waker: Waker,
+    ) -> Self {
+        let (commands, events) = link.attach(
+            account,
+            waker,
+            crate::remote::client::AccountFiles::default(),
+        );
+        Self {
+            startup: None,
+            commands,
+            events,
+            thread: None,
+            offline: false,
+            #[cfg(any(test, feature = "demo"))]
+            demo_commands: None,
+            #[cfg(any(test, feature = "demo"))]
+            demo_events: None,
+            #[cfg(any(test, feature = "demo"))]
+            demo_waker: Waker::default(),
+        }
+    }
+
     /// Creates a disconnected backend and event sender for demos and tests.
     pub fn detached() -> (Self, std::sync::mpsc::Sender<Event>) {
         let (command_tx, _command_rx) = mpsc::unbounded_channel();
