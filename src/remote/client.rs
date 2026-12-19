@@ -74,6 +74,7 @@ use crate::paths::AccountDirs;
 use crate::util::{Words, words};
 
 mod local;
+pub mod servers;
 #[cfg(all(test, feature = "server"))]
 mod tests;
 

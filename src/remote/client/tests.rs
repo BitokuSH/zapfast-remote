@@ -740,3 +740,50 @@ fn a_chat_opens_and_pages_through_the_server() {
         |command| matches!(command, Command::FetchOlder { chat, explicit: true } if chat == CHAT),
     );
 }
+
+#[test]
+fn two_accounts_of_one_server_share_one_link() {
+    use super::servers::{MemoryCredentials, ServerLinks, ServerRegistry};
+    let server = Server::start(&["1", "2"]);
+    let config = server.config();
+    let mut registry = ServerRegistry::default();
+    let id = registry.add(
+        "Fixture server".into(),
+        config.address.clone(),
+        config.fingerprint,
+    );
+    let credentials = MemoryCredentials::default();
+    super::servers::CredentialStore::save(&credentials, &id, config.credentials.clone()).unwrap();
+    let mut links = ServerLinks::new(registry, Arc::new(credentials)).with_timing(config.timing);
+    let folders = tempfile::tempdir().unwrap();
+    let dirs = |number: &str| {
+        let dirs = crate::paths::AppDirs::under(folders.path()).account(&AccountId(number.into()));
+        dirs.ensure().unwrap();
+        dirs
+    };
+    let place = |account: &str| crate::settings::RemoteAccountRef {
+        server: id.0.clone(),
+        account: account.into(),
+    };
+    let first = links
+        .open(&place("1"), dirs("5"), Locale::default(), Waker::default())
+        .unwrap();
+    let second = links
+        .open(&place("2"), dirs("6"), Locale::default(), Waker::default())
+        .unwrap();
+    assert_eq!(links.open_links(), 1);
+    let link = links.link(&id, Locale::default()).unwrap();
+    connected(&link);
+    std::thread::sleep(QUIET);
+    assert_eq!(server.devices.handshakes.load(Ordering::SeqCst), 1);
+
+    server.emit("2", typing(CHAT));
+    event(&second, is_typing);
+    assert!(!hears(&first, is_typing));
+    // Neither made a session or an archive on this computer.
+    for number in ["5", "6"] {
+        let dirs = dirs(number);
+        assert!(!dirs.session_db().exists());
+        assert!(!dirs.archive_db().exists());
+    }
+}

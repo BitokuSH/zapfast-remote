@@ -97,6 +97,12 @@ impl AppDirs {
         self.config.join("accounts.json")
     }
 
+    /// The servers this computer paired with, for remote accounts. Holds
+    /// no key: device keys stay in the OS keyring.
+    pub fn servers_file(&self) -> PathBuf {
+        self.config.join("servers.json")
+    }
+
     pub fn account(&self, id: &AccountId) -> AccountDirs {
         assert!(
             AccountId::is_safe(id.as_str()),
