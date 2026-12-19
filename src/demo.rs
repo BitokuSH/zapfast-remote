@@ -11795,7 +11795,7 @@ mod tests {
     }
 
     /// Clicks the accessible node labelled `label` with the role `role`.
-    fn press_labelled(
+    pub(super) fn press_labelled(
         app: &mut App,
         ctx: &egui::Context,
         label: &str,

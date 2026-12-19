@@ -126,6 +126,36 @@ pub fn state_text(locale: crate::i18n::Locale, state: Option<&ServerState>) -> (
     }
 }
 
+/// What the window says about a server it cannot reach, and whether the
+/// next step is pairing again (Settings > Servers). `None` while it is
+/// reached. No retry time is shown: the state is read when it changes, and
+/// a countdown would need a repaint timer.
+pub fn reach_text(
+    locale: crate::i18n::Locale,
+    reach: crate::remote::client::Reach,
+) -> Option<(String, bool)> {
+    use crate::remote::client::{Reach, Stop};
+    Some(match reach {
+        Reach::Up => return None,
+        Reach::Reconnecting => (words(locale, Words::ServerBannerRetrying), false),
+        Reach::NotPaired => (words(locale, Words::ServerNotPaired), true),
+        Reach::Stopped(stop) => {
+            let text = match PairError::from_stop(stop) {
+                Some(error) => error.text(locale),
+                None => words(locale, Words::ServerNotOpen),
+            };
+            // A refusal of this computer's key or certificate is mended by
+            // pairing again. A version mismatch is mended by updating, and a
+            // closed link only by restarting.
+            let pair = matches!(
+                stop,
+                Stop::Revoked | Stop::UnknownDevice | Stop::WrongCertificate | Stop::BadPairingCode
+            );
+            (text, pair)
+        }
+    })
+}
+
 /// A request's failure as the person reads it.
 fn request_text(locale: crate::i18n::Locale, error: RequestError) -> String {
     match error {

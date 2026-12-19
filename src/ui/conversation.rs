@@ -1586,6 +1586,21 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 });
                 return;
             }
+            // A server account while its server cannot be reached is
+            // disabled as a whole; the banner says why and what to do.
+            if app.server_down() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(8.0);
+                    theme::text(
+                        ui,
+                        crate::util::words(app.locale, crate::util::Words::ServerSendOff),
+                        theme::regular(13.5),
+                        palette.secondary,
+                    );
+                    ui.add_space(8.0);
+                });
+                return;
+            }
             if !chat.can_send() {
                 if chat.kind == crate::model::ChatKind::Broadcast {
                     // A channel we left says so; the rest are only read-only.
@@ -2810,6 +2825,8 @@ struct View<'a> {
     me: Option<&'a str>,
     auto_download: bool,
     connected: bool,
+    /// The account's server cannot be reached: nothing sends.
+    server_down: bool,
     account_receipts_off: bool,
     poll_voting: &'a HashSet<(ChatId, String)>,
     interactive_pending: &'a HashSet<(ChatId, String)>,
@@ -3189,16 +3206,17 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     // with the pointer, focus stays where it was, so the page keys still
     // scroll the view.
     // Never under a dialog, whose own controls hold focus.
+    let sendable = chat.can_send() && !app.server_down();
     let composer_fallback = app.focus_composer
         && keyboard
-        && !chat.can_send()
+        && !sendable
         && app.selection.is_none()
         && app.image_preview.is_none()
         && app.dialog.is_none();
     // Declined with the pointer, the request is dropped, not left pending:
     // the field it names does not exist here, and a later Tab would
     // otherwise take it up and scroll the view to the current message.
-    if composer_fallback || (!chat.can_send() && !keyboard) {
+    if composer_fallback || (!sendable && !keyboard) {
         app.focus_composer = false;
     }
     // A pass that draws the list hidden (the first after a chat opens is)
@@ -3286,7 +3304,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         chat,
         me: app.me.as_deref(),
         auto_download: app.account().settings.auto_download,
-        connected: app.link.is_connected(),
+        connected: app.is_connected(),
+        server_down: app.server_down(),
         account_receipts_off: app.account_receipts_off,
         poll_voting: &app.poll_voting,
         interactive_pending: &app.interactive_sending,
@@ -5082,6 +5101,7 @@ fn reaction_affordance(
     let response = ui.interact(rect, bubble.id.with("react"), Sense::CLICK);
     // Reply sits one step further out, where the chat accepts messages.
     let can_reply = view.chat.can_send()
+        && !view.server_down
         && !matches!(
             message.content,
             Content::Revoked | Content::PhoneOnly { .. }
@@ -7674,7 +7694,10 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
                                 );
                                 if reaction.from_me {
                                     if ui
-                                        .add_enabled(view.chat.can_send(), egui::Button::new(&who))
+                                        .add_enabled(
+                                            view.chat.can_send() && !view.server_down,
+                                            egui::Button::new(&who),
+                                        )
                                         .on_hover_text(crate::i18n::gettext(
                                             view.locale,
                                             "Remove reaction",
@@ -7738,7 +7761,7 @@ fn summary_chip(
 ) -> bool {
     let palette = view.palette;
     let ours = own == Some(emoji);
-    let enabled = view.chat.can_send();
+    let enabled = view.chat.can_send() && !view.server_down;
     let line = widgets::line(
         ui,
         &format!("{emoji} {count}"),
@@ -7910,7 +7933,8 @@ pub(crate) fn list_menu(
         chat,
         me: app.me.as_deref(),
         auto_download: app.settings.auto_download,
-        connected: app.link.is_connected(),
+        connected: app.is_connected(),
+        server_down: app.server_down(),
         poll_voting: &app.poll_voting,
         interactive_pending: &app.interactive_sending,
         // Nothing scrolls, highlights, or selects in a list row.
@@ -14671,6 +14695,7 @@ END:VCARD"
             me: None,
             auto_download: app.settings.auto_download,
             connected: false,
+            server_down: false,
             poll_voting: &app.poll_voting,
             interactive_pending: &app.interactive_sending,
             anchor: None,

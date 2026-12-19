@@ -1355,6 +1355,26 @@ pub enum Words {
     LinkNewAccount,
     /// A server account with no name yet, `{number}` its number there.
     ServerAccount,
+    /// The window's banner: the server cannot be reached and the link keeps
+    /// trying.
+    ServerBannerRetrying,
+    /// The window's banner: this computer holds no pairing for the
+    /// account's server.
+    ServerNotPaired,
+    /// The window's banner button that opens Settings > Servers.
+    PairAgain,
+    /// In place of the composer while the server cannot be reached.
+    ServerSendOff,
+    /// Settings: the button that unlinks a server account for everyone.
+    UnlinkForAll,
+    /// The unlink dialog's question.
+    UnlinkRemoteQuestion,
+    /// What unlinking a server account does, for `{server}`.
+    UnlinkRemoteBody,
+    /// What stays after unlinking a server account.
+    UnlinkRemoteNote,
+    /// The unlink dialog's confirming button.
+    UnlinkRemoteButton,
     /// An account not linked to a phone.
     NotLinked,
     /// Cancel, in a dialog.
@@ -1482,6 +1502,30 @@ pub fn words(locale: Locale, words: Words) -> String {
         ),
         Words::LinkNewAccount => gettext(locale, "Link a new account"),
         Words::ServerAccount => gettext(locale, "Account {number}"),
+        Words::ServerBannerRetrying => gettext(
+            locale,
+            "Your server is not reachable. Trying again…",
+        ),
+        Words::ServerNotPaired => gettext(
+            locale,
+            "This computer is not paired with this account's server.",
+        ),
+        Words::PairAgain => gettext(locale, "Pair again"),
+        Words::ServerSendOff => gettext(
+            locale,
+            "Sending is off while your server is not reachable.",
+        ),
+        Words::UnlinkForAll => gettext(locale, "Unlink for all computers"),
+        Words::UnlinkRemoteQuestion => gettext(locale, "Unlink this account for every computer?"),
+        Words::UnlinkRemoteBody => gettext(
+            locale,
+            "This removes the account from {server} for every computer that uses it, and its WhatsApp link with it.",
+        ),
+        Words::UnlinkRemoteNote => gettext(
+            locale,
+            "To use the number again, link it as a new account. To leave it on the server and only stop using it here, remove the account from this computer instead.",
+        ),
+        Words::UnlinkRemoteButton => gettext(locale, "Unlink"),
         Words::NotLinked => gettext(locale, "Not linked"),
         Words::Cancel => gettext(locale, "Cancel"),
     }

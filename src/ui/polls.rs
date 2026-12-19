@@ -158,7 +158,7 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
             app.actions.push(Action::CloseDialog);
         }
         ui.add_enabled_ui(
-            valid.is_ok() && !app.poll_creating && app.link.is_connected(),
+            valid.is_ok() && !app.poll_creating && app.is_connected(),
             |ui| {
                 let button_label = if app.poll_creating {
                     crate::i18n::gettext(locale, "Sending…")

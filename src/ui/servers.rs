@@ -39,6 +39,13 @@ pub fn keywords(locale: crate::i18n::Locale) -> Vec<String> {
     .collect()
 }
 
+/// The server account's banner: what is wrong and, if pairing again would
+/// mend it, the button for it. `None` while the server is reached or the
+/// account is local.
+pub fn banner_line(app: &App) -> Option<(String, bool)> {
+    crate::app::servers::reach_text(app.locale, app.server_reach()?)
+}
+
 /// The section's contents.
 pub fn page(ui: &mut egui::Ui, app: &mut App) {
     let palette = app.palette;
@@ -187,6 +194,25 @@ pub fn confirm_forget(app: &mut App, ui: &mut egui::Ui, id: &str) {
         &[&body, &note],
         &words(locale, Words::Forget),
         [Action::ForgetServer(id.to_owned())],
+    );
+}
+
+/// Asks before unlinking a server account for every computer.
+pub fn confirm_unlink(app: &mut App, ui: &mut egui::Ui, id: &crate::model::AccountId) {
+    let locale = app.locale;
+    let server = app
+        .roster
+        .remote_of(id)
+        .map_or_else(String::new, |place| server_label(app, &place.server));
+    let body = words(locale, Words::UnlinkRemoteBody).replace("{server}", &server);
+    let note = words(locale, Words::UnlinkRemoteNote);
+    super::dialogs::confirm_destructive(
+        app,
+        ui,
+        &words(locale, Words::UnlinkRemoteQuestion),
+        &[&body, &note],
+        &words(locale, Words::UnlinkRemoteButton),
+        [Action::UnlinkRemoteAccount(id.clone())],
     );
 }
 

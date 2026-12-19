@@ -312,6 +312,61 @@ fetched. Only Linux was built and tested.
   today. While the server is unreachable the account is disabled as a whole
   (Phase 5 turns this into read-only).
 
+#### Step 3.5 outcome
+
+The window shows this app's connection to the server beside the WhatsApp
+link, and a server account is disabled as a whole while the server is out
+of reach. Default, all-features, server and `gui,remote` builds pass
+clippy with `-D warnings`, their tests, `cargo doc` with `-D warnings` and
+the review-evidence check on Linux, all under the release profile (so debug
+assertions did not run). Only Linux was built and tested.
+
+- State: `ServerState::reach()` and `RemoteLink::reach()` give a small
+  `Reach` (`Up`, `Reconnecting`, `Stopped(Stop)`, `NotPaired`) without
+  copying the account list. `ServerLinks::reach(server)` answers
+  `NotPaired` when no link is open (no pairing or no readable key).
+  `LinkStatus` still means server to WhatsApp and is untouched.
+- Repaints: `Connection::set_state` already wakes every attached account's
+  waker, so a change reaches the window by the existing event path. No
+  timer was added and no countdown is shown: the banner says "trying
+  again", not a number of seconds, so nothing needs a repaint at a
+  deadline. A client test counts the wakes across a drop and a revocation.
+- Banner (`ui::banner`, now `banner_panel` plus one `BannerButton`): for
+  a server account whose `Reach` is not `Up` it replaces the WhatsApp line
+  (retrying, or the stop's reason in the Settings > Servers wording).
+  Revoked, unknown device, wrong certificate and refused pairing code
+  offer **Pair again** (`Action::ShowServers`, Settings on the Servers
+  section); a version mismatch names the side to update and offers none.
+  The line now wraps in the room its button leaves it, which also applies
+  to the existing banners. An account not linked yet shows the same text
+  on the linking card.
+- Disabled: `App::is_connected()` now also needs the server, and the views
+  that read `app.link.is_connected()` read it instead, so menus, dialogs
+  and interactive buttons that wait for a connection do too. The
+  composer is replaced by "Sending is off while your server is not
+  reachable", and reply, reaction chips and the remove-reaction button
+  are off (`View::server_down`). Other actions are not disabled one by
+  one: the link still answers an action the person takes with "Not
+  connected to the server" (3.1). Phase 5 turns this into read-only.
+- Leftovers of 3.3: Settings > Account has **Unlink for all computers**
+  on a server account, which opens `Dialog::ConfirmUnlinkRemote` and
+  sends `Action::UnlinkRemoteAccount` only on the confirming button. In a
+  build without `local`, **Add account** there opens the account switcher
+  (`Action::ChooseAccountPlace`) instead of adding a local account.
+  "Pair a server" uses `Action::ShowServers` too.
+- Demo: `server-reconnecting`, `server-revoked`, `server-version` and
+  `server-unlink` pages, laid out in both themes by `demo::servers`, with
+  tests for the banner text, the missing composer, **Pair again** opening
+  Settings > Servers, the unlink dialog (Cancel sends nothing, Unlink
+  sends `RemoveAccount`) and the button showing on server accounts only.
+- Docs: the Remote mode page describes the banner, the disabled state and
+  the unlink button.
+
+Deferred: the countdown to the next retry; a "Retry now" button for a
+waiting link (`RemoteLink::reconnect_now` exists, no action reaches it);
+disabling every sending action in the views one by one; per-server rather
+than per-account banners in the account switcher.
+
 ### 3.6 Demo and tests
 
 - The `demo` feature gains a remote account backed by an in-process loopback

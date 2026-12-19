@@ -35,7 +35,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::About => 380.0,
                 Dialog::ConfirmUnlink => 380.0,
                 Dialog::ConfirmRemoveAccount(_) => 380.0,
-                Dialog::ConfirmForgetServer(_) => 380.0,
+                Dialog::ConfirmForgetServer(_) | Dialog::ConfirmUnlinkRemote(_) => 380.0,
                 Dialog::ServerAccounts(_) => 420.0,
                 Dialog::ConfirmClearMediaCache(_) => 380.0,
                 Dialog::ConfirmLeaveGroup(_) => 380.0,
@@ -103,8 +103,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmForgetServer(id) => super::servers::confirm_forget(app, ui, &id),
                 #[cfg(feature = "remote")]
                 Dialog::ServerAccounts(id) => super::servers::server_accounts(app, ui, &id),
+                #[cfg(feature = "remote")]
+                Dialog::ConfirmUnlinkRemote(id) => super::servers::confirm_unlink(app, ui, &id),
                 #[cfg(not(feature = "remote"))]
-                Dialog::ConfirmForgetServer(_) | Dialog::ServerAccounts(_) => {
+                Dialog::ConfirmForgetServer(_)
+                | Dialog::ServerAccounts(_)
+                | Dialog::ConfirmUnlinkRemote(_) => {
                     app.actions.push(Action::CloseDialog);
                 }
                 Dialog::ConfirmClearMediaCache(id) => confirm_clear_media(app, ui, id),
@@ -235,7 +239,7 @@ fn interactive_list(app: &mut App, ui: &mut egui::Ui, chat: &str, message: &str,
     let pending = app
         .interactive_sending
         .contains(&(chat.to_owned(), message.to_owned()));
-    let enabled = available && app.link.is_connected() && !pending;
+    let enabled = available && app.is_connected() && !pending;
     if !enabled {
         let reason = if !available {
             crate::i18n::gettext(app.locale, "This list can no longer receive replies.")

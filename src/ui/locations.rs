@@ -83,7 +83,7 @@ pub fn send(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         if theme::soft_button(ui, &palette, None, cancel.as_ref(), false).clicked() {
             app.actions.push(Action::CloseDialog);
         }
-        ui.add_enabled_ui(here.is_some() && app.link.is_connected(), |ui| {
+        ui.add_enabled_ui(here.is_some() && app.is_connected(), |ui| {
             let send = crate::i18n::gettext(app.locale, "Send");
             if theme::pill_button(ui, &palette, send.as_ref(), true).clicked()
                 && let Some(here) = here

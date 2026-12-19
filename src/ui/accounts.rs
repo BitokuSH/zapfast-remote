@@ -219,11 +219,7 @@ fn add_items(app: &mut App, ui: &mut egui::Ui) {
             Some(Icon::Plus),
             &crate::util::words(locale, crate::util::Words::PairAServer),
         ) {
-            app.actions.push(Action::Open(crate::model::Page::Settings));
-            app.actions.push(Action::SearchSettings(crate::util::words(
-                locale,
-                crate::util::Words::Servers,
-            )));
+            app.actions.push(Action::ShowServers);
             ui.close();
         }
         return;

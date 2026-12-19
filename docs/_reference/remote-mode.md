@@ -88,7 +88,31 @@ Choosing **Cancel** before the phone has linked removes the new account from
 the server again.
 
 Removing a server account from the account switcher or Settings forgets it
-on this computer only.
+on this computer only. **Settings > Account** also has **Unlink for all
+computers**, which asks first and then removes the account from the server
+for every desktop that uses it, along with its WhatsApp link. In a build
+without local accounts, **Add account** there opens the same choice of
+servers as the account switcher.
+
+## When the server cannot be reached
+
+The window shows two separate things for a server account. The usual
+WhatsApp banner says whether the server is connected to WhatsApp. A banner
+about the server itself, in the same place, says whether this computer
+reaches the server.
+
+While the server is not reachable the account is disabled as a whole: the
+message field is replaced by a note, and replying, reacting and the other
+buttons that send are off. ZapFast keeps trying by itself and the banner
+goes away once it is back. Chats you opened stay on screen, but nothing new
+arrives until then.
+
+Some refusals are not retried, because trying again cannot change them: the
+server revoked this computer, it does not know this computer's key, its
+certificate is not the one this computer paired with, or the server and
+ZapFast run versions that do not match. The banner says which. For the
+first three it offers **Pair again**, which opens **Settings > Servers**;
+for a version mismatch it says which side to update.
 
 ## Photos, videos and other files
 

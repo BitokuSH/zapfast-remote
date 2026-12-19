@@ -587,6 +587,14 @@ const BANNER_MIN_CONTENT: f32 = 320.0;
 fn banner(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let update = app.update.clone();
+    // A server account whose server is out of reach says so before
+    // anything about WhatsApp, which it cannot know without the server.
+    #[cfg(feature = "remote")]
+    if let Some((text, pair)) = servers::banner_line(app) {
+        let button = pair.then_some(BannerButton::PairAgain);
+        banner_panel(app, ui, Icon::WifiOff, text, palette.warning, button);
+        return;
+    }
     let (icon, text, color, retry, download) = match &app.link {
         LinkStatus::Connected if app.syncing => (
             Icon::Refresh,
@@ -643,6 +651,35 @@ fn banner(app: &mut App, ui: &mut egui::Ui) {
             None,
         ),
     };
+    let button = if download.is_some() {
+        Some(BannerButton::Update)
+    } else if retry {
+        Some(BannerButton::Retry)
+    } else {
+        None
+    };
+    banner_panel(app, ui, icon, text, color, button);
+}
+
+/// The one button a banner may carry.
+enum BannerButton {
+    Update,
+    Retry,
+    /// Opens Settings > Servers (a server account's stopped link).
+    #[cfg(feature = "remote")]
+    PairAgain,
+}
+
+/// Draws the banner's panel: `icon`, `text` and its `button`.
+fn banner_panel(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    icon: Icon,
+    text: String,
+    color: egui::Color32,
+    button: Option<BannerButton>,
+) {
+    let palette = app.palette;
     egui::Panel::top("banner")
         .show_separator_line(false)
         .frame(
@@ -657,37 +694,43 @@ fn banner(app: &mut App, ui: &mut egui::Ui) {
             let room = caption_room(ui.ctx(), ui.max_rect(), BANNER_MIN_CONTENT);
             caption_drag(ui, ui.max_rect().with_max_y(ui.max_rect().top() + room.top));
             ui.add_space(room.top);
+            let button = button.map(|button| match button {
+                BannerButton::Update => (
+                    crate::i18n::gettext(app.locale, "Update").into_owned(),
+                    Icon::ExternalLink,
+                    Action::ShowUpdate,
+                ),
+                BannerButton::Retry => (
+                    crate::i18n::gettext(app.locale, "Retry").into_owned(),
+                    Icon::Refresh,
+                    Action::Reconnect,
+                ),
+                #[cfg(feature = "remote")]
+                BannerButton::PairAgain => (
+                    crate::util::words(app.locale, crate::util::Words::PairAgain),
+                    Icon::Link,
+                    Action::ShowServers,
+                ),
+            });
+            // The line wraps in the room the button leaves it: a server's
+            // refusal says what to do, which is long.
+            let reserved = button.as_ref().map_or(0.0, |(label, _, _)| {
+                theme::soft_button_width(ui, label, true) + room.right + 16.0
+            });
             ui.horizontal(|ui| {
                 ui.add_space(room.left);
                 // Progress/connection events wake the window. A long history
                 // sync must not redraw every message just to spin this icon.
                 theme::icon(ui, icon, 15.0, color);
-                theme::text(ui, text, theme::medium(13.0), palette.text);
-                if retry || download.is_some() {
+                ui.scope(|ui| {
+                    ui.set_max_width((ui.available_width() - reserved).max(0.0));
+                    theme::paragraph(ui, text, theme::medium(13.0), palette.text);
+                });
+                if let Some((label, icon, action)) = button {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(room.right);
-                        if download.is_some() {
-                            if theme::soft_button(
-                                ui,
-                                &palette,
-                                Some(Icon::ExternalLink),
-                                &crate::i18n::gettext(app.locale, "Update"),
-                                false,
-                            )
-                            .clicked()
-                            {
-                                app.actions.push(Action::ShowUpdate);
-                            }
-                        } else if theme::soft_button(
-                            ui,
-                            &palette,
-                            Some(Icon::Refresh),
-                            &crate::i18n::gettext(app.locale, "Retry"),
-                            false,
-                        )
-                        .clicked()
-                        {
-                            app.actions.push(Action::Reconnect);
+                        if theme::soft_button(ui, &palette, Some(icon), &label, false).clicked() {
+                            app.actions.push(action);
                         }
                     });
                 }

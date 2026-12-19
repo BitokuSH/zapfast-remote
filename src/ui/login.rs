@@ -84,6 +84,21 @@ pub(super) fn card(
 fn body(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
+    // A server account cannot be linked, or even asked, while its server is
+    // out of reach.
+    #[cfg(feature = "remote")]
+    if let Some((text, pair)) = super::servers::banner_line(app) {
+        theme::icon(ui, Icon::WifiOff, 28.0, palette.warning);
+        theme::paragraph(ui, text, theme::regular(14.0), palette.text);
+        if pair {
+            ui.add_space(12.0);
+            let label = crate::util::words(locale, crate::util::Words::PairAgain);
+            if theme::pill_button(ui, &palette, &label, true).clicked() {
+                app.actions.push(Action::ShowServers);
+            }
+        }
+        return;
+    }
     match app.link.clone() {
         LinkStatus::Starting | LinkStatus::Connecting => {
             busy(

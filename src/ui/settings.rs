@@ -1741,14 +1741,46 @@ fn account_buttons(app: &App) -> Vec<(Icon, String, Action)> {
             Action::ShowDialog(Dialog::ConfirmUnlink),
         )
     };
-    vec![
+    // Without `local` a new account can only go on a server, which the
+    // account switcher offers.
+    let add = if cfg!(feature = "local") {
+        Action::AddAccount
+    } else {
+        Action::ChooseAccountPlace
+    };
+    let mut buttons = vec![
         (
             Icon::Plus,
             crate::i18n::gettext(app.locale, "Add account").to_string(),
-            Action::AddAccount,
+            add,
         ),
         leave,
-    ]
+    ];
+    buttons.extend(unlink_for_all(app));
+    buttons
+}
+
+/// An account on a server can also be taken off it, for every computer.
+fn unlink_for_all(app: &App) -> Option<(Icon, String, Action)> {
+    #[cfg(feature = "remote")]
+    if app.roster.remote_of(&app.account().id).is_some() {
+        return Some((
+            Icon::Trash,
+            crate::util::words(app.locale, crate::util::Words::UnlinkForAll),
+            Action::ShowDialog(Dialog::ConfirmUnlinkRemote(app.account().id.clone())),
+        ));
+    }
+    let _ = app;
+    None
+}
+
+/// The labels of the buttons under our profile, for tests.
+#[cfg(all(test, feature = "remote"))]
+pub(crate) fn account_button_labels(app: &App) -> Vec<String> {
+    account_buttons(app)
+        .into_iter()
+        .map(|(_, label, _)| label)
+        .collect()
 }
 
 /// Whether account buttons `buttons` points wide fit beside the profile in a

@@ -2831,6 +2831,8 @@ pub enum Dialog {
     ConfirmRemoveAccount(AccountId),
     /// Confirms forgetting a paired server, by its id here.
     ConfirmForgetServer(String),
+    /// Confirms unlinking a server account for every computer.
+    ConfirmUnlinkRemote(AccountId),
     /// Offers a paired server's accounts this computer lacks, by the
     /// server's id here, or a new one.
     ServerAccounts(String),
@@ -3898,6 +3900,11 @@ pub enum Action {
     UnlinkRemoteAccount(AccountId),
     /// Pairs with the server whose secret is in Settings > Servers.
     PairServer,
+    /// Opens Settings > Servers, where a stopped link is paired again.
+    ShowServers,
+    /// Opens the account switcher, whose Add account items name where the
+    /// account goes.
+    ChooseAccountPlace,
     /// Forgets a paired server, by its id here, and its accounts on this
     /// computer only.
     ForgetServer(String),

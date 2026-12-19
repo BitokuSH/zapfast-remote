@@ -83,6 +83,33 @@ impl App {
         }
     }
 
+    /// How far this window reaches the server of the account on screen;
+    /// `None` for a local account.
+    #[cfg(feature = "remote")]
+    pub fn server_reach(&self) -> Option<crate::remote::client::Reach> {
+        let place = self.roster.remote_of(&self.account().id)?;
+        Some(
+            self.remotes
+                .links
+                .reach(&crate::remote::client::servers::ServerId(
+                    place.server.clone(),
+                )),
+        )
+    }
+
+    /// Whether the account on screen is on a server this window cannot
+    /// reach now. The account is then disabled as a whole: nothing that
+    /// would send is offered (Phase 5 turns this into read-only).
+    pub fn server_down(&self) -> bool {
+        #[cfg(feature = "remote")]
+        {
+            self.server_reach()
+                .is_some_and(|reach| reach != crate::remote::client::Reach::Up)
+        }
+        #[cfg(not(feature = "remote"))]
+        false
+    }
+
     /// Asks the server to unlink account `id` and delete it there, for every
     /// desktop. The account stays here until the server reports it gone.
     pub(super) fn unlink_remote_account(&mut self, id: &AccountId) {

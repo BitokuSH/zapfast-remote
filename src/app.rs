@@ -3044,8 +3044,10 @@ impl App {
         }
     }
 
+    /// Whether WhatsApp is reachable for the account on screen, and, for a
+    /// server account, the server too.
     pub fn is_connected(&self) -> bool {
-        self.link.is_connected()
+        self.link.is_connected() && !self.server_down()
     }
 
     /// How the chat list is drawn right now. Hiding it leaves a column of
@@ -8706,8 +8708,7 @@ impl App {
                 button,
                 choice,
             } => {
-                if self.link.is_connected() && self.chat(&chat).is_some_and(|chat| chat.can_send())
-                {
+                if self.is_connected() && self.chat(&chat).is_some_and(|chat| chat.can_send()) {
                     self.backend.send(Command::ReplyInteractive {
                         chat,
                         message,
@@ -11324,6 +11325,11 @@ impl App {
                 self.add_remote_account(crate::settings::RemoteAccountRef { server, account });
             }
             Action::UnlinkRemoteAccount(id) => self.unlink_remote_account(&id),
+            Action::ShowServers => {
+                self.apply(Action::Open(Page::Settings), ctx);
+                self.settings_search = crate::util::words(self.locale, crate::util::Words::Servers);
+            }
+            Action::ChooseAccountPlace => self.account_menu = true,
             Action::PairServer
             | Action::ForgetServer(_)
             | Action::AddAccountOn(_)
