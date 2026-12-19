@@ -7,6 +7,8 @@ pub mod tour;
 mod focus_trace;
 #[cfg(test)]
 mod perf;
+#[cfg(feature = "remote")]
+mod servers;
 
 use std::collections::HashMap;
 
@@ -2457,6 +2459,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
     };
     for part in page.split(',').map(str::trim) {
         match part {
+            #[cfg(feature = "remote")]
+            part if servers::apply(app, part) => {}
             "history-date" => history_date_sample(app),
             "chat" | "" => {}
             "blocked" | "blocked-contacts" | "block-confirm" => {
@@ -21262,7 +21266,13 @@ mod tests {
                 .filter_map(|(_, node)| node.label().map(str::to_owned))
                 .collect();
         }
-        assert!(labels.contains(&"Add account".to_owned()), "{labels:?}");
+        // A remote-only build, with no server paired yet, offers to pair one.
+        let add = if cfg!(feature = "local") {
+            "Add account"
+        } else {
+            "Pair a server"
+        };
+        assert!(labels.contains(&add.to_owned()), "{labels:?}");
         let name = app.account().display_label(app.locale);
         assert!(
             labels.iter().any(|label| label.starts_with(&name)),

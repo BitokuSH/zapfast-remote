@@ -1,0 +1,283 @@
+//! Settings > Servers (remote mode, Phase 3 step 3.3): the paired servers
+//! with their connection state and a way to forget each, and the form that
+//! pairs with a new one from the secret `zapfast-server pair` printed. Also
+//! the two dialogs it leads to: forgetting a server, and adding one of a
+//! server's accounts.
+//!
+//! The words live in [`crate::util::words`], which the translation
+//! template reads.
+
+use egui::{Align, Layout, Sense, vec2};
+
+use crate::app::App;
+use crate::app::servers::{default_device_name, state_text};
+use crate::model::{Action, Dialog};
+use crate::remote::client::servers::ServerId;
+use crate::theme;
+use crate::util::{Words, words};
+
+use super::widgets;
+
+/// Ids of the form's fields, for focus and tests.
+pub const SECRET_ID: &str = "servers-secret";
+pub const DEVICE_NAME_ID: &str = "servers-device-name";
+
+/// Height of one account row in the server accounts dialog.
+const ACCOUNT_ROW: f32 = 44.0;
+
+/// The words Settings search finds the section by.
+pub fn keywords(locale: crate::i18n::Locale) -> Vec<String> {
+    [
+        Words::Servers,
+        Words::PairingSecret,
+        Words::DeviceName,
+        Words::Pair,
+        Words::Forget,
+    ]
+    .into_iter()
+    .map(|word| words(locale, word))
+    .collect()
+}
+
+/// The section's contents.
+pub fn page(ui: &mut egui::Ui, app: &mut App) {
+    let palette = app.palette;
+    let locale = app.locale;
+    theme::paragraph(
+        ui,
+        words(locale, Words::ServersIntro),
+        theme::regular(12.5),
+        palette.secondary,
+    );
+    ui.add_space(8.0);
+    let servers: Vec<(ServerId, String)> = app
+        .remotes
+        .links
+        .registry()
+        .servers
+        .iter()
+        .map(|server| (server.id.clone(), server.name.clone()))
+        .collect();
+    for (id, name) in servers {
+        let state = app.remotes.links.state(&id);
+        let (said, trouble) = state_text(locale, state.as_ref());
+        let forget = words(locale, Words::Forget);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width((ui.available_width() - 160.0).max(120.0));
+                widgets::rich_text(ui, &name, theme::medium(14.0), palette.text);
+                // A refusal says what to do, so it wraps.
+                theme::paragraph(
+                    ui,
+                    said,
+                    theme::regular(12.5),
+                    if trouble {
+                        palette.danger
+                    } else {
+                        palette.secondary
+                    },
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::pill_button(ui, &palette, &forget, false).clicked() {
+                    app.actions
+                        .push(Action::ShowDialog(Dialog::ConfirmForgetServer(
+                            id.0.clone(),
+                        )));
+                }
+            });
+        });
+        ui.add_space(10.0);
+    }
+    form(ui, app);
+}
+
+/// The pairing form: the secret, this computer's name, and Pair.
+fn form(ui: &mut egui::Ui, app: &mut App) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let busy = app.remotes.window.pairing.is_some();
+    let width = 360.0_f32.min(ui.available_width());
+    let mut submit = false;
+    let secret_id = egui::Id::unique(SECRET_ID);
+    submit |= ui.memory(|memory| memory.has_focus(secret_id))
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    ui.add_enabled(
+        !busy,
+        egui::TextEdit::singleline(&mut app.remotes.window.secret)
+            .id(secret_id)
+            .password(true)
+            .hint_text(words(locale, Words::PairingSecret))
+            .font(theme::regular(13.0))
+            .desired_width(width),
+    );
+    ui.add_space(4.0);
+    widgets::rich_text(
+        ui,
+        &words(locale, Words::DeviceName),
+        theme::medium(13.0),
+        palette.text,
+    );
+    let name = app
+        .remotes
+        .window
+        .device_name
+        .get_or_insert_with(default_device_name);
+    ui.add_enabled(
+        !busy,
+        egui::TextEdit::singleline(name)
+            .id(egui::Id::unique(DEVICE_NAME_ID))
+            .char_limit(64)
+            .font(theme::regular(13.0))
+            .desired_width(width),
+    );
+    widgets::rich_text(
+        ui,
+        &words(locale, Words::DeviceNameNote),
+        theme::regular(12.0),
+        palette.secondary,
+    );
+    if let Some(error) = app.remotes.window.error {
+        ui.add_space(2.0);
+        theme::paragraph(ui, error.text(locale), theme::regular(12.5), palette.danger);
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let ready = !busy && !app.remotes.window.secret.trim().is_empty();
+        submit |= ui
+            .add_enabled_ui(ready, |ui| {
+                theme::pill_button(ui, &palette, &words(locale, Words::Pair), true)
+            })
+            .inner
+            .clicked();
+        if busy {
+            theme::spinner(ui, 16.0, palette.accent);
+            widgets::rich_text(
+                ui,
+                &words(locale, Words::Pairing),
+                theme::regular(12.5),
+                palette.secondary,
+            );
+        }
+    });
+    ui.add_space(10.0);
+    if submit && !busy && !app.remotes.window.secret.trim().is_empty() {
+        app.actions.push(Action::PairServer);
+    }
+}
+
+/// The name a server is shown by, or its id if it is gone.
+fn server_label(app: &App, id: &str) -> String {
+    app.remotes
+        .links
+        .registry()
+        .get(&ServerId(id.to_owned()))
+        .map_or_else(|| id.to_owned(), |server| server.name.clone())
+}
+
+/// Asks before forgetting a server.
+pub fn confirm_forget(app: &mut App, ui: &mut egui::Ui, id: &str) {
+    let locale = app.locale;
+    let body = words(locale, Words::ForgetServerBody).replace("{server}", &server_label(app, id));
+    let note = words(locale, Words::ForgetServerNote);
+    super::dialogs::confirm_destructive(
+        app,
+        ui,
+        &words(locale, Words::ForgetServerQuestion),
+        &[&body, &note],
+        &words(locale, Words::Forget),
+        [Action::ForgetServer(id.to_owned())],
+    );
+}
+
+/// Offers the server's accounts this computer lacks, and a new one.
+pub fn server_accounts(app: &mut App, ui: &mut egui::Ui, id: &str) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let heading = words(locale, Words::AddFromServer).replace("{server}", &server_label(app, id));
+    super::dialogs::title(ui, app, &heading);
+    theme::paragraph(
+        ui,
+        words(locale, Words::AddFromServerBody),
+        theme::regular(13.5),
+        palette.text,
+    );
+    let offered = app
+        .remotes
+        .window
+        .offer
+        .as_ref()
+        .filter(|(server, _)| server.0 == id)
+        .map(|(_, accounts)| accounts.clone())
+        .unwrap_or_default();
+    for summary in offered {
+        let name = summary
+            .name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| {
+                words(locale, Words::ServerAccount).replace("{number}", &summary.account.0)
+            });
+        let detail = if summary.linked {
+            String::new()
+        } else {
+            words(locale, Words::NotLinked)
+        };
+        let width = ui.available_width();
+        let (rect, response) = ui.allocate_exact_size(vec2(width, ACCOUNT_ROW), Sense::click());
+        if response.hovered() {
+            widgets::highlight_card(ui, &palette, rect, palette.surface_hover);
+        }
+        let painter = ui.painter_at(rect);
+        let left = rect.left() + 10.0;
+        if detail.is_empty() {
+            painter.text(
+                egui::pos2(left, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                &name,
+                theme::medium(14.0),
+                palette.text,
+            );
+        } else {
+            painter.text(
+                egui::pos2(left, rect.center().y - 8.0),
+                egui::Align2::LEFT_CENTER,
+                &name,
+                theme::medium(14.0),
+                palette.text,
+            );
+            painter.text(
+                egui::pos2(left, rect.center().y + 9.0),
+                egui::Align2::LEFT_CENTER,
+                &detail,
+                theme::regular(12.5),
+                palette.secondary,
+            );
+        }
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
+        if response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            app.actions.push(Action::AddRemoteAccount {
+                server: id.to_owned(),
+                account: summary.account.0.clone(),
+            });
+            app.actions.push(Action::CloseDialog);
+        }
+    }
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme::pill_button(ui, &palette, &words(locale, Words::LinkNewAccount), true)
+                .clicked()
+            {
+                app.actions.push(Action::LinkNewAccountOn(id.to_owned()));
+                app.actions.push(Action::CloseDialog);
+            }
+            if theme::pill_button(ui, &palette, &words(locale, Words::Cancel), false).clicked() {
+                app.actions.push(Action::CloseDialog);
+            }
+        });
+    });
+}

@@ -30,6 +30,8 @@ pub mod pane;
 pub mod picker;
 pub mod polls;
 pub mod rail;
+#[cfg(feature = "remote")]
+pub mod servers;
 pub mod settings;
 pub mod update;
 pub mod updates;

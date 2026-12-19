@@ -2829,6 +2829,11 @@ pub enum Dialog {
     About,
     ConfirmUnlink,
     ConfirmRemoveAccount(AccountId),
+    /// Confirms forgetting a paired server, by its id here.
+    ConfirmForgetServer(String),
+    /// Offers a paired server's accounts this computer lacks, by the
+    /// server's id here, or a new one.
+    ServerAccounts(String),
     /// Confirms emptying one account's media cache.
     ConfirmClearMediaCache(AccountId),
     /// Phone number used for pairing-code linking.
@@ -3891,6 +3896,16 @@ pub enum Action {
     /// Unlinks an account on its server, for every desktop using it; each
     /// then forgets it as the server reports it gone.
     UnlinkRemoteAccount(AccountId),
+    /// Pairs with the server whose secret is in Settings > Servers.
+    PairServer,
+    /// Forgets a paired server, by its id here, and its accounts on this
+    /// computer only.
+    ForgetServer(String),
+    /// Adds an account on a paired server: one it has that this computer
+    /// lacks, or a new one to link.
+    AddAccountOn(String),
+    /// Makes a new account on a paired server and shows its linking screen.
+    LinkNewAccountOn(String),
     /// Deletes one account's cached attachments, never its archive.
     ClearMediaCache(AccountId),
     /// Turns one account's desktop notifications on or off, from the account

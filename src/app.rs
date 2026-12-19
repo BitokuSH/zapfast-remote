@@ -1545,6 +1545,7 @@ impl App {
             .position(|id| id == &roster.active)
             .unwrap_or(0)
             .min(accounts.len() - 1);
+        remotes.connect_all(crate::i18n::resolve(settings.interface_language));
         let mut app = Self::with_accounts(dirs, settings, roster, accounts, active, waker.clone());
         app.remotes = remotes;
         app.pauses_media = true;
@@ -2312,6 +2313,8 @@ impl App {
         // A server's account is only forgotten here; unlinking it is
         // `unlink_remote_account`, for every desktop.
         if self.roster.remote_of(&id).is_some() {
+            #[cfg(feature = "remote")]
+            self.remove_fresh_on_server(&id);
             self.finish_removed(index);
             return;
         }
@@ -4268,6 +4271,8 @@ impl App {
     }
 
     fn handle_events(&mut self) {
+        #[cfg(feature = "remote")]
+        self.poll_servers();
         let mut removed = Vec::new();
         let mut deferred = Vec::new();
         let real_active = self.active;
@@ -11311,6 +11316,10 @@ impl App {
                 self.add_remote_account(crate::settings::RemoteAccountRef { server, account });
             }
             Action::UnlinkRemoteAccount(id) => self.unlink_remote_account(&id),
+            Action::PairServer
+            | Action::ForgetServer(_)
+            | Action::AddAccountOn(_)
+            | Action::LinkNewAccountOn(_) => self.server_action(action),
             Action::ClearMediaCache(id) => {
                 if let Some(account) = self.accounts.iter_mut().find(|known| known.id == id) {
                     account.storage_token += 1;
@@ -13972,6 +13981,8 @@ fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
 
 mod calls;
 mod remote_accounts;
+#[cfg(feature = "remote")]
+pub(crate) mod servers;
 pub use calls::CallPerson;
 
 /// The composer characters in `start..end`, if the range is a real one.

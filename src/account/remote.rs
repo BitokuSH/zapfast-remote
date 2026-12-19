@@ -15,31 +15,45 @@ use crate::model::AccountId;
 use crate::paths::{AccountDirs, AppDirs};
 use crate::settings::{AccountRoster, AccountSettings, RemoteAccountRef};
 
-/// The paired servers and their links, for opening remote accounts. Empty
-/// in a build without remote mode.
+/// The paired servers and their links, for opening remote accounts, and
+/// the window's pairing and adding under way. Empty in a build without
+/// remote mode.
 #[derive(Debug, Default)]
 pub struct Remotes {
     #[cfg(feature = "remote")]
     pub links: crate::remote::client::servers::ServerLinks,
+    #[cfg(feature = "remote")]
+    pub window: crate::app::servers::ServersWindow,
 }
 
 impl Remotes {
-    /// The servers this computer paired with, read from `dirs`. Until the
-    /// keyring store of step 3.3 no device key is available here, so remote
-    /// accounts open detached.
+    /// The servers this computer paired with, read from `dirs`, with their
+    /// keys in the OS keyring.
     pub fn load(dirs: &AppDirs) -> Self {
         #[cfg(feature = "remote")]
         {
-            use crate::remote::client::servers::{MemoryCredentials, ServerLinks, ServerRegistry};
+            use crate::remote::client::servers::{
+                CredentialStore, KeyringCredentials, NoKeyring, ServerLinks, ServerRegistry,
+            };
             let registry = ServerRegistry::load(&dirs.servers_file()).unwrap_or_else(|error| {
                 log::warn!("could not read the paired servers: {}", error.kind());
                 ServerRegistry::default()
             });
+            // Tests never touch the OS keyring.
+            let credentials: std::sync::Arc<dyn CredentialStore> = if cfg!(test) {
+                std::sync::Arc::new(crate::remote::client::servers::MemoryCredentials::default())
+            } else {
+                match KeyringCredentials::open(&dirs.config) {
+                    Ok(keyring) => std::sync::Arc::new(keyring),
+                    Err(error) => {
+                        log::warn!("the OS keyring is not available for server keys: {error}");
+                        std::sync::Arc::new(NoKeyring)
+                    }
+                }
+            };
             Self {
-                links: ServerLinks::new(
-                    registry,
-                    std::sync::Arc::new(MemoryCredentials::default()),
-                ),
+                links: ServerLinks::new(registry, credentials),
+                window: Default::default(),
             }
         }
         #[cfg(not(feature = "remote"))]
@@ -47,6 +61,15 @@ impl Remotes {
             let _ = dirs;
             Self::default()
         }
+    }
+
+    /// Opens a link to each paired server no account has opened yet, so
+    /// Settings shows its state and its accounts can be added.
+    pub fn connect_all(&mut self, locale: crate::i18n::Locale) {
+        #[cfg(feature = "remote")]
+        self.links.connect_all(locale);
+        #[cfg(not(feature = "remote"))]
+        let _ = locale;
     }
 
     /// A backend for the remote account at `place`, or `None` when this

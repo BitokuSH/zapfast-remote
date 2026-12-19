@@ -19,6 +19,13 @@ impl App {
     /// Shows the server account `place`, adding it to the roster unless it
     /// is listed already, when the window switches to it instead.
     pub(super) fn add_remote_account(&mut self, place: RemoteAccountRef) {
+        self.add_remote(place, false);
+    }
+
+    /// As [`Self::add_remote_account`]; a `fresh` account was made on its
+    /// server just now and waits to be linked here, so cancelling it before
+    /// it is linked removes it on the server too.
+    pub(super) fn add_remote(&mut self, place: RemoteAccountRef, fresh: bool) {
         let id = match self.roster.allocate_remote(place) {
             Ok(id) => id,
             Err(listed) => {
@@ -37,15 +44,42 @@ impl App {
         match opened {
             Ok(account) => {
                 self.show_added_account(account);
-                // The account exists on its server already: leaving it before
-                // its state arrives must not forget it.
-                self.adding_account = false;
+                // An account that exists on its server already: leaving it
+                // before its state arrives must not forget it. A fresh one
+                // is being linked, and leaving it cancels that.
+                self.adding_account = fresh;
+                #[cfg(feature = "remote")]
+                if fresh {
+                    self.remotes.window.fresh = Some(id);
+                }
             }
             Err(error) => {
                 self.roster.forget_remote(&id);
                 self.roster.order.retain(|known| known != id.as_str());
                 self.toast_add_failed(&error);
             }
+        }
+    }
+
+    /// Pairing, forgetting and adding on servers, in a build with remote
+    /// mode; nothing otherwise.
+    pub(super) fn server_action(&mut self, action: crate::model::Action) {
+        use crate::model::Action;
+        #[cfg(feature = "remote")]
+        match action {
+            Action::PairServer => self.pair_server(),
+            Action::ForgetServer(id) => self.forget_server(&id),
+            Action::AddAccountOn(id) => self.add_account_on(&id),
+            Action::LinkNewAccountOn(id) => self.link_new_account_on(&id),
+            _ => {}
+        }
+        #[cfg(not(feature = "remote"))]
+        if let Action::PairServer
+        | Action::ForgetServer(_)
+        | Action::AddAccountOn(_)
+        | Action::LinkNewAccountOn(_) = action
+        {
+            log::debug!("this build has no remote mode");
         }
     }
 

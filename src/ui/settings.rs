@@ -863,6 +863,22 @@ fn sections(app: &App) -> Vec<Section> {
         |ui, app| account(app, ui),
     );
 
+    #[cfg(feature = "remote")]
+    let servers = {
+        let mut servers = Section::new(Text::from(crate::util::words(
+            locale,
+            crate::util::Words::Servers,
+        )));
+        servers.block(
+            super::servers::keywords(locale)
+                .into_iter()
+                .map(Text::from)
+                .collect(),
+            super::servers::page,
+        );
+        servers
+    };
+
     let mut files = Section::new(translated(locale, "Files"));
     // The account on screen: each number keeps its own archive and media.
     let state = app.account().dirs.state.clone();
@@ -969,6 +985,8 @@ fn sections(app: &App) -> Vec<Section> {
         privacy,
         system,
         account_section,
+        #[cfg(feature = "remote")]
+        servers,
         files,
         about_section,
     ]

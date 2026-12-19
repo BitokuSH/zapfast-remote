@@ -35,6 +35,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::About => 380.0,
                 Dialog::ConfirmUnlink => 380.0,
                 Dialog::ConfirmRemoveAccount(_) => 380.0,
+                Dialog::ConfirmForgetServer(_) => 380.0,
+                Dialog::ServerAccounts(_) => 420.0,
                 Dialog::ConfirmClearMediaCache(_) => 380.0,
                 Dialog::ConfirmLeaveGroup(_) => 380.0,
                 Dialog::PairWithPhone => 380.0,
@@ -97,6 +99,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::About => about(app, ui),
                 Dialog::ConfirmUnlink => confirm_unlink(app, ui),
                 Dialog::ConfirmRemoveAccount(id) => confirm_remove(app, ui, id),
+                #[cfg(feature = "remote")]
+                Dialog::ConfirmForgetServer(id) => super::servers::confirm_forget(app, ui, &id),
+                #[cfg(feature = "remote")]
+                Dialog::ServerAccounts(id) => super::servers::server_accounts(app, ui, &id),
+                #[cfg(not(feature = "remote"))]
+                Dialog::ConfirmForgetServer(_) | Dialog::ServerAccounts(_) => {
+                    app.actions.push(Action::CloseDialog);
+                }
                 Dialog::ConfirmClearMediaCache(id) => confirm_clear_media(app, ui, id),
                 Dialog::ConfirmLeaveGroup(id) => confirm_leave_group(app, ui, &id),
                 Dialog::PairWithPhone => pair_with_phone(app, ui),
@@ -941,7 +951,7 @@ pub(crate) fn forwardable(chat: &crate::model::Chat) -> bool {
     chat.can_send() && !chat.locked
 }
 
-fn title(ui: &mut egui::Ui, app: &mut App, label: &str) {
+pub(super) fn title(ui: &mut egui::Ui, app: &mut App, label: &str) {
     let palette = app.palette;
     ui.horizontal(|ui| {
         theme::text(ui, label, theme::bold(18.0), palette.text);

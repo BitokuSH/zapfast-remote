@@ -165,15 +165,97 @@ fn menu(app: &mut App, button: &egui::Response) {
                 }
             }
             widgets::menu_separator(ui, &palette);
+            add_items(app, ui);
+        });
+}
+
+/// The paired servers an account can be added on, by id and name, and
+/// whether each is connected now (nothing waits for one that is not).
+fn servers(app: &App) -> Vec<(String, String, bool)> {
+    #[cfg(feature = "remote")]
+    {
+        let links = &app.remotes.links;
+        links
+            .registry()
+            .servers
+            .iter()
+            .map(|server| {
+                let connected = links
+                    .state(&server.id)
+                    .is_some_and(|state| state.is_connected());
+                (server.id.0.clone(), server.name.clone(), connected)
+            })
+            .collect()
+    }
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = app;
+        Vec::new()
+    }
+}
+
+/// Where a new account can go: on this computer, in a build that runs
+/// WhatsApp itself, and on each paired server. With only this computer it
+/// is the one "Add account" item as ever; a remote-only build without a
+/// server offers to pair one.
+fn add_items(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let servers = servers(app);
+    let here = cfg!(feature = "local");
+    if servers.is_empty() {
+        if here {
             if widgets::menu_item(
                 ui,
                 &palette,
                 Some(Icon::Plus),
-                &gettext(app.locale, "Add account"),
+                &gettext(locale, "Add account"),
             ) {
                 app.actions.push(Action::AddAccount);
             }
-        });
+        } else if widgets::menu_item(
+            ui,
+            &palette,
+            Some(Icon::Plus),
+            &crate::util::words(locale, crate::util::Words::PairAServer),
+        ) {
+            app.actions.push(Action::Open(crate::model::Page::Settings));
+            app.actions.push(Action::SearchSettings(crate::util::words(
+                locale,
+                crate::util::Words::Servers,
+            )));
+            ui.close();
+        }
+        return;
+    }
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        widgets::rich_text(
+            ui,
+            &gettext(locale, "Add account"),
+            theme::medium(12.0),
+            palette.secondary,
+        );
+    });
+    if here
+        && widgets::menu_item(
+            ui,
+            &palette,
+            Some(Icon::Plus),
+            &crate::util::words(locale, crate::util::Words::OnThisComputer),
+        )
+    {
+        app.actions.push(Action::AddAccount);
+    }
+    for (id, name, connected) in servers {
+        let label =
+            crate::util::words(locale, crate::util::Words::OnServer).replace("{server}", &name);
+        if widgets::menu_item_enabled(ui, &palette, Some(Icon::Plus), &label, connected) {
+            app.actions.push(Action::AddAccountOn(id));
+            ui.close();
+        }
+    }
 }
 
 /// What was clicked in an account row.
