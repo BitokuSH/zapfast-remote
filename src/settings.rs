@@ -1042,7 +1042,13 @@ impl AccountSettings {
 }
 
 /// Which accounts exist on this computer.
+///
+/// In the file, `order` lists only the local accounts, so a build without
+/// remote mode, which would take every listed account for a local one and
+/// start WhatsApp in its folder, never sees a remote one. The whole order
+/// goes in `all` beside it while any account is remote (`RosterFile`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "RosterFile", into = "RosterFile")]
 pub struct AccountRoster {
     pub next_id: u32,
     pub active: String,
@@ -1052,6 +1058,82 @@ pub struct AccountRoster {
     /// empty, so a roster without remote accounts reads as it always has.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub remote: BTreeMap<String, RemoteAccountRef>,
+}
+
+/// [`AccountRoster`] as `accounts.json` holds it: the local accounts in
+/// `order`, as every build reads them, and with any remote account, the
+/// whole order in `all`. A roster without remote accounts reads and writes
+/// as it always has.
+#[derive(Serialize, Deserialize)]
+struct RosterFile {
+    next_id: u32,
+    active: String,
+    order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    all: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    remote: BTreeMap<String, RemoteAccountRef>,
+}
+
+impl From<RosterFile> for AccountRoster {
+    fn from(file: RosterFile) -> Self {
+        // `all` counts only while it keeps every local account an older
+        // build may have added or removed; otherwise `order` wins and the
+        // remote ones follow it.
+        let order = if file.remote.is_empty() {
+            file.order
+        } else {
+            let locals: Vec<&String> = file
+                .all
+                .iter()
+                .filter(|id| !file.remote.contains_key(*id))
+                .collect();
+            if locals.iter().copied().eq(file.order.iter()) {
+                file.all
+            } else {
+                let mut order = file.order;
+                order.extend(
+                    file.all
+                        .into_iter()
+                        .filter(|id| file.remote.contains_key(id)),
+                );
+                order
+            }
+        };
+        Self {
+            next_id: file.next_id,
+            active: file.active,
+            order,
+            remote: file.remote,
+        }
+    }
+}
+
+impl From<AccountRoster> for RosterFile {
+    fn from(roster: AccountRoster) -> Self {
+        if roster.remote.is_empty() {
+            return Self {
+                next_id: roster.next_id,
+                active: roster.active,
+                order: roster.order,
+                all: Vec::new(),
+                remote: roster.remote,
+            };
+        }
+        let local: Vec<String> = roster
+            .order
+            .iter()
+            .filter(|id| !roster.remote.contains_key(*id))
+            .cloned()
+            .collect();
+        Self {
+            next_id: roster.next_id,
+            active: roster.active,
+            order: local,
+            all: roster.order,
+            remote: roster.remote,
+        }
+    }
 }
 
 /// Where a remote account lives: the paired server, by the id this
@@ -1840,6 +1922,44 @@ mod tests {
             saved,
             serde_json::from_str::<serde_json::Value>(upstream).unwrap()
         );
+    }
+
+    /// A build without remote mode reads `order` and takes every account
+    /// in it for a local one: remote accounts stay out of it, so it never
+    /// starts WhatsApp in their folders, and the whole order comes back.
+    #[test]
+    fn an_older_build_sees_only_the_local_accounts() {
+        #[derive(Deserialize)]
+        struct Older {
+            active: String,
+            order: Vec<String>,
+        }
+        let mut roster = AccountRoster::default();
+        let remote = roster.allocate_remote(place("s1", "1")).unwrap();
+        let local = roster.allocate();
+        assert_eq!(roster.order, ["1", remote.as_str(), local.as_str()]);
+        let saved = serde_json::to_string(&roster).unwrap();
+        let older: Older = serde_json::from_str(&saved).unwrap();
+        assert_eq!(older.order, ["1".to_string(), local.0.clone()]);
+        assert_eq!(older.active, local.0);
+        let loaded: AccountRoster = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded, roster, "the order keeps the remote account's place");
+
+        // An older build that saved the roster dropped what it did not
+        // know: the local accounts it kept read as they are.
+        let rewritten = r#"{"next_id":4,"active":"3","order":["1","3"]}"#;
+        let loaded: AccountRoster = serde_json::from_str(rewritten).unwrap();
+        assert_eq!(loaded.order, ["1".to_string(), "3".to_string()]);
+        assert!(loaded.remote.is_empty());
+
+        // A local account it added after the full order was written keeps
+        // its place, and the remote ones follow.
+        let edited = format!(
+            r#"{{"next_id":5,"active":"1","order":["1","3","4"],"all":["1","{remote}","3"],"remote":{{"{remote}":{{"server":"s1","account":"1"}}}}}}"#,
+            remote = remote.0
+        );
+        let loaded: AccountRoster = serde_json::from_str(&edited).unwrap();
+        assert_eq!(loaded.order, ["1", "3", "4", remote.as_str()]);
     }
 
     #[test]
