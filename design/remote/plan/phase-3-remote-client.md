@@ -19,6 +19,63 @@ and there is no offline use yet.
   sticker making, voice encoding), Queries go to the server for now.
 - With `engine` off, the modules only the worker needs are compiled out.
 
+#### Step 3.1 outcome
+
+`cargo check --no-default-features --features gui,remote --all-targets`
+builds the window without the engine: whatsapp-rust becomes optional under
+`engine`, and `cargo tree -e normal` for that build lists 677 lines with no
+whatsapp-rust, wacore or waproto. The default build still lists 829 and the
+server build 481, both as before this step (Phase 2's notes say 479 for the
+server build; it was 481 when this step began); `Cargo.lock` is unchanged. Clippy passes with `-D warnings` for the
+default, all-features, server and `gui,remote` builds, and the library's
+tests pass in each (2,894, 3,067, 1,323 and 2,270 on Linux).
+
+- Engine gating: the worker, `Backend::spawn`, `read_sync`, the call
+  pipeline (`Call`, rosters, the video path), the proxy transport, the
+  privacy wire mapping and `transport` are `cfg(engine)`. Pin limits move
+  to `backend`; group name and description limits and the default FEC shape
+  (`video_rate::DEFAULT_FEC`) are copied out, with engine tests holding them
+  to the library's values. Helpers only the worker calls yet (sticker store
+  and import, chat export) allow dead code without the engine, with a
+  comment. A build with neither `local` nor `server` has no key store and
+  refuses to open an archive. `sticker_failure` moves to `util`.
+- `remote::client::RemoteLink`: one pinned-TLS connection per server on its
+  own thread and runtime, shared by the server's accounts. Backoff doubles
+  from 500 ms to a 60 s cap with jitter into the upper half; a rate limit's
+  retry time is a floor. Ping every `HEARTBEAT`, dead after `IDLE_TIMEOUT`.
+  Revoked or unknown device, version mismatch, wrong certificate or pairing
+  code stop the link for good (`ServerState::Stopped`); it never redials.
+  `ServerState` is a watch channel for step 3.5.
+- `Backend::remote(link, account, waker)`: a router per account sends
+  Actions and Queries as requests, runs Local commands in
+  `remote::client::local` (pickers, clipboard and picture preparation,
+  picture editing, sticker making, updates, the log, locale and proxy), and
+  drops Internal ones. Replies are routed by request id (remembered ten
+  minutes, at most 1,024); a cancelled flag or upload gate sends `Cancel`.
+- Reconnect: requests are not queued while offline (ADR-009). An action the
+  person took gets "Not connected to the server"; anything else is dropped.
+  After a reconnect each account that was online sends `SetOnline(true)`
+  again, so the hub's per-connection presence (ADR-006) is restored.
+- Media: `AccountFiles { cache, uploads }` are the seams; until step 3.4
+  they are `NoMedia`, and a command whose files cannot be mapped answers
+  "This isn't available yet for accounts on a server."
+- The client's words live in `util::words`, since the translation template
+  reads only the sources it lists and `assets/i18n/` is left alone.
+- CI's quality job checks, lints and tests `gui,remote` and fails if the
+  engine enters its tree.
+
+Deferred: accounts and the roster (`Account::open` in a remote-only build
+still makes a detached backend) are 3.2; the server settings UI 3.3; media
+fetch, upload and blob chunks 3.4; the connection state in the window 3.5.
+There is no chat-list snapshot on connect until the Phase 5 replica, so a
+remote account's window fills only from live events and queries. Local
+commands whose helpers live in the worker (profile and group picture
+pickers, sticker packs, chat export, link previews, GIFs, storage stats,
+saving attachments, chat sounds, call devices) answer "not yet" or do
+nothing. The client's proxy setting does not apply to the server link.
+Server-wide list and add account requests are not used yet. Only Linux was
+built and tested.
+
 ### 3.2 Accounts and the roster
 
 - The roster (`src/account.rs`, `paths.rs`) records for each account whether
