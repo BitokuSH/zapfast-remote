@@ -16,6 +16,8 @@ use crate::model::{
 #[cfg(feature = "engine")]
 use crate::paths::AccountDirs;
 
+#[cfg(feature = "engine")]
+pub(crate) mod media_files;
 pub(crate) mod picture_edit;
 
 // Re-exported so the picker can detect pasted Signal pack links.
