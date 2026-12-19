@@ -242,6 +242,69 @@ links or pairing.
   progress and cancel work as today.
 - Avatars, stickers, status media and motion clips use the same path.
 
+#### Step 3.4 outcome
+
+Media of a server account reaches the window as files in this desktop's own
+cache, and sends upload their files first. Default, all-features, server
+and `gui,remote` builds pass clippy with `-D warnings` and their tests on
+Linux (2,906, 3,125, 1,325 and 2,306 library tests), all under the release
+profile, so debug assertions did not run; `cargo doc` passes with `-D
+warnings`, and the default `cargo tree -e normal` still lists 829 lines
+with `Cargo.lock` unchanged.
+
+- Fetches (`remote::client::fetch`): a broadcast naming server blobs that
+  are not cached here (avatars, stickers, status media, motion clips, a
+  sticker pack's preview) is parked until they are fetched and then
+  delivered with local paths; one that fails is delivered without it
+  (a bubble's `Media` becomes its retryable failure, `Words::FetchFailed`,
+  never a toast; a sticker or avatar is left out). Rows (`Messages`,
+  replayed state) cross with an empty path for a file the server holds
+  (`Wiring::RowBlob`): the page is shown at once, files within
+  `ATTACHMENT_DOWNLOAD_LIMIT` are fetched on their own, larger ones on a
+  `Download` click, and each arrives as `Event::Media`. Progress events are
+  made here from chunk arrival. At most eight fetches run per connection
+  (the server's `MAX_FETCHES`, checked by a test); the rest queue, and a
+  `Busy` answer requeues with a growing delay. A deleted message or chat
+  cancels its fetch, and a fetch cut by a disconnect starts again on the
+  next connection.
+- Cache (`remote::client::media`): `server/` under the account's media,
+  avatar and sticker caches, one folder per blob named by its chat and id
+  in hex (hashed when long), `f<length>.<ext>`, written to a `.part` file
+  and renamed. A blob already cached is not fetched again; an avatar is
+  checked against the server once a minute at most, and kept when the
+  first chunk's length matches. The extension travels on a fetch's first
+  chunk (`BlobChunk::extension`, plain ASCII, at most 16 bytes, never
+  logged). A `Download` for a file whose server copy is gone, or an
+  `AttachmentMissing` once the server's copy is gone too, goes to the
+  server as a `Download` again.
+- Uploads (`remote::client::upload`): `SendFiles`, a sticker not from the
+  server, `SaveSticker`, a new group's picture and a status image upload
+  each file (an `Upload` request, then 256 KiB chunks read from disk on a
+  blocking thread, four ahead) before the command goes out with the
+  uploads' server paths. Each attached file has a progress strip of its
+  own, cancelled through the usual upload gate; the server's worker shows
+  its own strip for the send to WhatsApp afterwards. `TooLarge` reads
+  "too large for your server" (`Refusal::TooLargeForServer`);
+  `UploadReady` failures, `StoreFull`, `UploadBroken` and a disconnect
+  read as the send's usual refusal (`Refusal::NotUploaded`, the status
+  and group dialogs' own failures).
+- Local commands: Settings > Storage measures and empties the client
+  cache (`backend::media_files`, moved out of the worker unchanged);
+  saving an attachment, saving several, and showing one in its folder work
+  from the cache; `AttachmentMissing` forgets the copy and fetches it
+  again.
+- Docs: the Remote mode page describes files.
+
+Known gaps: sending a whole sticker pack (`SendStickerPack`) is refused
+(`Uploads::upload_pack` returns `None`); chat sounds, link previews, GIF
+animation, chat exports, call devices, the download folder and starting the
+archive over stay "not yet" from a desktop; `FetchStatusMedia` is not
+intercepted, so a status video is fetched only once the server has it;
+thumbnails are not fetched as blobs; an avatar changed on the server within
+a minute of its last check shows on the next notice; a row whose server copy
+is unknown to this desktop is downloaded by the server again rather than
+fetched. Only Linux was built and tested.
+
 ### 3.5 Connection state in the window
 
 - The existing `LinkStatus` keeps meaning "server to WhatsApp". A second
