@@ -161,6 +161,16 @@ impl AppDirs {
             .filter(|name| self.state.join(name).exists())
             .collect();
         let dest = self.account(&AccountId::first());
+        // A remote account's folder holds only this computer's cache of it,
+        // never a local setup's databases or pictures.
+        if self.first_account_is_remote() {
+            if !pending.is_empty() {
+                log::warn!(
+                    "single-account files are left alone: account 1 is on a server, not here"
+                );
+            }
+            return Ok(());
+        }
         if !pending.is_empty() && dest.session_db().exists() {
             log::warn!(
                 "single-account files beside a linked account folder are left alone: an older \
@@ -183,6 +193,12 @@ impl AppDirs {
             )?;
         }
         Ok(())
+    }
+
+    /// Whether the roster places account 1 on a paired server.
+    fn first_account_is_remote(&self) -> bool {
+        crate::settings::AccountRoster::load(&self.accounts_file())
+            .is_ok_and(|roster| roster.remote_of(&AccountId::first()).is_some())
     }
 
     fn adopt_databases(
@@ -625,6 +641,30 @@ mod tests {
             b"wall"
         );
         assert!(!dirs.state.join("wallpaper.png").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nothing_moves_into_a_remote_first_account() {
+        let root = root("remote-first");
+        let dirs = AppDirs::under(&root);
+        dirs.ensure().unwrap();
+        std::fs::write(dirs.session_db(), b"session").unwrap();
+        std::fs::write(dirs.archive_db(), b"SQLite format 3\0").unwrap();
+        std::fs::create_dir_all(dirs.media_cache_dir()).unwrap();
+        std::fs::write(dirs.media_cache_dir().join("photo.jpg"), b"photo").unwrap();
+        std::fs::write(
+            dirs.accounts_file(),
+            r#"{"next_id":2,"active":"1","order":["1"],"remote":{"1":{"server":"s1","account":"3"}}}"#,
+        )
+        .unwrap();
+        dirs.adopt_single_account().unwrap();
+        let account = dirs.account(&AccountId::first());
+        assert!(!account.session_db().exists());
+        assert!(!account.archive_db().exists());
+        assert!(!account.media_cache_dir().exists());
+        assert_eq!(std::fs::read(dirs.session_db()).unwrap(), b"session");
+        assert!(dirs.media_cache_dir().join("photo.jpg").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

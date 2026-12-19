@@ -1,6 +1,6 @@
 //! User preferences stored in JSON.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -1047,6 +1047,19 @@ pub struct AccountRoster {
     pub next_id: u32,
     pub active: String,
     pub order: Vec<String>,
+    /// The accounts in `order` that run on a paired server (remote mode),
+    /// by id; every other account is local. Left out of the file while
+    /// empty, so a roster without remote accounts reads as it always has.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub remote: BTreeMap<String, RemoteAccountRef>,
+}
+
+/// Where a remote account lives: the paired server, by the id this
+/// computer gave it, and the account as that server numbers it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAccountRef {
+    pub server: String,
+    pub account: String,
 }
 
 impl Default for AccountRoster {
@@ -1055,6 +1068,7 @@ impl Default for AccountRoster {
             next_id: 2,
             active: "1".into(),
             order: vec!["1".into()],
+            remote: BTreeMap::new(),
         }
     }
 }
@@ -1077,6 +1091,7 @@ impl AccountRoster {
         let mut seen = HashSet::new();
         self.order
             .retain(|id| crate::model::AccountId::is_safe(id) && seen.insert(id.clone()));
+        self.sanitize_remote();
         if !self.order.iter().any(|id| id == &self.active) {
             self.active = self.order.first().cloned().unwrap_or_else(|| "1".into());
         }
@@ -1102,6 +1117,54 @@ impl AccountRoster {
         self.order.push(id.0.clone());
         self.active = id.0.clone();
         id
+    }
+
+    /// Where account `id` runs, if on a server.
+    pub fn remote_of(&self, id: &crate::model::AccountId) -> Option<&RemoteAccountRef> {
+        self.remote.get(id.as_str())
+    }
+
+    /// Numbers a remote account as `allocate` numbers a local one, from the
+    /// same sequence, so ids stay unique in the process. A server account
+    /// already listed keeps its number and comes back as `Err`.
+    pub fn allocate_remote(
+        &mut self,
+        place: RemoteAccountRef,
+    ) -> Result<crate::model::AccountId, crate::model::AccountId> {
+        if let Some((id, _)) = self.remote.iter().find(|(_, known)| **known == place) {
+            return Err(crate::model::AccountId(id.clone()));
+        }
+        let id = self.allocate();
+        self.remote.insert(id.0.clone(), place);
+        Ok(id)
+    }
+
+    /// Keeps only remote entries for listed accounts, the first of any two
+    /// that name the same server account.
+    fn sanitize_remote(&mut self) {
+        let order = &self.order;
+        self.remote.retain(|id, _| order.contains(id));
+        let mut places = HashSet::new();
+        let repeated: Vec<String> = self
+            .order
+            .iter()
+            .filter(|id| {
+                self.remote
+                    .get(*id)
+                    .is_some_and(|place| !places.insert((&place.server, &place.account)))
+            })
+            .cloned()
+            .collect();
+        for id in repeated {
+            self.order.retain(|known| *known != id);
+            self.remote.remove(&id);
+        }
+    }
+
+    /// Forgets the remote entry of an account that is gone; `order` is
+    /// rebuilt from the accounts on screen.
+    pub fn forget_remote(&mut self, id: &crate::model::AccountId) {
+        self.remote.remove(id.as_str());
     }
 }
 
@@ -1709,6 +1772,7 @@ mod tests {
             next_id: 4,
             active: "../etc".into(),
             order: vec!["1".into(), "..".into(), "/tmp".into()],
+            ..AccountRoster::default()
         };
         roster.sanitize();
         assert_eq!(roster.order, ["1".to_string()]);
@@ -1722,9 +1786,81 @@ mod tests {
             next_id: 3,
             active: "1".into(),
             order: vec!["1".into(), "1".into(), "2".into()],
+            ..AccountRoster::default()
         };
         roster.sanitize();
         assert_eq!(roster.order, ["1".to_string(), "2".to_string()]);
+    }
+
+    fn place(server: &str, account: &str) -> RemoteAccountRef {
+        RemoteAccountRef {
+            server: server.into(),
+            account: account.into(),
+        }
+    }
+
+    #[test]
+    fn a_roster_of_local_and_remote_accounts_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("accounts.json");
+        let mut roster = AccountRoster::default();
+        let local = roster.allocate();
+        let remote = roster.allocate_remote(place("s1", "1")).unwrap();
+        let other = roster.allocate_remote(place("s1", "2")).unwrap();
+        assert_eq!(
+            [local.as_str(), remote.as_str(), other.as_str()],
+            ["2", "3", "4"],
+            "one sequence for both kinds"
+        );
+        // A server account already listed keeps its number.
+        assert_eq!(
+            roster.allocate_remote(place("s1", "1")),
+            Err(remote.clone())
+        );
+        std::fs::write(&path, serde_json::to_string_pretty(&roster).unwrap()).unwrap();
+        let loaded = AccountRoster::load(&path).unwrap();
+        assert_eq!(loaded, roster);
+        assert_eq!(loaded.remote_of(&remote), Some(&place("s1", "1")));
+        assert_eq!(loaded.remote_of(&local), None);
+        assert_eq!(loaded.remote_of(&crate::model::AccountId::first()), None);
+    }
+
+    #[test]
+    fn an_upstream_roster_loads_as_local_accounts_and_saves_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("accounts.json");
+        let upstream = r#"{"next_id":3,"active":"2","order":["1","2"]}"#;
+        std::fs::write(&path, upstream).unwrap();
+        let roster = AccountRoster::load(&path).unwrap();
+        assert!(roster.remote.is_empty());
+        assert_eq!(roster.order, ["1".to_string(), "2".to_string()]);
+        let saved: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&roster).unwrap()).unwrap();
+        assert_eq!(
+            saved,
+            serde_json::from_str::<serde_json::Value>(upstream).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_roster_drops_remote_entries_it_does_not_list_and_repeated_places() {
+        let mut roster = AccountRoster {
+            next_id: 5,
+            active: "4".into(),
+            order: vec!["1".into(), "2".into(), "4".into()],
+            remote: [
+                ("2".to_string(), place("s1", "1")),
+                ("3".to_string(), place("s1", "2")),
+                ("4".to_string(), place("s1", "1")),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        roster.sanitize();
+        assert_eq!(roster.order, ["1".to_string(), "2".to_string()]);
+        assert_eq!(roster.remote.len(), 1);
+        assert_eq!(roster.active, "1");
+        assert_eq!(roster.next_id, 5, "numbers are never given out twice");
     }
 
     #[test]
