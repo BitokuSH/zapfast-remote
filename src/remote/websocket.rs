@@ -10,6 +10,13 @@
 //! seconds are ADR-006's: a desktop that has gone quiet that long no longer
 //! holds its accounts online. WebSocket-level pings and pongs do not count;
 //! they are answered by the library and never reach the caller.
+//!
+//! A send that the other end does not take within the same timeout fails
+//! with [`TransportError::Idle`] too. A peer that froze or lost its network
+//! stops reading, and once its socket's buffers are full a send would
+//! otherwise wait until the operating system gives up on the connection,
+//! many minutes later, with the receive and its timeout never polled
+//! meanwhile.
 
 use std::time::Duration;
 
@@ -91,10 +98,14 @@ where
 {
     async fn send(&mut self, message: Message) -> Result<(), TransportError> {
         let bytes = codec::encode(&message)?;
-        self.stream
-            .send(tokio_websockets::Message::binary(bytes))
-            .await
-            .map_err(|_| TransportError::Closed)
+        let sending = self.stream.send(tokio_websockets::Message::binary(bytes));
+        let sent = match self.idle {
+            Some(idle) => tokio::time::timeout(idle, sending)
+                .await
+                .map_err(|_| TransportError::Idle)?,
+            None => sending.await,
+        };
+        sent.map_err(|_| TransportError::Closed)
     }
 
     async fn receive(&mut self) -> Result<Message, TransportError> {
@@ -213,6 +224,27 @@ mod tests {
         assert!(server.receive().await.is_ok());
         let started = Instant::now();
         assert_eq!(server.receive().await.unwrap_err(), TransportError::Idle);
+        assert!(started.elapsed() >= idle);
+    }
+
+    #[tokio::test]
+    async fn a_send_the_other_end_does_not_take_fails_after_the_idle_timeout() {
+        use crate::remote::codec::{BLOB_CHUNK, chunks};
+
+        let idle = Duration::from_millis(50);
+        // The other end never reads, and a chunk is larger than the
+        // memory pipe's buffer.
+        let (_client, mut server) = pair(Some(idle));
+        let data = vec![7; 4 * BLOB_CHUNK];
+        let started = Instant::now();
+        let mut failed = None;
+        for chunk in chunks(1, &data) {
+            if let Err(error) = server.send(Message::Blob(chunk)).await {
+                failed = Some(error);
+                break;
+            }
+        }
+        assert_eq!(failed, Some(TransportError::Idle));
         assert!(started.elapsed() >= idle);
     }
 
