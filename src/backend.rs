@@ -2114,8 +2114,9 @@ impl Backend {
         (backend, inbox)
     }
 
-    /// Records commands and lets a test deliver events.
-    #[cfg(test)]
+    /// Records commands and lets a test, or the demo's sample server,
+    /// deliver events.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn recording_with_events() -> (
         Self,
         mpsc::UnboundedReceiver<Command>,

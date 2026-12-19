@@ -19,6 +19,8 @@ pub mod identity;
 pub mod listener;
 pub mod rate_limit;
 pub mod routes;
+#[cfg(any(test, feature = "demo"))]
+pub mod sample;
 pub mod shutdown;
 pub mod uploads;
 

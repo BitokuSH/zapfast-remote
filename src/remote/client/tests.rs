@@ -21,6 +21,8 @@ use crate::remote::server::{
     Listening, listen,
 };
 
+mod desktops;
+
 /// How long a test waits for something that must happen.
 const PATIENCE: Duration = Duration::from_secs(10);
 /// How long a test waits to be sure something does not happen.
@@ -116,6 +118,18 @@ impl Server {
     }
 
     fn start_with(accounts: &[&str], config: HubConfig) -> Self {
+        let fake = Arc::new(Fake::default());
+        Self::start_engine(accounts, config, fake.clone(), fake)
+    }
+
+    /// A hub whose workers `engine` starts; `fake` stays empty unless it is
+    /// the engine.
+    fn start_engine(
+        accounts: &[&str],
+        config: HubConfig,
+        engine: Arc<dyn Engine>,
+        fake: Arc<Fake>,
+    ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -126,11 +140,9 @@ impl Server {
         for id in accounts {
             data.account(&AccountId((*id).into())).ensure().unwrap();
         }
-        let fake = Arc::new(Fake::default());
         let devices = Arc::new(Devices::default());
         let (hub, listening, fingerprint) = runtime.block_on(async {
-            let (hub, _task) =
-                crate::remote::server::start(data.clone(), fake.clone(), config).unwrap();
+            let (hub, _task) = crate::remote::server::start(data.clone(), engine, config).unwrap();
             let (identity, _) = Identity::load_or_create(&data.identity_dir()).unwrap();
             let listening = listen(
                 "127.0.0.1:0",
