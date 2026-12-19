@@ -21,7 +21,9 @@ changes with each version, so the server and every desktop must run the
 same version, and it is not an interface for other programs. The server has
 no command that reads, exports or sends messages, and it never shows an
 account as online by itself: an account is online only while one of your
-desktops is in use.
+desktops is in use. A desktop that closes, crashes or stops answering for 30
+seconds no longer counts, and stops showing you as typing. When several
+desktops type in one chat, the other person sees one typing indicator.
 
 ## Running the server
 

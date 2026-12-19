@@ -324,6 +324,80 @@ async fn a_silent_connection_is_closed_and_heartbeats_keep_one_open() {
     server.stop().await;
 }
 
+/// The next command account 1's worker gets.
+async fn worker_command(server: &Server) -> Command {
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let Ok(command) = server._engine.kept.lock().unwrap()[0].0.try_recv() {
+                return command;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the worker gets a command")
+}
+
+#[tokio::test]
+async fn a_desktop_that_falls_silent_lets_go_of_presence_and_typing() {
+    let config = ListenerConfig {
+        idle: Duration::from_millis(300),
+        handshake: HANDSHAKE_TIMEOUT,
+    };
+    let server = Server::with(config, Arc::new(Fixture)).await;
+    let (mut silent, _) = server.connect(paired()).await.unwrap();
+    for (id, action) in [
+        (1, Action::SetOnline(true)),
+        (
+            2,
+            Action::Composing {
+                chat: "fixture-chat".into(),
+                composing: true,
+            },
+        ),
+    ] {
+        send(
+            &mut silent,
+            Frame::Request(Request {
+                id: RequestId(id),
+                account: Some(crate::remote::wire::RemoteAccountId("1".into())),
+                body: RequestBody::Action(action),
+            }),
+        )
+        .await;
+    }
+    assert!(matches!(
+        worker_command(&server).await,
+        Command::SetOnline(true)
+    ));
+    assert!(matches!(
+        worker_command(&server).await,
+        Command::Composing {
+            composing: true,
+            ..
+        }
+    ));
+
+    // The desktop's socket stays open but it says nothing more, as a
+    // machine that froze or slept would: once the idle timeout passes the
+    // server lets it go, and the account stops typing and goes offline.
+    let started = tokio::time::Instant::now();
+    assert!(matches!(
+        worker_command(&server).await,
+        Command::Composing {
+            composing: false,
+            ..
+        }
+    ));
+    assert!(started.elapsed() >= Duration::from_millis(200));
+    assert!(matches!(
+        worker_command(&server).await,
+        Command::SetOnline(false)
+    ));
+    assert_eq!(closed(&mut silent).await, TransportError::Closed);
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn an_oversized_message_closes_the_connection() {
     let server = Server::start().await;

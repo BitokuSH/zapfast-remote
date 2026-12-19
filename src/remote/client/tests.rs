@@ -417,6 +417,69 @@ fn the_link_reconnects_after_a_drop_and_events_continue() {
     let _ = states.borrow_and_update();
 }
 
+/// The presence and typing commands account `account`'s worker got so far.
+fn presence_heard(server: &Server, account: &str) -> Vec<String> {
+    server
+        .commands(account)
+        .into_iter()
+        .filter(|command| matches!(command, Command::SetOnline(_) | Command::Composing { .. }))
+        .map(|command| format!("{command:?}"))
+        .collect()
+}
+
+#[test]
+fn two_desktops_typing_show_one_indicator_until_the_last_one_goes() {
+    let server = Server::start(&["1"]);
+    let folders = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (first_link, first) = desktop(&server, folders.0.path());
+    let (second_link, second) = desktop(&server, folders.1.path());
+    for backend in [&first, &second] {
+        backend.send(Command::SetOnline(true));
+        backend.send(Command::Composing {
+            chat: CHAT.into(),
+            composing: true,
+        });
+    }
+    server.command("1", |command| matches!(command, Command::SetOnline(true)));
+    server.command("1", |command| {
+        matches!(
+            command,
+            Command::Composing {
+                composing: true,
+                ..
+            }
+        )
+    });
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        presence_heard(&server, "1"),
+        Vec::<String>::new(),
+        "the second desktop's presence and typing add nothing"
+    );
+
+    // The first desktop goes: the second still holds both.
+    drop(first);
+    drop(first_link);
+    std::thread::sleep(QUIET);
+    assert_eq!(presence_heard(&server, "1"), Vec::<String>::new());
+
+    // The last one goes without a word: the chat pauses, then the account
+    // goes offline.
+    drop(second);
+    drop(second_link);
+    let paused = server.command("1", |command| {
+        matches!(command, Command::Composing { .. } | Command::SetOnline(_))
+    });
+    assert!(matches!(
+        paused,
+        Command::Composing {
+            ref chat,
+            composing: false
+        } if chat == CHAT
+    ));
+    server.command("1", |command| matches!(command, Command::SetOnline(false)));
+}
+
 #[test]
 fn a_revoked_device_stops_for_good() {
     let server = Server::start(&["1"]);

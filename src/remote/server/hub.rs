@@ -21,10 +21,14 @@
 //! the worker's `StateReplay` answers that connection only, its link state
 //! without the QR code unless the connection is the one linking.
 //!
-//! Presence: the worker is told the account is online while any connection
-//! last said so, and offline once none does or the last such connection
-//! goes away, so the server never holds an account online on its own
-//! (ADR-006). Heartbeats, typing and the rest of Phase 4 build on this.
+//! Presence and typing ([`presence`](super::presence), ADR-006): the worker
+//! is told the account is online while any connection last said so, and
+//! offline once none does or the last such connection goes away; it is told
+//! someone types in a chat when the first connection starts there, and
+//! "paused" when the last one stops or goes away. A connection goes away
+//! when it closes and when it falls silent past the transport's heartbeat
+//! timeout, which ends its task as a close does. The server never holds an
+//! account online, or types, on its own.
 //!
 //! Files (ADR-008): a blob a client fetches streams from a task of its own
 //! into the connection's blob queue, which its task sends only when no
@@ -51,6 +55,7 @@ use super::blobs::{self, BLOB_QUEUE, BLOB_STALL, FetchEnd, MAX_FETCHES};
 use super::data::DataDir;
 use super::engine::Engine;
 use super::files::Published;
+use super::presence::Presence;
 use super::routes::{Route, Routed, Routes};
 use super::uploads::{UploadLimits, UploadStore, Written, remove_dirs};
 use crate::backend::{Backend, Command, Event, LinkStatus, Waker};
@@ -345,10 +350,8 @@ struct Slot {
     /// The connection linking the account, which alone hears its QR code,
     /// pair code and the phone being paired.
     linking: Option<ConnectionId>,
-    /// Each connection's last `SetOnline`.
-    online: HashMap<ConnectionId, bool>,
-    /// What the worker was last told.
-    told_online: bool,
+    /// Each connection's presence and typing.
+    presence: Presence,
     /// Whether a `RemoveAccount` is in flight.
     removing: bool,
 }
@@ -370,19 +373,15 @@ impl Slot {
             backend,
             link: None,
             linking: None,
-            online: HashMap::new(),
-            told_online: false,
+            presence: Presence::default(),
             removing: false,
         }
     }
 
-    /// Tells the worker whether any connection wants the account online,
-    /// when that changed.
-    fn update_presence(&mut self) {
-        let wanted = self.online.values().any(|online| *online);
-        if wanted != self.told_online {
-            self.told_online = wanted;
-            self.backend.send(Command::SetOnline(wanted));
+    /// Tells the worker what a change of presence or typing changed.
+    fn tell(&mut self, commands: impl IntoIterator<Item = Command>) {
+        for command in commands {
+            self.backend.send(command);
         }
     }
 }
@@ -704,8 +703,8 @@ impl Hub {
             if slot.linking == Some(connection) {
                 slot.linking = None;
             }
-            slot.online.remove(&connection);
-            slot.update_presence();
+            let commands = slot.presence.forget(connection);
+            slot.tell(commands);
         }
     }
 
@@ -846,8 +845,12 @@ impl Hub {
         };
         match converted.value {
             Command::SetOnline(online) => {
-                slot.online.insert(connection, online);
-                slot.update_presence();
+                let command = slot.presence.set_online(connection, online);
+                slot.tell(command);
+            }
+            Command::Composing { chat, composing } => {
+                let command = slot.presence.composing(connection, chat, composing);
+                slot.tell(command);
             }
             Command::RemoveAccount => {
                 slot.removing = true;

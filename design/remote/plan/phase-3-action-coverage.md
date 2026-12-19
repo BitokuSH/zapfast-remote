@@ -34,8 +34,8 @@ ZAPFAST_BLESS_COVERAGE=1 cargo test --release --locked --lib remote::coverage
 
 | Coverage | Actions |
 | --- | --- |
-| End to end | 16 |
-| Round trip only | 58 |
+| End to end | 17 |
+| Round trip only | 57 |
 | Known gap | 12 |
 | All | 86 |
 
@@ -72,7 +72,7 @@ ZAPFAST_BLESS_COVERAGE=1 cargo test --release --locked --lib remote::coverage
 | `EnsureChat` | Round trip only | Converted to a request and back with the client's and the server's files. |
 | `SaveDraft` | End to end | `client/tests/desktops.rs` |
 | `SetOnline` | End to end | `client/tests.rs` |
-| `Composing` | Round trip only | Converted to a request and back with the client's and the server's files. |
+| `Composing` | End to end | `client/tests.rs` |
 | `MarkRead` | End to end | `client/tests/desktops.rs` |
 | `MarkUnread` | End to end | `client/tests/desktops.rs` |
 | `MarkPlayed` | Round trip only | Converted to a request and back with the client's and the server's files. |

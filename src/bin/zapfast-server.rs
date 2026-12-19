@@ -402,4 +402,14 @@ mod tests {
         assert!(flag_value(&os(&["--address"]), ADDRESS_FLAG).is_err());
         assert_eq!(flag_value(&os(&[]), ADDRESS_FLAG).unwrap(), None);
     }
+
+    /// Presence and typing come only from the people at the desktops
+    /// (ADR-006, FR-R6): no command or flag of the server may set them.
+    #[test]
+    fn no_command_sets_presence_or_typing() {
+        let usage = USAGE.to_lowercase();
+        for word in ["online", "presence", "available", "typing", "composing"] {
+            assert!(!usage.contains(word), "the usage offers {word}");
+        }
+    }
 }
