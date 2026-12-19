@@ -86,6 +86,65 @@ built and tested.
 - Removing a remote account from a client forgets it locally; removing it
   from the server is a separate, explicit action.
 
+#### Step 3.2 outcome
+
+The roster, the paired servers and the window's account actions are in
+place; nothing new is drawn yet (step 3.3). Default, all-features, server
+and `gui,remote` builds pass clippy with `-D warnings` and their tests on
+Linux (2,905, 3,087, 1,325 and 2,284 library tests); `cargo doc` passes
+with `-D warnings`; the default `cargo tree -e normal` still lists 829
+lines and `Cargo.lock` is unchanged. Only Linux was built and tested.
+
+- Roster: `accounts.json` gains `remote`, a map from account id to
+  `RemoteAccountRef { server, account }` (this computer's id for the
+  server, the server's number for the account). Both kinds share
+  `next_id`, so an `AccountId` stays unique; a server account listed twice
+  keeps its first entry. The map is skipped while empty, so an upstream
+  roster loads as all-local and saves unchanged. `paths.rs` moves nothing
+  into `accounts/1/` when account 1 is remote.
+- Servers: `remote::client::servers` keeps a `ServerRegistry` (id `s1`,
+  `s2`, ..., name, address, fingerprint) in `config/servers.json`, with no
+  key in it, and a `CredentialStore` seam for each server's device id and
+  key (`MemoryCredentials` for now). `ServerLinks` opens a server's
+  `RemoteLink` with its first account and reuses it for the others.
+  `Debug` shows no address or key.
+- Opening: `Account::open` (`src/account/remote.rs`) opens an account as
+  the roster places it. A remote account's folders get only this
+  computer's files (its window settings now, the media cache from 3.4);
+  no worker runs for it, so no `session.db` or `archive.db` is made. A
+  build without `remote`, or a computer without the server's pairing,
+  keeps the account listed but detached. Until the keyring store of 3.3
+  no credentials exist at startup, so remote accounts open detached in
+  the real app.
+- Removing (`src/app/remote_accounts.rs`): `Action::RemoveAccount` on a
+  remote account forgets it here only (roster entry and folders, no
+  archive key lookup, nothing sent). `Action::UnlinkRemoteAccount` sends
+  the account's `RemoveAccount` request; every desktop forgets the
+  account on the `AccountRemoved` broadcast. A server's last account gives
+  way to a new local one. `Action::AddRemoteAccount` adds a server
+  account or shows it if listed. Startup no longer sends this computer's
+  "Keep chats archived" to a server's account.
+- Initial state: `Command::ReplayState` (Query) makes the worker emit its
+  startup events (profile, link, link previews, contacts, chats, labels,
+  communities, drafts, sync state, blocklist) through `emit`, so privacy
+  recovery still withholds them, gathered into one `Event::StateReplay`
+  (Reply). The hub routes it to the asking connection only, strips the QR
+  code unless that connection is linking, and drops one nobody asked for.
+  The link asks when an account attaches and after every reconnect. The
+  window applies a replay's events in order.
+- `LoadChat`, `LoadUntil` and `FetchOlder` work remotely as they are: the
+  pages arrive as `Messages` broadcasts, so every desktop of the account
+  receives pages one of them asked for and merges them; `Stars` goes to
+  the asker. Left as it is until the replica.
+
+Deferred: the keyring credential store, pairing and the server settings
+page, and the "Add account" choice are 3.3; adding an account on a server
+(`AddAccount`, `ListAccounts`, server-wide requests on the link) and
+cleaning up a server account left unlinked when its adding is cancelled
+come with them. Leaving the server from a desktop does not unpair it.
+An older build that reads a roster with remote entries treats them as
+local accounts.
+
 ### 3.3 Server settings UI (FR-C1 to C3)
 
 - Settings > Servers: paste a secret, name this device, see connection state,
