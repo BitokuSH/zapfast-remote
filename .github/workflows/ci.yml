@@ -76,13 +76,23 @@ jobs:
         run: |
           mbx check --locked --features remote
           mbx check --locked --features remote,server --all-targets
-      # The server as it ships: no window, no devices, no OS keyring. The
-      # remote-only client (gui,remote without the engine) follows in Phase 3.
+      # The server as it ships: no window, no devices, no OS keyring.
       - name: Server build (no gui)
         run: |
           mbx check --locked --no-default-features --features server --all-targets
           mbx clippy --locked --no-default-features --features server --all-targets -- -D warnings
           mbx test --locked --no-default-features --features server --all-targets
+      # The remote-only client: the window without the engine, so neither
+      # whatsapp-rust nor wacore is compiled in.
+      - name: Remote-only client build (no engine)
+        run: |
+          mbx check --locked --no-default-features --features gui,remote --all-targets
+          mbx clippy --locked --no-default-features --features gui,remote --all-targets -- -D warnings
+          mbx test --locked --no-default-features --features gui,remote --all-targets
+          if cargo tree --locked --no-default-features --features gui,remote -e normal --prefix none | grep -E '^(whatsapp-rust|wacore)'; then
+            echo "the remote-only client must not build the engine" >&2
+            exit 1
+          fi
 
   test:
     name: test (${{ matrix.os }})
