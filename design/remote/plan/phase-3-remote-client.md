@@ -374,6 +374,106 @@ than per-account banners in the account switcher.
 - Integration tests: two `Backend::remote` handles on one loopback server see
   each other's sends, edits, reactions and deletions.
 
+#### Step 3.6 outcome
+
+The demo has a server account served through the Phase 2 hub in the same
+process, and two desktops on one loopback server see each other's changes.
+Every Action is either covered end to end, round-tripped through the wire,
+or on the written list of known gaps
+([phase-3-action-coverage.md](phase-3-action-coverage.md)). Default,
+all-features, server and `gui,remote` builds pass clippy with `-D
+warnings` and their tests on Linux (2,906, 3,146, 1,329 and 2,316 library
+tests), all under the release profile, so debug assertions did not run;
+`cargo doc` passes with `-D warnings`, as do the review-evidence and
+dependency-source checks. The new two-desktop, demo and coverage tests
+passed eight runs in a row.
+
+- Sample engine (`remote::server::sample`, test and demo builds only): an
+  `Engine` whose worker per account is a thread over a fixture account
+  (chats, text messages, contacts, our name). It answers `ReplayState`,
+  `LoadChat`, `FetchOlder` (nothing older), `SendText`, `EditText`,
+  `React`, `Revoke`, `DeleteLocal`, `MarkRead`, `MarkUnread`, `SaveDraft`,
+  `SetGroupName` and `ChangeGroupMember` with the events the worker emits
+  for them, and ignores the rest. An account with no fixture is a new one, unlinked, with
+  a fixture QR code. Nothing is logged.
+- Demo (`demo::remote`, built with `remote` and `server`, since the hub
+  needs the `server` feature and with it the engine): pages
+  `remote-account`, `remote-reconnecting`, `remote-stopped` and
+  `remote-linking`. The account on screen moves to a hub on a thread of its
+  own, running the sample engine over the demo's own sample account (text
+  messages only), and reaches it through `Backend::remote` over an
+  in-memory link (`remote::client::in_process`, which attaches the
+  transport to the hub as the listener would after the handshake; no TLS,
+  socket or device check). The window is emptied first, so its chat list
+  and open conversation are what the server replayed and paged. The hub
+  stops once the window lets go of the link. Linking asks the hub for a new
+  account (`AddAccount`), so the server's QR code reaches this desktop
+  only, as in the real flow. The reconnecting and stopped pages show those
+  states over the live link. `demo::remote` lays out each state alone, in
+  the light theme, with Settings and with other screens, wide and narrow,
+  and checks the chat list and conversation come from the server, a text
+  sent goes out and comes back as the server's broadcast, the banners and
+  the missing composer, and the QR code. A `gui,remote` build without
+  `server` has no hub, so these pages are not in it; its server pages
+  remain the fixtures of steps 3.3 and 3.5.
+- Two desktops (`remote::client::tests::desktops`): two links and two
+  `Backend::remote` handles for one account, against the hub behind its
+  real TLS listener on 127.0.0.1 with the sample engine. A send, an edit, a
+  reaction and its removal, a delete for everyone and a delete for me, read
+  and unread state, drafts (shared, last write wins, and replayed to a
+  third desktop that attaches later), a member removed from a group and a
+  group renamed each reach both desktops as broadcasts; the answer to the
+  member change reaches only the desktop that asked.
+- Coverage (`remote::coverage`): generated from the code, so it cannot
+  drift. An Action named in a test that drives `Backend::remote` against
+  the hub is end to end; every Action must be in the conversion tests'
+  `sample_commands`, which round-trips each one through the codec and JSON
+  with the client's and the server's file tables (that test already
+  iterated every Action of `classify::COMMANDS`, so no second one was
+  written); the known gaps are a list with reasons, and a test fails if one
+  of them becomes covered. The table also lists the Local commands a server
+  account passes over or answers "not yet". Rewritten with
+  `ZAPFAST_BLESS_COVERAGE=1`. Today: 16 Actions end to end, 58 round trip
+  only, 12 known gaps (sticker packs, GIFs, the profile and group picture
+  pickers, status media, and the seven call Actions of Phase 6), 86 in all.
+- `cargo tree --no-default-features --features gui,remote -e normal
+  --prefix none` lists no whatsapp-rust or wacore (688 unique lines; the
+  default build 829, the server build 481, as before), which is CI's check
+  in the quality job. `Cargo.lock` is unchanged.
+- Small edits outside the new modules: `Backend::recording_with_events`
+  is also built for the demo, `ServerLinks::insert_link` (test and demo)
+  lists a server with a link already open, `RemoteLink::start` gains the
+  in-process dialer beside the pinned one, the client tests' `Server`
+  takes any engine, and two demo hooks on `App` (its waker, and applying
+  the backends' events now).
+
+Deferred: the sample engine answers only the actions above, so other
+Actions stay round trip only until the maintainer's real-server pass; the
+demo's server account has text messages only, since the sample's files are
+the desktop's own.
+
+### Phase 3 outcome
+
+- A remote-only build links no whatsapp-rust: met. CI's quality job checks
+  `cargo tree` for the `gui,remote` build and fails on whatsapp-rust or
+  wacore; the same command passes locally.
+- Every command class Action has been exercised by a test or is on a
+  written list of known gaps: met, by the generated
+  [coverage table](phase-3-action-coverage.md).
+- On a real server, the maintainer can link, read, send text and media,
+  react, edit, delete, search, manage a group and post a status from two
+  desktops: needs the maintainer. Everything here runs against the hub with
+  stand-in engines; nothing in this phase talked to WhatsApp. The pass to
+  make: run `zapfast-server`, pair two desktops, add an account and link it
+  from one, then on both read a chat, send a text and a picture, react,
+  edit, delete for everyone and for me, search, rename a group and change a
+  member, and post a text and a picture status, each showing on the other
+  desktop.
+- Platforms: only Linux was built and tested, under the release profile
+  (so debug assertions did not run here). Windows and macOS were neither
+  built nor run in this phase; CI's test matrix builds and tests them where
+  it runs.
+
 ## Exit criteria
 
 - A remote-only build links no whatsapp-rust (checked with `cargo tree`).
