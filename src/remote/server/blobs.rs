@@ -27,7 +27,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 
 use crate::paths::AccountDirs;
-use crate::remote::codec::{BLOB_CHUNK, BlobChunk, Message};
+use crate::remote::codec::{BLOB_CHUNK, BlobChunk, Message, plain_extension};
 use crate::remote::wire::RequestFailure;
 
 /// How many chunks wait for a connection, from all its downloads.
@@ -88,6 +88,13 @@ async fn open_under(
     Ok((file, metadata.len()))
 }
 
+/// The extension a fetch's first chunk carries: the file's own, if it is
+/// plain ([`plain_extension`]).
+pub fn extension_of(path: &Path) -> Option<String> {
+    let extension = path.extension()?.to_str()?;
+    plain_extension(extension).then(|| extension.to_owned())
+}
+
 /// Streams the file at `path` as chunks of `stream` into `sink`, if it lies
 /// inside `roots`. An empty file is one empty chunk; a file that shrinks
 /// while it is read is gone.
@@ -99,6 +106,7 @@ pub async fn stream(
     stall: Duration,
 ) -> Result<(), FetchEnd> {
     let (mut file, total) = open_under(&path, &roots).await.map_err(FetchEnd::Failed)?;
+    let mut extension = extension_of(&path);
     let mut offset = 0u64;
     loop {
         let want = (total - offset).min(BLOB_CHUNK as u64) as usize;
@@ -116,6 +124,7 @@ pub async fn stream(
             stream,
             offset,
             total: Some(total),
+            extension: extension.take(),
             bytes,
         };
         offset += want as u64;

@@ -989,6 +989,7 @@ async fn garbage_on_the_link_is_a_codec_error() {
         stream: 1,
         offset: 0,
         total: None,
+        extension: None,
         bytes: vec![0; BLOB_CHUNK + 1],
     };
     assert!(matches!(

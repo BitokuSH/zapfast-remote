@@ -267,15 +267,20 @@ fn limits_are_enforced_before_parsing() {
         stream: 1,
         offset: 0,
         total: None,
+        extension: None,
         bytes: vec![0; BLOB_CHUNK + 1],
     };
     assert!(matches!(
         encode_blob(&chunk),
         Err(CodecError::ChunkTooLarge { .. })
     ));
+    // The longest extension and the largest numbers still fit the overhead.
     let max = BlobChunk {
+        stream: u64::MAX,
+        offset: u64::MAX,
+        total: Some(u64::MAX),
+        extension: Some("x".repeat(MAX_EXTENSION)),
         bytes: vec![7; BLOB_CHUNK],
-        ..chunk
     };
     let encoded = encode_blob(&max).unwrap();
     assert!(encoded.len() <= MAX_BLOB_MESSAGE);
@@ -302,6 +307,7 @@ fn truncated_and_trailing_data_are_refused() {
         stream: 1,
         offset: 0,
         total: Some(0),
+        extension: None,
         bytes: Vec::new(),
     })
     .unwrap();
@@ -328,6 +334,7 @@ fn errors_never_show_payloads() {
         stream: 1,
         offset: 0,
         total: None,
+        extension: None,
         bytes: b"private".to_vec(),
     };
     assert!(!format!("{chunk:?}").contains("private"));
@@ -371,6 +378,7 @@ fn the_reassembler_refuses_what_does_not_fit() {
         stream: 1,
         offset,
         total,
+        extension: None,
         bytes: vec![1; len],
     };
     let mut r = Reassembler::new(1, 100);
@@ -487,6 +495,7 @@ fn every_sample_survives_truncation_and_bit_flips() {
         stream: 3,
         offset: 70,
         total: Some(9000),
+        extension: None,
         bytes: vec![5; 500],
     };
     let encoded = encode_blob(&chunk).unwrap();

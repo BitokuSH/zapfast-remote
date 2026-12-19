@@ -91,8 +91,27 @@ pub struct BlobChunk {
     /// The file's length, once the sender knows it; every chunk after one
     /// that named it repeats it.
     pub total: Option<u64>,
+    /// The file's extension on the sender's disk, on a fetch's first chunk,
+    /// so the client's copy opens and decodes as the server's does. At most
+    /// [`MAX_EXTENSION`] bytes; never logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<String>,
     #[serde(with = "crate::remote::bytes")]
     pub bytes: Vec<u8>,
+}
+
+/// The longest extension a chunk carries.
+pub const MAX_EXTENSION: usize = 16;
+
+/// Whether `extension` may name a file's type on either side: short and
+/// plain (letters, digits, `-` and `_`), as the worker names its files, so
+/// it can never make a path climb or point elsewhere.
+pub fn plain_extension(extension: &str) -> bool {
+    !extension.is_empty()
+        && extension.len() <= MAX_EXTENSION
+        && extension
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 impl fmt::Debug for BlobChunk {
@@ -267,6 +286,7 @@ pub fn chunks(stream: u64, data: &[u8]) -> impl Iterator<Item = BlobChunk> + '_ 
             stream,
             offset: start as u64,
             total: Some(total),
+            extension: None,
             bytes: data[start..end].to_vec(),
         }
     })

@@ -187,6 +187,7 @@ async fn a_chunk_that_does_not_fit_discards_the_upload() {
             stream: upload.0,
             offset: 0,
             total,
+            extension: None,
             bytes: vec![0; 10 + extra],
         };
         assert!(
