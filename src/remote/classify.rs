@@ -244,6 +244,7 @@ classify! {
     Command::LoadStatuses => Query, "Reads the statuses; expiry pruning stays on the server.";
     Command::ForwardLimit { .. } => Query, "Reads the archived raw messages' forward counts.";
     Command::WatchReceipts(..) => Query, "Per client: it rereads the receipts after each change it applies.";
+    Command::WatchReceiptsOf(..) => Internal, "The server hub's union of its desktops' WatchReceipts; never from a window.";
     Command::RecentStickers => Query, "Reads the picker's stickers; the download of missing ones splits off as an action.";
     Command::ReplayState => Query, "The account's startup state for a window that attaches; from the replica once it exists.";
 

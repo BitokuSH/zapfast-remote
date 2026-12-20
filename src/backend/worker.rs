@@ -1294,7 +1294,7 @@ pub async fn run(
         interactive_sending: HashMap::new(),
         awaiting_ack: HashMap::new(),
         send_turns: HashMap::new(),
-        receipts_watch: None,
+        receipts_watch: Vec::new(),
         receipts_pruned: Instant::now(),
         early: Default::default(),
         link_watch: Default::default(),
@@ -1765,8 +1765,9 @@ struct Worker {
     awaiting_ack: HashMap<String, AwaitingAck>,
     /// Per chat, resolved when the attachment queued last has gone out.
     send_turns: HashMap<ChatId, oneshot::Receiver<()>>,
-    /// The group message whose "Message info" is open.
-    receipts_watch: Option<(ChatId, String)>,
+    /// The group message whose "Message info" is open (a server's worker
+    /// follows every message its desktops have open).
+    receipts_watch: Vec<(ChatId, String)>,
     /// When receipts that never found their message were last dropped.
     receipts_pruned: Instant,
     /// The phone's reads and reactions waiting for their message.
@@ -4043,7 +4044,7 @@ impl Worker {
                 self.emit_chat(&mapped);
             }
         }
-        if self.receipts_watch.is_some() {
+        if !self.receipts_watch.is_empty() {
             self.emit_receipts();
         }
     }
@@ -5540,7 +5541,7 @@ impl Worker {
                     Err(error) => log::warn!("could not file a group receipt: {error}"),
                 }
                 if self.watching_receipts(&chat, id) {
-                    self.emit_receipts();
+                    self.emit_receipts_of(&chat, id);
                 }
             }
             self.emit_chat(&chat);
@@ -5600,16 +5601,21 @@ impl Worker {
 
     fn watching_receipts(&self, chat: &str, id: &str) -> bool {
         self.receipts_watch
-            .as_ref()
-            .is_some_and(|(watched, message)| watched == chat && message == id)
+            .iter()
+            .any(|(watched, message)| watched == chat && message == id)
     }
 
-    /// Sends the followed message's receipts, with privacy ids resolved as far
-    /// as they are known.
+    /// Sends the followed messages' receipts.
     fn emit_receipts(&self) {
-        let Some((chat, message)) = self.receipts_watch.clone() else {
-            return;
-        };
+        for (chat, message) in &self.receipts_watch {
+            self.emit_receipts_of(chat, message);
+        }
+    }
+
+    /// Sends one message's receipts, with privacy ids resolved as far as
+    /// they are known.
+    fn emit_receipts_of(&self, chat: &str, message: &str) {
+        let (chat, message) = (chat.to_owned(), message.to_owned());
         let recipients = match self.archive.receipts(&chat, &message) {
             Ok(recipients) => recipients,
             Err(error) => {
@@ -5673,7 +5679,7 @@ impl Worker {
                 Err(error) => log::warn!("could not apply early group receipts: {error}"),
             }
             if self.watching_receipts(chat, id) {
-                self.emit_receipts();
+                self.emit_receipts_of(chat, id);
             }
             return;
         }
@@ -8165,6 +8171,10 @@ impl Worker {
                 Err(error) => self.emit(Event::Error(error.to_string())),
             },
             Command::WatchReceipts(watch) => {
+                self.receipts_watch = watch.into_iter().collect();
+                self.emit_receipts();
+            }
+            Command::WatchReceiptsOf(watch) => {
                 self.receipts_watch = watch;
                 self.emit_receipts();
             }
@@ -22706,7 +22716,7 @@ mod receipt_tests {
             interactive_sending: HashMap::new(),
             awaiting_ack: HashMap::new(),
             send_turns: HashMap::new(),
-            receipts_watch: None,
+            receipts_watch: Vec::new(),
             receipts_pruned: Instant::now(),
             early: Default::default(),
             link_watch: Default::default(),
@@ -23233,6 +23243,51 @@ mod receipt_tests {
                 .any(|event| matches!(event, Event::Receipts(_))),
             "a closed dialog is not followed"
         );
+    }
+
+    /// A server's worker follows every message its desktops have open: each
+    /// is read when the list changes, and a receipt rereads only its own.
+    #[tokio::test]
+    async fn a_servers_worker_follows_several_messages_receipts() {
+        let (mut worker, events, _inbox, _wa) = worker();
+        let group = "123-456@g.us";
+        let now = crate::util::now();
+        worker.archive.ensure_chat(group, "Group").unwrap();
+        worker
+            .archive
+            .set_group_info(group, None, &[ME.into(), PEER.into()], false)
+            .unwrap();
+        for id in ["first", "second"] {
+            let (message, info) = sent_elsewhere(group, id, now);
+            worker.ingest(&message, &info);
+        }
+        let followed = |events: &std::sync::mpsc::Receiver<Event>| {
+            events
+                .try_iter()
+                .filter_map(|event| match event {
+                    Event::Receipts(receipts) => Some(receipts.message),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        followed(&events);
+        worker
+            .handle_command(Command::WatchReceiptsOf(vec![
+                (group.into(), "first".into()),
+                (group.into(), "second".into()),
+            ]))
+            .await;
+        assert_eq!(followed(&events), ["first", "second"]);
+        let mut read = receipt(group, &["second"], ReceiptType::Read);
+        read.source.sender = PEER.parse().unwrap();
+        read.source.is_group = true;
+        worker.on_receipt(&read);
+        assert_eq!(followed(&events), ["second"]);
+        worker
+            .handle_command(Command::WatchReceiptsOf(Vec::new()))
+            .await;
+        worker.on_receipt(&read);
+        assert!(followed(&events).is_empty());
     }
 
     #[test]

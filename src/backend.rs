@@ -311,6 +311,10 @@ pub enum Command {
     /// Follows one of our group messages' receipts while "Message info" is
     /// open, or stops following with `None`.
     WatchReceipts(Option<(ChatId, String)>),
+    /// Follows several messages' receipts at once, or none: a server's hub
+    /// (remote mode) asks for the messages its desktops' `WatchReceipts`
+    /// follow between them.
+    WatchReceiptsOf(Vec<(ChatId, String)>),
     /// Result of a private read-state update to the other linked devices.
     ReadSyncFinished {
         chat: ChatId,

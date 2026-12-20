@@ -44,8 +44,8 @@ How the classes were decided:
 | Command Action | 86 |
 | Command Query | 14 |
 | Command Local | 52 |
-| Command Internal | 78 |
-| Commands | 230 |
+| Command Internal | 79 |
+| Commands | 231 |
 | Event Broadcast | 43 |
 | Event Reply | 33 |
 | Event Local | 25 |
@@ -153,6 +153,7 @@ How the classes were decided:
 | `LoadStatuses` | Query | Reads the statuses; expiry pruning stays on the server. |  |
 | `ForwardLimit` | Query | Reads the archived raw messages' forward counts. |  |
 | `WatchReceipts` | Query | Per client: it rereads the receipts after each change it applies. |  |
+| `WatchReceiptsOf` | Internal | The server hub's union of its desktops' WatchReceipts; never from a window. |  |
 | `RecentStickers` | Query | Reads the picker's stickers; the download of missing ones splits off as an action. |  |
 | `ReplayState` | Query | The account's startup state for a window that attaches; from the replica once it exists. |  |
 | `PickFiles` | Local | File picker. |  |
