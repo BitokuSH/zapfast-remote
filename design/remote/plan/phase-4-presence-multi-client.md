@@ -86,6 +86,59 @@ added the tests.
 - `WatchReceipts` becomes per connection: the hub tracks which message each
   client is watching and unions the interest.
 
+#### Step 4.2 outcome
+
+- Already there: `MarkRead`, `MarkUnread`, `MarkPlayed` and
+  `MarkStatusViewed` are client Actions (`classify.rs`), and nothing on
+  the server makes one: the hub passes a connection's request to the worker
+  as it came and has no other path to these commands, the sample engine
+  answers them, and the worker never sends them to itself. The window's
+  gates are upstream's and do not look at where an account lives: a chat is
+  marked read only with the window focused, not hidden, not locked
+  (`window_focused` stays false behind the app lock) and the chat on
+  screen, and events of an account out of sight are applied with
+  `events_hidden`, which sends nothing. The broadcast part was already
+  there too: the worker answers a read with `ChatUpdated` (unread 0),
+  which every connection hears, and upstream's `handle_chat_updated`
+  clears the notification of a chat whose update says it is read, the same
+  path a read on the phone takes. Nothing in the window needed changing.
+- Built: per-connection receipts. The worker followed one message
+  (`receipts_watch`), so a second desktop opening "Message info" took the
+  slot from the first, and replies went to whichever asked last. The worker
+  now keeps a list (a minimal mechanical change: the field became a `Vec`,
+  a filed receipt rereads only its own message, and the window's
+  `WatchReceipts(Option<..>)` replaces the list with at most one entry, so
+  upstream's behaviour is unchanged), and a new
+  `Command::WatchReceiptsOf(Vec<..>)`, classified Internal, lets the hub
+  hand it the union. `remote::server::receipts::ReceiptWatches` keeps each
+  connection's watched message; a connection starting to watch always has
+  the worker reread (so a second watcher of the same message hears the
+  current receipts at once), stopping, closing or being dropped tells the
+  worker only when the union changed, and each `Receipts` goes, as
+  `Unrequested`, to the connections watching that message and no others.
+  `Unrequested` rather than a reply to the `WatchReceipts` request: a
+  "Message info" left open past the client's request memory (ten minutes)
+  would otherwise stop updating. `routes.rs` no longer routes receipts.
+- Built: the client remembers each account's watched message and sends it
+  again after a reconnect, as it does `SetOnline`, since the hub drops the
+  interest with the connection and the window does not ask twice.
+- Tests: `server/receipts.rs` (the union, 2), `server/tests/receipts.rs`
+  (the hub: each connection hears only its message, a stop and a close drop
+  the interest, the hub makes no read, played or viewed mark and passes a
+  desktop's own on), the worker's
+  `a_servers_worker_follows_several_messages_receipts`,
+  `client/tests.rs::each_desktop_follows_its_own_receipts_across_a_reconnect`
+  (two `Backend::remote` desktops over TLS), and
+  `app/remote_desktops.rs`: whole windows with their own links to one hub
+  in process, whose sample engine now records the commands it handled and
+  lets a test emit what WhatsApp would bring.
+  `a_read_on_one_desktop_clears_the_others_badges_and_notifications` has
+  three desktops away from a chat (one on the chat list, one on the chat
+  with its window unfocused, one showing another account): all three
+  notify, none marks the chat read; the first opens the chat, and the other
+  two clear their unread count and take back their notification, with
+  exactly one `MarkRead` reaching the worker.
+
 ### 4.3 Typing and recording
 
 - `Composing` is tracked per connection; the hub sends "paused" for a chat
@@ -136,11 +189,78 @@ added the tests.
 - Shared state, synced through the archive: drafts, stars, labels, mute,
   archive, pin, lock, favourites.
 
+#### Step 4.4 outcome
+
+- Notifications: nothing to build. `Event::Incoming` is a broadcast, and
+  each window runs upstream's `maybe_notify` on it, which does not look at
+  where the account lives. The tests above show a remote account's desktop
+  notifying when its reader is away (on another chat or the list, window
+  unfocused or hidden, or the account out of sight, which notifies as
+  upstream does) and not while its window is in use on that chat.
+- The deliberate list, checked against the code. "Shared" means the
+  change is an Action the server's worker files, whose result reaches every
+  desktop as a broadcast; "per client" means it never leaves the desktop.
+
+| State | Where | How | Status |
+| --- | --- | --- | --- |
+| App lock | Per client | Settings, `app_lock` | As intended |
+| Window, theme, wallpaper colour | Per client | Settings | As intended |
+| Wallpaper image | Per client | `PickWallpaperImage` (Local), a local copy | As intended |
+| Device preferences | Per client | `SetPreferredDevices` (Local) | As intended; calls are Phase 6 |
+| Download folder | Per client | `SetDownloadFolder` (Local) | As intended |
+| Notification sounds | Per client | Settings, `PickNotificationSound` (Local) | As intended |
+| A chat's own sound | Per client | `SetChatSound` (Local) | Gap: not available yet on a server account (Phase 3 coverage) |
+| Local sticker packs | Per client | `CreateStickerPack` and others (Local) | Gap: not available yet on a server account |
+| Chat export | Per client | `ExportChat` (Local) | Gap: needs the replica (Phase 5) |
+| Link previews | Per client | `FetchLinkPreview` (Local) | Gap: passed over on a server account |
+| GIF search | Per client | `SearchGifs` (Local) | Gap: not available yet on a server account |
+| Global voice speed | Per client | Settings `voice_speed` | As intended |
+| Read receipts switch | Account | Settings, overridden by the account's privacy broadcast | As upstream |
+| Drafts | Shared | `SaveDraft`, `Event::Drafts` | Shared, tested end to end |
+| Stars | Shared | `SetStar`, `Event::StarChanged` | Shared (worker emits a broadcast); round trip tested only |
+| Labels | Shared | `CreateLabel`, `UpdateLabel`, `DeleteLabel`, `SetChatLabels`; `Event::Labels`, `ChatUpdated` | Shared; round trip tested only |
+| Mute | Shared | `SetMuted`, `ChatUpdated` | Shared; round trip tested only |
+| Archive | Shared | `SetArchived`, `ChatUpdated` | Shared; round trip tested only |
+| Pin | Shared | `SetPinned`, `ChatUpdated` | Shared; round trip tested only |
+| Lock | Shared | `SetLocked`, `ChatUpdated` | Shared; round trip tested only |
+| Favourites | Shared | `SetFavorite`, `ChatUpdated` | Shared; round trip tested only |
+| A chat's voice speed | Shared | `SetChatVoiceSpeed`, an archive column, `ChatUpdated` | Shared; round trip tested only |
+| Disappearing timer | Shared | `SetDisappearingTimer`, `TimerSaving`, `ChatUpdated` | Shared; round trip tested only |
+| Keep chats archived | Split | `SetKeepChatsArchived` sets the server worker's flag; the switch is the desktop's process-wide `Settings` | Gap, below |
+| Read state | Shared | `MarkRead`, `MarkUnread`, `ChatUpdated` | Shared, tested end to end (4.2) |
+
+- Gap not fixed, too large for this step: **Keep chats archived**. The
+  switch lives in each desktop's process-wide settings, and on a server
+  account it only sends `SetKeepChatsArchived`, which sets a flag in the
+  server worker's memory. The phone's own synced setting wins whenever
+  the archive has it; without it, the last desktop to change the switch
+  wins, other desktops' switches show their own last choice, and a
+  restarted server falls back to the worker's default (on) until a desktop
+  changes it again. Sharing it needs the value kept per account on the
+  server and a broadcast the switch reads, which is a settings change for
+  the maintainer. The docs say how it behaves today.
+- No small gap needed a fix: every shared item already goes through an
+  Action whose result is a broadcast. Most are covered only by the wire
+  round trip; the sample engine answers drafts and read state, the two
+  that matter most across desktops.
+
 ### 4.5 Active-chat hints (only if needed)
 
 - If two clients fight over read state in practice (one focused, one hidden),
   add nothing: hidden clients already send no receipts. This step exists to
   record that the case was tested.
+
+#### Step 4.5 outcome
+
+Tested, and nothing was added.
+`app/remote_desktops.rs::a_focused_desktop_reads_and_a_hidden_one_on_the_same_chat_follows`
+runs two windows on the same chat of one server account, one focused and
+one hidden, through three incoming messages: each time the focused one
+reads at once (one `MarkRead` per message reaches the worker) and shows no
+notification, and the hidden one notifies, sends nothing, and clears its
+count and takes back its notification when the read arrives. There is no
+fight to arbitrate: a hidden window never sends a read, so no hint about
+the active chat is needed.
 
 ## Tests
 
@@ -157,3 +277,34 @@ added the tests.
 - Success criteria 1 and 2 of the requirements are demonstrated.
 - The list of per-client and shared state above is confirmed by the
   maintainer.
+
+## Phase 4 outcome
+
+Exit criteria:
+
+- Success criterion 1 (a message read on one desktop is read on the other
+  within a second): demonstrated in process. A read on one window reaches
+  the others as the chat's update, which clears their count and takes back
+  their notification (`app/remote_desktops.rs`, the hub in process with the
+  sample engine; the client tests over TLS on 127.0.0.1). Two desktops on
+  different networks against a server on a VPS were not run.
+- Success criterion 2 (with no desktop for a day the account showed as
+  available for none of it): the hub never makes the account online,
+  typing or read on its own, which the tests check at every level, but the
+  24 hour soak on a real account with no client is the maintainer's.
+- The per-client and shared list (4.4) is written down and checked against
+  the code; it needs the maintainer's confirmation, with the one split
+  item, Keep chats archived.
+
+For the maintainer:
+
+- Run the 24 hour soak: a real account on a server with no desktop
+  attached; the phone should show the linked device never online, and push
+  notifications should reach the phone normally.
+- Confirm the per-client and shared table in step 4.4, and decide whether
+  Keep chats archived becomes a per-account setting kept on the server.
+- Decide on the client's send timeout on slow links (step 4.1): a single
+  frame that takes more than the 30 second idle timeout to go out (a 256
+  KiB blob chunk below about 70 kbit/s) drops the connection, which then
+  reconnects. Smaller blob chunks or a longer timeout for blob sends would
+  avoid it.

@@ -25,6 +25,31 @@ desktops is in use. A desktop that closes, crashes or stops answering for 30
 seconds no longer counts, and stops showing you as typing. When several
 desktops type in one chat, the other person sees one typing indicator.
 
+## Several desktops
+
+Each desktop decides for itself whether to show a notification, as a
+local account does: one whose window is in use on that chat shows none, and
+the others do, including desktops showing another account. A desktop marks
+a chat read only while its window is in use on that chat and not locked;
+one that is hidden, unfocused or showing another account never does. Once
+a chat is read on any desktop, or on your phone, every desktop clears its
+unread count and takes back its notification for that chat.
+
+Several desktops can have **Message info** open at once, on the same group
+message or on different ones; each sees that message's receipts update as
+they arrive.
+
+Shared through the server, so every desktop sees the same: drafts, starred
+messages, labels, muted, archived, pinned and locked chats, favourites, a
+chat's voice message speed and its disappearing messages timer. Kept on each
+desktop: the app lock, the window, theme and wallpaper, notification sounds,
+audio and video devices and the download folder. A chat's own notification
+sound, sticker packs you make, chat export, link previews and GIF search
+will also stay on each desktop, but are not available yet for an account
+on a server. **Keep chats archived** follows your phone's setting once the
+phone has shared it; until then any desktop changes it for the server, but
+each desktop's switch shows only what was last chosen on it.
+
 ## Running the server
 
 The server is `zapfast-server`, built from this repository with
