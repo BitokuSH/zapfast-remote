@@ -30,6 +30,13 @@
 //! timeout, which ends its task as a close does. The server never holds an
 //! account online, or types, on its own.
 //!
+//! Receipts ([`receipts`](super::receipts)): each connection follows at most
+//! one message's receipts (`WatchReceipts`); the worker follows the union
+//! of them, and each `Receipts` it emits goes, as `Unrequested`, to the
+//! connections following that message and no others. Read, played and
+//! viewed marks come only from a connection's request: the hub never makes
+//! one.
+//!
 //! Files (ADR-008): a blob a client fetches streams from a task of its own
 //! into the connection's blob queue, which its task sends only when no
 //! control frame waits ([`blobs`]); a file a client uploads is
@@ -56,6 +63,7 @@ use super::data::DataDir;
 use super::engine::Engine;
 use super::files::Published;
 use super::presence::Presence;
+use super::receipts::ReceiptWatches;
 use super::routes::{Route, Routed, Routes};
 use super::uploads::{UploadLimits, UploadStore, Written, remove_dirs};
 use crate::backend::{Backend, Command, Event, LinkStatus, Waker};
@@ -352,6 +360,8 @@ struct Slot {
     linking: Option<ConnectionId>,
     /// Each connection's presence and typing.
     presence: Presence,
+    /// The message whose receipts each connection follows.
+    receipts: ReceiptWatches,
     /// Whether a `RemoveAccount` is in flight.
     removing: bool,
 }
@@ -374,6 +384,7 @@ impl Slot {
             link: None,
             linking: None,
             presence: Presence::default(),
+            receipts: ReceiptWatches::default(),
             removing: false,
         }
     }
@@ -705,6 +716,8 @@ impl Hub {
             }
             let commands = slot.presence.forget(connection);
             slot.tell(commands);
+            let command = slot.receipts.forget(connection);
+            slot.tell(command);
         }
     }
 
@@ -850,6 +863,10 @@ impl Hub {
             }
             Command::Composing { chat, composing } => {
                 let command = slot.presence.composing(connection, chat, composing);
+                slot.tell(command);
+            }
+            Command::WatchReceipts(watched) => {
+                let command = slot.receipts.watch(connection, watched);
                 slot.tell(command);
             }
             Command::RemoveAccount => {
@@ -1148,6 +1165,16 @@ impl Hub {
                 });
                 self.deliver_all(&frame);
             }
+            Outbound::Reply(ReplyBody::Receipts(receipts)) => {
+                let watchers = slot_watchers(&self.accounts, id, &receipts);
+                let frame = Frame::Unrequested(Unrequested {
+                    account: remote.clone(),
+                    body: ReplyBody::Receipts(receipts),
+                });
+                for connection in watchers {
+                    self.deliver(connection, frame.clone());
+                }
+            }
             Outbound::Reply(mut body) => {
                 let ended = match &body {
                     ReplyBody::UploadEnded { id } => Some(*id),
@@ -1294,6 +1321,19 @@ impl Hub {
 
 /// Deletes a stopped account's folders, then its archive key once its
 /// archive is gone, never before.
+/// The connections of account `id` following the message `receipts` are
+/// for.
+fn slot_watchers(
+    accounts: &HashMap<AccountId, Slot>,
+    id: &AccountId,
+    receipts: &crate::model::MessageReceipts,
+) -> Vec<ConnectionId> {
+    accounts
+        .get(id)
+        .map(|slot| slot.receipts.watchers(&receipts.chat, &receipts.message))
+        .unwrap_or_default()
+}
+
 fn delete_account(engine: &dyn Engine, dirs: &AccountDirs) -> Result<(), RemoveFailure> {
     let identity = engine.key_identity(dirs);
     let state = std::fs::remove_dir_all(&dirs.state)

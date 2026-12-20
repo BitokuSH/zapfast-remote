@@ -15,8 +15,8 @@
 //! - An upload's progress names a number the worker chose: its first report
 //!   is matched by chat to a `SendFiles` or `SendImage`, one per file, and
 //!   later reports and its end follow that number.
-//! - `Receipts` follows the account's one watched message (`WatchReceipts`),
-//!   so it goes to whichever connection asked last.
+//! - `Receipts` is not routed here: the hub sends it to the connections
+//!   following its message ([`receipts`](super::receipts)).
 //!
 //! What matches nothing: `Info` and `Error` go to every connection of the
 //! account as `Unrequested` (an archive or sync failure has no request); a
@@ -73,7 +73,6 @@ enum Family {
     ChatMedia,
     History,
     ForwardLimit,
-    Receipts,
     State,
     Interactive,
     PollCreated,
@@ -101,14 +100,6 @@ enum Key {
     Tag(Family, u64),
     /// The fields the reply repeats, joined by [`SEP`].
     Fields(Family, String),
-}
-
-impl Key {
-    fn family(&self) -> Family {
-        match self {
-            Self::Tag(family, _) | Self::Fields(family, _) => *family,
-        }
-    }
 }
 
 struct Pending {
@@ -245,15 +236,6 @@ impl Routes {
                     let mut values = vec![from_chat.as_str()];
                     values.extend(messages.iter().map(String::as_str));
                     keys.push((fields(Family::ForwardLimit, &values), None, 0));
-                }
-                QueryBody::WatchReceipts(watched) => {
-                    // The worker keeps one watched message per account.
-                    if let Some(waiting) = self.pending.get_mut(account) {
-                        waiting.retain(|pending| pending.key.family() != Family::Receipts);
-                    }
-                    if watched.is_some() {
-                        keys.push((fields(Family::Receipts, &[]), None, 0));
-                    }
                 }
                 QueryBody::ReplayState => {
                     keys.push((fields(Family::State, &[]), None, 0));
@@ -489,7 +471,8 @@ impl Routes {
                 values.extend(messages.iter().map(String::as_str));
                 self.by_key(account, &fields(Family::ForwardLimit, &values), true)
             }
-            ReplyBody::Receipts(_) => self.by_key(account, &fields(Family::Receipts, &[]), false),
+            // The hub sends receipts to their message's followers itself.
+            ReplyBody::Receipts(_) => Routed::Dropped,
             // The others have the state already: never to all.
             ReplyBody::StateReplay(_) => {
                 secret(self.by_key(account, &fields(Family::State, &[]), true))
@@ -778,25 +761,14 @@ mod tests {
     }
 
     #[test]
-    fn receipts_follow_the_last_watcher_until_it_stops() {
+    fn receipts_leave_nothing_waiting_and_are_not_routed_here() {
         let mut routes = Routes::default();
-        let watch = |watched: Option<(&str, &str)>| {
-            RequestBody::Query(QueryBody::WatchReceipts(
-                watched.map(|(chat, message)| (chat.into(), message.into())),
-            ))
-        };
-        let now = Instant::now();
-        routes.expect(&account(), route(1, 1), &mut watch(Some(("c", "m"))), now);
-        routes.expect(&account(), route(2, 1), &mut watch(Some(("c", "n"))), now);
-        let mut receipts = ReplyBody::Receipts(Default::default());
-        for _ in 0..2 {
-            assert_eq!(
-                routes.route(&account(), &mut receipts),
-                Routed::To(route(2, 1))
-            );
-        }
-        routes.expect(&account(), route(2, 2), &mut watch(None), now);
+        let mut watch =
+            RequestBody::Query(QueryBody::WatchReceipts(Some(("c".into(), "m".into()))));
+        routes.expect(&account(), route(1, 1), &mut watch, Instant::now());
         assert_eq!(routes.waiting(), 0);
+        let mut receipts = ReplyBody::Receipts(Default::default());
+        assert_eq!(routes.route(&account(), &mut receipts), Routed::Dropped);
     }
 
     #[test]

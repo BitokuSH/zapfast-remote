@@ -333,8 +333,9 @@ pub struct Reply {
 }
 
 /// A reply-class event raised with no request in flight, such as an archive
-/// or sync failure's `Error`; the server sends it to every connection of the
-/// account.
+/// or sync failure's `Error`, which the server sends to every connection of
+/// the account; and a followed message's `Receipts`, which it sends to the
+/// connections following that message (`WatchReceipts`) only.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Unrequested {
     pub account: RemoteAccountId,

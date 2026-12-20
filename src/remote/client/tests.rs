@@ -480,6 +480,69 @@ fn two_desktops_typing_show_one_indicator_until_the_last_one_goes() {
     server.command("1", |command| matches!(command, Command::SetOnline(false)));
 }
 
+fn group_receipts(message: &str) -> Event {
+    Event::Receipts(crate::model::MessageReceipts {
+        chat: "120363000000000042@g.us".into(),
+        message: message.into(),
+        recipients: Vec::new(),
+    })
+}
+
+fn receipts_for(message: &str) -> impl Fn(&Event) -> bool + '_ {
+    move |event| matches!(event, Event::Receipts(receipts) if receipts.message == message)
+}
+
+fn is_followed<'a>(wanted: &'a [&'a str]) -> impl Fn(&Command) -> bool + 'a {
+    move |command| {
+        matches!(command, Command::WatchReceiptsOf(list)
+            if list.iter().map(|(_, message)| message.as_str()).collect::<Vec<_>>() == wanted)
+    }
+}
+
+/// Two desktops with "Message info" open on different group messages each
+/// hear their own message's receipts, and follow them again after a
+/// reconnect without the window asking twice.
+#[test]
+fn each_desktop_follows_its_own_receipts_across_a_reconnect() {
+    let server = Server::start(&["1"]);
+    let folders = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (first_link, first) = desktop(&server, folders.0.path());
+    let (_second_link, second) = desktop(&server, folders.1.path());
+    let group = "120363000000000042@g.us";
+    first.send(Command::WatchReceipts(Some((group.into(), "m".into()))));
+    server.command("1", is_followed(&["m"]));
+    second.send(Command::WatchReceipts(Some((group.into(), "n".into()))));
+    server.command("1", is_followed(&["m", "n"]));
+
+    server.emit("1", group_receipts("m"));
+    event(&first, receipts_for("m"));
+    assert!(!hears(&second, receipts_for("m")));
+    server.emit("1", group_receipts("n"));
+    event(&second, receipts_for("n"));
+    assert!(!hears(&first, receipts_for("n")));
+
+    // Both connections drop: the hub lets go of both messages, and each
+    // link follows its window's message again once it is back.
+    server.drop_connections();
+    server.command("1", is_followed(&[]));
+    connected(&first_link);
+    wait_until("both desktops follow again", || {
+        server
+            .commands("1")
+            .iter()
+            .any(|command| matches!(command, Command::WatchReceiptsOf(list) if list.len() == 2))
+    });
+    server.emit("1", group_receipts("m"));
+    event(&first, receipts_for("m"));
+    assert!(!hears(&second, receipts_for("m")));
+
+    // Closing the dialog stops following.
+    first.send(Command::WatchReceipts(None));
+    server.command("1", is_followed(&["n"]));
+    server.emit("1", group_receipts("m"));
+    assert!(!hears(&first, receipts_for("m")));
+}
+
 #[test]
 fn a_revoked_device_stops_for_good() {
     let server = Server::start(&["1"]);

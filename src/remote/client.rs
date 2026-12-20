@@ -14,7 +14,8 @@
 //! good: [`ServerState::Stopped`] says why, and nothing is retried. After a
 //! reconnect the hub hears every account again by itself; the link sends
 //! each account's last `SetOnline` again, since the hub keeps presence per
-//! connection (ADR-006).
+//! connection (ADR-006), and the message whose receipts the account's
+//! "Message info" follows, since the hub keeps that per connection too.
 //!
 //! Until the replica (Phase 5) the window holds only what the server tells
 //! it, so each account asks for its state (`Command::ReplayState`) when it
@@ -72,7 +73,7 @@ use super::wire::{
 };
 use crate::backend::{Command, Event, Waker};
 use crate::i18n::Locale;
-use crate::model::UploadGate;
+use crate::model::{ChatId, UploadGate};
 use crate::paths::AccountDirs;
 use crate::util::{Words, words};
 
@@ -418,6 +419,7 @@ impl RemoteLink {
             state: state_tx,
             accounts: HashMap::new(),
             online: HashMap::new(),
+            receipts: HashMap::new(),
             requests: Requests::default(),
             answers: HashMap::new(),
             watches: Vec::new(),
@@ -732,6 +734,23 @@ impl Requests {
     }
 }
 
+/// Remembers the message `account` follows the receipts of, for the next
+/// connection.
+fn follow_receipts(
+    receipts: &mut HashMap<RemoteAccountId, (ChatId, String)>,
+    account: &RemoteAccountId,
+    watched: &Option<(ChatId, String)>,
+) {
+    match watched {
+        Some(watched) => {
+            receipts.insert(account.clone(), watched.clone());
+        }
+        None => {
+            receipts.remove(account);
+        }
+    }
+}
+
 /// A flag or gate that cancels a request once set.
 enum Watch {
     /// The window's flag of a call being placed or joined.
@@ -754,6 +773,9 @@ struct Connection<D: Dial> {
     accounts: HashMap<RemoteAccountId, Sink>,
     /// Each account's last `SetOnline`, sent again on every connection.
     online: HashMap<RemoteAccountId, bool>,
+    /// Each account's followed message (`WatchReceipts`), asked for again on
+    /// every connection.
+    receipts: HashMap<RemoteAccountId, (ChatId, String)>,
     requests: Requests,
     /// The link's own requests in flight, by id, and when each was sent.
     answers: HashMap<RequestId, (Answer, Instant)>,
@@ -942,6 +964,7 @@ impl<D: Dial> Connection<D> {
         {
             self.accounts.remove(account);
             self.online.remove(account);
+            self.receipts.remove(account);
             self.statuses.remove(account);
             let fetches = self.fetches.cancel_where(|blob| blob.account == *account);
             let uploads = self.sending.forget(account);
@@ -950,15 +973,20 @@ impl<D: Dial> Connection<D> {
     }
 
     /// A command while the server cannot be reached: nothing is queued
-    /// (ADR-009). Presence is remembered for the next connection; something
-    /// the person sent or changed is answered with an error, and the
-    /// window's own background requests are dropped quietly.
+    /// (ADR-009). Presence and the followed receipts are remembered for the
+    /// next connection; something the person sent or changed is answered
+    /// with an error, and the window's own background requests are dropped
+    /// quietly.
     fn unsent(&mut self, account: &RemoteAccountId, sink: u64, command: Command) {
         let Some(target) = self.accounts.get(account).filter(|known| known.id == sink) else {
             return;
         };
         if let Command::SetOnline(online) = command {
             self.online.insert(account.clone(), online);
+            return;
+        }
+        if let Command::WatchReceipts(watched) = &command {
+            follow_receipts(&mut self.receipts, account, watched);
             return;
         }
         let name = command_name(&command);
@@ -999,6 +1027,23 @@ impl<D: Dial> Connection<D> {
             let sink = self.accounts[&account].id;
             if self
                 .send_command(link, account, sink, Command::SetOnline(true))
+                .await
+                .is_err()
+            {
+                return Ended::Lost;
+            }
+        }
+        let followed: Vec<(RemoteAccountId, (ChatId, String))> = self
+            .receipts
+            .iter()
+            .filter(|(account, _)| self.accounts.contains_key(*account))
+            .map(|(account, watched)| (account.clone(), watched.clone()))
+            .collect();
+        for (account, watched) in followed {
+            let sink = self.accounts[&account].id;
+            let command = Command::WatchReceipts(Some(watched));
+            if self
+                .send_command(link, account, sink, command)
                 .await
                 .is_err()
             {
@@ -1123,6 +1168,9 @@ impl<D: Dial> Connection<D> {
         };
         if let Command::SetOnline(online) = command {
             self.online.insert(account.clone(), online);
+        }
+        if let Command::WatchReceipts(watched) = &command {
+            follow_receipts(&mut self.receipts, &account, watched);
         }
         if let Some((blob, manual)) = fetch::asked_blob(&account, &command) {
             if let Some(path) = target.files.media.cached(&blob) {
