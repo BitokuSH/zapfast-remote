@@ -13995,6 +13995,8 @@ fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
 
 mod calls;
 mod remote_accounts;
+#[cfg(all(test, feature = "remote", feature = "server"))]
+mod remote_desktops;
 #[cfg(feature = "remote")]
 pub(crate) mod servers;
 pub use calls::CallPerson;

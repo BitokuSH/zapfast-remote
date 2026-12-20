@@ -50,6 +50,13 @@ impl SampleAccount {
 #[derive(Default)]
 pub struct SampleEngine {
     accounts: Mutex<HashMap<String, SampleAccount>>,
+    /// Each running account's event channel, for tests to emit what
+    /// WhatsApp would bring.
+    #[cfg(test)]
+    outlets: Mutex<HashMap<String, (std::sync::mpsc::Sender<Event>, Waker)>>,
+    /// The names of the commands each account's worker handled, in order.
+    #[cfg(test)]
+    heard: std::sync::Arc<Mutex<HashMap<String, Vec<&'static str>>>>,
 }
 
 impl SampleEngine {
@@ -58,7 +65,35 @@ impl SampleEngine {
     pub fn with(accounts: impl IntoIterator<Item = (String, SampleAccount)>) -> Self {
         Self {
             accounts: Mutex::new(accounts.into_iter().collect()),
+            #[cfg(test)]
+            outlets: Mutex::default(),
+            #[cfg(test)]
+            heard: Default::default(),
         }
+    }
+
+    /// Hands account `account`'s desktops `event` as its worker would, as
+    /// though WhatsApp brought it.
+    #[cfg(test)]
+    pub fn emit(&self, account: &str, event: Event) {
+        let outlets = self
+            .outlets
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let (events, waker) = outlets.get(account).expect("a running account");
+        events.send(event).expect("the account's worker runs");
+        waker.wake();
+    }
+
+    /// The names of the commands account `account`'s worker handled so far.
+    #[cfg(test)]
+    pub fn heard(&self, account: &str) -> Vec<&'static str> {
+        self.heard
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(account)
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -72,6 +107,14 @@ impl Engine for SampleEngine {
             .get(dirs.id.as_str())
             .cloned();
         let mut worker = SampleWorker::new(fixture);
+        #[cfg(test)]
+        let heard = {
+            self.outlets
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(dirs.id.as_str().to_owned(), (events.clone(), waker.clone()));
+            (self.heard.clone(), dirs.id.as_str().to_owned())
+        };
         std::thread::Builder::new()
             .name("zapfast-sample-worker".into())
             .spawn(move || {
@@ -80,6 +123,14 @@ impl Engine for SampleEngine {
                     if matches!(command, Command::Shutdown) {
                         break;
                     }
+                    #[cfg(test)]
+                    heard
+                        .0
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .entry(heard.1.clone())
+                        .or_default()
+                        .push(crate::remote::classify::command_name(&command));
                     for event in worker.handle(command) {
                         if events.send(event).is_err() {
                             return;

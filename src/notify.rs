@@ -221,6 +221,13 @@ impl Notifications {
         }
     }
 
+    /// Whether a notification for the chat is up and not taken back.
+    #[cfg(test)]
+    pub fn is_up(&self, account: &crate::model::AccountId, chat: &str) -> bool {
+        self.pending
+            .contains_key(&(account.as_str().to_owned(), chat.to_owned()))
+    }
+
     /// Takes back a call's notification, and only that one.
     pub fn clear_call(&mut self, account: &crate::model::AccountId, chat: &str) {
         self.clear(account, &call_key(chat));
