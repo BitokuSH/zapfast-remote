@@ -396,7 +396,7 @@ pairing codes or device keys. Wire types that hold secrets hide them from
 | # | Question | Proposed default |
 | --- | --- | --- |
 | Q1 | Should each client mirror every attachment, or only text plus media on demand? | On demand plus the automatic rule; an opt-in "keep all media" later |
-| Q2 | How long does the server keep the change log before forcing a snapshot? | 30 days or 1 GB per account |
+| Q2 | How long does the server keep the change log before forcing a snapshot? | Answered: the default, 30 days or 1 GiB per account, whichever comes first (step 5.2, `capture::RETENTION_SECONDS` and `RETENTION_BYTES`) |
 | Q3 | Is a reverse-proxy mode wanted in the first release? | No |
 | Q4 | Should drafts sync between clients live? | Yes, they are already in the archive |
 | Q5 | May a remote account be converted from an existing local one (move the session to the server)? | Later; first release links fresh |

@@ -137,6 +137,132 @@ version 1 of `meta` key `local_files`.
 - Retention and compaction (Q2).
 - The hub tags each broadcast with the change number it follows.
 
+#### Step 5.2 outcome
+
+Done in `src/archive/capture.rs` (server builds only) and
+`src/backend/worker/turns.rs`, with hooks in `Archive::begin_batch`,
+`end_batch` and `clear`, and a few lines in the worker's `run`.
+
+- Build: `remote` and `server` enable `rusqlite/session`; `default` resolves
+  exactly the same features as before (`cargo tree -e features` compared
+  before and after). The lockfile gains `bindgen` 0.73.2 from crates.io, which
+  `libsqlite3-sys`'s `session` needs (its `buildtime_bindgen`), as spike 0.4
+  found; nothing else changes. A test reads `PRAGMA compile_options` and finds
+  `ENABLE_SESSION`, `ENABLE_PREUPDATE_HOOK` and `HAS_CODEC` in the bundled
+  SQLCipher, so the trigger-fed fallback is not needed.
+- Who captures: the server's engine calls `capture::enable(archive.db)`
+  before it starts a worker; the worker, once its archive opens, starts a
+  session only for an enabled archive (`turns::first`). A desktop, even one
+  built with every feature, enables nothing, opens no batch it did not open
+  before, and creates no `change_log`.
+- Turns: on a capturing archive the worker opens one outer batch around
+  each pass of its `select!` loop (`begin_turn`/`end_turn`, through the
+  existing `open_batch`/`close_batch`, so cache files still drop after the
+  commit), around the startup work before the backfills, around
+  `start_bot`, and around the shutdown after the loop. `runtime_events` and
+  `apply_history` nest inside as savepoints. Writes made outside any batch
+  are still recorded and ship with the next outermost commit.
+- Capture: one session on the archive's connection, filtered to
+  `capture::REPLICATED` (27 tables). `capture::LOCAL` lists `media_files`,
+  `status_files`, `sticker_files`, `local_meta`, `change_log` and
+  `change_log_state`; a test fails on a table in neither list, or in both,
+  or without a primary key. `end_batch`, when it closes the outermost batch
+  (a depth count kept by `begin_batch`/`end_batch`), takes the changeset,
+  inserts it into `change_log (seq INTEGER PRIMARY KEY AUTOINCREMENT, epoch,
+  at, changeset)` and restarts the session, all before `RELEASE`. An empty
+  changeset writes nothing. If the log insert or the commit fails, the
+  batch rolls back with its entry. The session is a rusqlite `Session` whose
+  lifetime is erased; it lives in a field declared before the connection,
+  so it is deleted first (two small `unsafe` blocks, documented).
+- Schema epoch: SHA-256 of `type`, `name` and `sql` of every table, index
+  and trigger in `sqlite_master` whose table is replicated, sorted by type
+  and name. Local tables do not count.
+- Snapshot required: a marker is a `change_log` row with no changeset, and
+  `change_log_state.snapshot_from` holds the newest marker's `seq`. Markers
+  are written when the epoch differs from the one recorded (including the
+  first start), when the connection wrote data before capture started
+  (`prepare`'s fixups, such as `prune_receipts` deleting old orphaned
+  receipts), at `clear` (the session stops recording until the commit, so
+  the deletions are never held), and after the derived-content backfills
+  if they wrote anything. The backfills, `adopt_broadcast_lists` and
+  `relocate_media` run outside any turn with the session off, keeping their
+  own commit sizes; `derived_pending` in `change_log_state` marks them as
+  running, so a backfill the process never finished is marked at the next
+  start. A restart with nothing to backfill writes nothing (tested).
+- Retention: `RETENTION_SECONDS` (30 days) and `RETENTION_BYTES` (1 GiB)
+  per account, Q2's default, applied at each logged commit. The oldest
+  entries go first; the newest stays even when it alone is over the limit.
+  `change_log_state.low_water` records the oldest entry kept, and
+  `AUTOINCREMENT` keeps numbers growing after every entry is dropped.
+  `LogState::must_snapshot(applied)` says whether a replica at `applied`
+  can catch up from the log.
+- Broadcast tags: `Notice::after_change` already existed in the wire types
+  (Phase 1), so the protocol and `PROTOCOL_VERSION` do not change. Each
+  account's `ChangeClock` holds the newest committed `seq`; the hub tags
+  every notice it relays (broadcasts and link states) with it, `None` before
+  the first change. The hub reads the clock when it relays an event, which
+  is after the worker emitted it, so the tag is never older than the newest
+  change committed before the event and never newer than what is in the log.
+  Clients ignore it until 5.4.
+- Logging: counts and sizes only (why a snapshot is required, how many
+  entries retention dropped).
+- Tests: `archive::capture::tests` (the extension is compiled in; every
+  table is replicated or local; sends, a receipt, an edit and its edit id,
+  a reaction, a star, a draft, a download and deletions in four turns give
+  four entries whose changesets, applied to an encrypted replica under
+  another key, make every replicated table equal while the download's
+  `media_files` row stays on the server, and the replica does not open with
+  the server's key; an empty turn and an inner batch ship nothing; writes
+  outside a turn ship with the next; the epoch changes with a column and
+  requires a snapshot, not with a local index; `clear` writes a marker;
+  backfills mark only when they wrote, and an interrupted one is marked at
+  the next start; retention by age and by bytes, the low-water mark and
+  numbering after a restart; no log without capture; `enable`'s registry),
+  `backend::worker::turns::tests` (120 queued messages in one turn are one
+  entry, nothing ships before the turn ends; the startup backfills twice
+  over the same archive change the log only the first time) and
+  `remote::server::tests::broadcasts_carry_the_change_they_follow`.
+- Benchmarks, release build of the `server` feature, the same machine,
+  capture off and on run alternately twice (`ZAPFAST_BENCH_CAPTURE=1`):
+
+  | Bench | Capture off | Capture on |
+  | --- | --- | --- |
+  | `history_write_bench` first sync (38,840 messages) | 9.7 s, 10.3 s; 187.9 MiB written; archive 84.5 MiB | 13.3 s, 12.8 s; 331.1 MiB written; archive 154.7 MiB (log 67.9 MiB in 51 entries) |
+  | same, replay | 8.1 s, 9.8 s; 0.5 MiB | 12.3 s, 11.9 s; 0.5 MiB, nothing logged |
+  | same, 5,000 deletions | 1.2 s, 1.4 s; 1.2 MiB | 1.2 s, 1.6 s; 1.6 MiB (0.3 MiB logged) |
+  | `catch_up_bench` (15,000 messages) | 8.9 s, 7.8 s | 9.5 s, 8.5 s; 14.0 MiB logged in 19 to 21 entries, 0.96 KiB a message |
+
+  A first sync costs about 30% more time and writes 76% more, nearly all of
+  it the log itself (80% of the archive's size; the fixtures' thumbnails
+  are random bytes, so a real one compresses better on the wire). A replay
+  that changes nothing still costs about 35%: the session keeps a
+  pre-image of every row an upsert touches and compares it at the commit.
+  A catch-up costs about 8%.
+- Deviations: the schema has an `at` column beside `seq`, `epoch` and
+  `changeset`, for retention by age, and a `change_log_state` table for the
+  epoch, `snapshot_from`, `low_water` and `derived_pending`. The startup
+  work is three batches rather than one (before the backfills, the
+  backfills uncaptured, then `start_bot`), so a backfill that rewrites the
+  whole archive neither holds a session of the archive's size in memory nor
+  one transaction of that size. A marker is written for any data `prepare`
+  changed, since those writes happen before capture can start. The hub's
+  tag is read at relay time rather than stamped at emission, which needs no
+  change to the worker's event channel.
+- Open points for later steps: a long command awaiting the network now
+  holds the archive's write transaction for its turn on a server (readers
+  are not blocked in WAL mode; 5.3's snapshot reads on its own connection).
+  A deletion that drops cached files in a turn whose final commit then
+  fails leaves the rows and loses the files, as an inner batch already
+  could. Events emitted in a turn may be tagged with the change before the
+  one that holds their rows, when the hub relays them before the turn
+  commits; 5.4 should treat a notice as "apply at least this", and may
+  want to wait for the next change when it needs the rows.
+- Needs the maintainer: whether 30 days and 1 GiB stand as the release
+  defaults (Q2), and whether the server should log a snapshot marker for
+  `prune_receipts`' deletions at open rather than moving that pruning into
+  a turn. Windows and macOS builds with `session` (libclang there) are
+  still untried, as in spike 0.4.
+
 ### 5.3 Snapshot
 
 - A consistent copy made with `sqlcipher_export` into a staging file under a
