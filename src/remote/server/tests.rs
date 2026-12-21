@@ -372,9 +372,13 @@ async fn broadcasts_carry_the_change_they_follow() {
             .expect("the engine enabled capture");
     async fn notice(hub: &Harness, client: &mut Client, event: Event) -> Option<ChangeSeq> {
         hub.emit("1", event);
-        match client.frame().await {
-            Frame::Notice(notice) => notice.after_change,
-            other => panic!("a notice, not {other:?}"),
+        loop {
+            match client.frame().await {
+                Frame::Notice(notice) => return notice.after_change,
+                // The clock moving on is announced too (step 5.4).
+                Frame::Changed(_) => {}
+                other => panic!("a notice, not {other:?}"),
+            }
         }
     }
 
@@ -403,6 +407,31 @@ async fn broadcasts_carry_the_change_they_follow() {
         notice(&hub, &mut client, Event::Link(LinkStatus::Connected)).await,
         Some(ChangeSeq(5))
     );
+}
+
+/// Every connection hears of each newer change, so its replica pulls even
+/// when no notice follows (ADR-007, step 5.4).
+#[tokio::test]
+async fn each_new_change_is_announced_to_every_connection() {
+    let hub = Harness::new(&["1"]);
+    let mut one = hub.client().await;
+    let mut two = hub.client().await;
+    let clock =
+        crate::archive::capture::clock(&hub.data.account(&AccountId("1".into())).archive_db())
+            .expect("the engine enabled capture");
+    clock.set(7);
+    for client in [&mut one, &mut two] {
+        match client.frame().await {
+            Frame::Changed(changed) => {
+                assert_eq!(changed.account.0, "1");
+                assert_eq!(changed.last, ChangeSeq(7));
+            }
+            other => panic!("an announcement, not {other:?}"),
+        }
+    }
+    // A clock that does not move on announces nothing.
+    clock.set(7);
+    assert!(one.quiet().await);
 }
 
 #[tokio::test]

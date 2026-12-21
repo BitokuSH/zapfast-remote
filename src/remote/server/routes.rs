@@ -358,7 +358,7 @@ impl Routes {
                 _ => {}
             },
             // The hub answers these itself, by request id.
-            RequestBody::Blob(_) => {}
+            RequestBody::Blob(_) | RequestBody::Replica(_) => {}
         }
         if keys.is_empty() {
             return;
@@ -434,7 +434,9 @@ impl Routes {
             | ReplyBody::Cancelled
             | ReplyBody::Failed(_)
             | ReplyBody::UploadReady { .. }
-            | ReplyBody::Uploaded { .. } => Routed::Dropped,
+            | ReplyBody::Uploaded { .. }
+            | ReplyBody::Changes(_)
+            | ReplyBody::SnapshotReady(_) => Routed::Dropped,
             ReplyBody::Stars { chat, .. } => {
                 self.by_key(account, &fields(Family::Stars, &[chat]), true)
             }

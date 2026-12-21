@@ -81,6 +81,8 @@ use crate::remote::wire::{
     RequestFailure, Unrequested,
 };
 
+mod replication;
+
 /// How many messages wait for a connection before it counts as too slow
 /// and is disconnected.
 pub const OUTGOING_QUEUE: usize = 256;
@@ -164,6 +166,8 @@ enum Input {
         account: AccountId,
         result: Result<(), RemoveFailure>,
     },
+    /// A replica's request was answered off the hub's task.
+    Replica(replication::Done),
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -427,6 +431,7 @@ pub struct Hub {
     blob_stall: Duration,
     notify: Arc<Notify>,
     inputs: mpsc::Sender<Input>,
+    replication: replication::Replication,
 }
 
 /// Starts the hub on the current tokio runtime with every account found in
@@ -440,6 +445,7 @@ pub fn start(
     let ids = data.accounts().map_err(StartError)?;
     let uploads =
         Arc::new(UploadStore::open(&data.uploads_dir(), config.uploads).map_err(StartError)?);
+    let replication = replication::Replication::open(&data.snapshots_dir()).map_err(StartError)?;
     let notify = Arc::new(Notify::new());
     let (inputs, received) = mpsc::channel(INPUT_QUEUE);
     let mut hub = Hub {
@@ -454,6 +460,7 @@ pub fn start(
         blob_stall: config.blob_stall,
         notify: notify.clone(),
         inputs: inputs.clone(),
+        replication,
     };
     for id in ids {
         hub.open(id);
@@ -550,7 +557,10 @@ impl Hub {
                 },
                 () = notify.notified() => self.relay(),
                 () = tick => self.relay(),
-                _ = sweep.tick() => self.expire_uploads(),
+                _ = sweep.tick() => {
+                    self.expire_uploads();
+                    self.expire_snapshots();
+                }
             }
         }
         self.shutdown().await;
@@ -561,9 +571,9 @@ impl Hub {
         let dirs = self.data.account(&id);
         let backend = self.engine.start(&dirs, worker_waker(&self.notify));
         log::info!("account {id} started");
-        self.accounts
-            .entry(id.clone())
-            .or_insert_with(|| Slot::new(id, dirs, backend))
+        let slot = Slot::new(id.clone(), dirs, backend);
+        self.listen_for_changes(&slot);
+        self.accounts.entry(id).or_insert(slot)
     }
 
     fn input(&mut self, input: Input) {
@@ -639,6 +649,7 @@ impl Hub {
                     }
                 }
             }
+            Input::Replica(done) => self.replica_done(done),
             Input::Shutdown(_) => unreachable!("handled by run"),
         }
     }
@@ -777,6 +788,7 @@ impl Hub {
             | Frame::Reply(_)
             | Frame::Unrequested(_)
             | Frame::Notice(_)
+            | Frame::Changed(_)
             | Frame::Error(_) => {
                 log::warn!("connection {connection} sent an unexpected frame");
                 self.deliver(connection, Frame::Error(FrameError::Unexpected));
@@ -796,6 +808,10 @@ impl Hub {
         let body = match body {
             RequestBody::Blob(blob) => {
                 self.blob_request(route, account, blob);
+                return;
+            }
+            RequestBody::Replica(replica) => {
+                self.replica_request(route, account, replica);
                 return;
             }
             body => body,
@@ -942,6 +958,15 @@ impl Hub {
                         );
                         self.reply(route, ReplyBody::Failed(failure));
                     }
+                }
+            }
+            BlobRequest::Snapshot { snapshot, offset } => {
+                if let Err(failure) = self.fetch_snapshot(route, account, snapshot, offset) {
+                    log::debug!(
+                        "connection {}: a snapshot fetch was refused: {failure:?}",
+                        route.connection
+                    );
+                    self.reply(route, ReplyBody::Failed(failure));
                 }
             }
             BlobRequest::Fetch { blob } => {
@@ -1117,6 +1142,7 @@ impl Hub {
                 self.event(&id, event);
             }
         }
+        self.announce_changes();
     }
 
     fn event(&mut self, id: &AccountId, event: Event) {
@@ -1287,6 +1313,7 @@ impl Hub {
             return;
         };
         self.routes.forget_account(&slot.remote);
+        self.forget_replicas(id);
         self.removing.insert(slot.id.clone());
         let engine = self.engine.clone();
         let inputs = self.inputs.clone();

@@ -914,6 +914,12 @@ fn from_reply(
             });
         }
         ReplyBody::Uploaded { .. } => return Err(ConvertError::ServerWide { name: "Uploaded" }),
+        ReplyBody::Changes(_) => return Err(ConvertError::ServerWide { name: "Changes" }),
+        ReplyBody::SnapshotReady(_) => {
+            return Err(ConvertError::ServerWide {
+                name: "SnapshotReady",
+            });
+        }
 
         ReplyBody::Stars { chat, ids } => Event::Stars { chat, ids },
         ReplyBody::ChatHits {

@@ -64,10 +64,11 @@ impl Channel {
         }
     }
 
-    /// The channel a frame travels on: notices replicate, the rest control.
+    /// The channel a frame travels on: notices and change announcements
+    /// replicate, the rest control.
     pub fn of(frame: &Frame) -> Self {
         match frame {
-            Frame::Notice(_) => Self::Replication,
+            Frame::Notice(_) | Frame::Changed(_) => Self::Replication,
             _ => Self::Control,
         }
     }

@@ -3,7 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{AccountSummary, BlobRef, Broadcast, RemoteAccountId, Secret, UploadId};
+use super::{
+    AccountSummary, BlobRef, Broadcast, ChangeBatch, RemoteAccountId, Secret, SnapshotReady,
+    UploadId,
+};
 use crate::backend::Refusal as SendRefusal;
 use crate::group_admin::{Added, Failure as GroupFailure, MemberChange, Permission};
 use crate::model::{
@@ -108,6 +111,10 @@ wire_enum! {
         Uploaded {
             upload: UploadId,
         },
+        /// Answers `ReplicaRequest::Changes`.
+        Changes(ChangeBatch),
+        /// Answers `ReplicaRequest::Snapshot`.
+        SnapshotReady(SnapshotReady),
 
         // Answers to queries.
         Stars {

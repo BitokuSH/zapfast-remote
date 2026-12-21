@@ -184,6 +184,8 @@ fn every_wire_variant_mirrors_a_classified_variant_or_is_the_wire_s_own() {
             "Failed",
             "UploadReady",
             "Uploaded",
+            "Changes",
+            "SnapshotReady",
         ],
     );
 }
@@ -329,6 +331,99 @@ fn blob_requests_round_trip() {
     for frame in &frames {
         round_trip(frame);
     }
+}
+
+#[test]
+fn replica_frames_round_trip() {
+    let frames = [
+        request(
+            1,
+            Some(account()),
+            RequestBody::Replica(ReplicaRequest::Changes {
+                after: ChangeSeq(41),
+                offset: 0,
+            }),
+        ),
+        request(
+            2,
+            Some(account()),
+            RequestBody::Replica(ReplicaRequest::Changes {
+                after: ChangeSeq(41),
+                offset: 512 * 1024,
+            }),
+        ),
+        request(
+            3,
+            Some(account()),
+            RequestBody::Replica(ReplicaRequest::Snapshot),
+        ),
+        request(
+            4,
+            Some(account()),
+            RequestBody::Replica(ReplicaRequest::Release {
+                snapshot: SnapshotId(9),
+            }),
+        ),
+        request(
+            5,
+            Some(account()),
+            RequestBody::Blob(BlobRequest::Snapshot {
+                snapshot: SnapshotId(9),
+                offset: 256 * 1024,
+            }),
+        ),
+        reply(
+            1,
+            ReplyBody::Changes(ChangeBatch {
+                pieces: vec![
+                    ChangePiece {
+                        seq: ChangeSeq(42),
+                        epoch: "epoch-fixture".into(),
+                        total: Some(3),
+                        offset: 0,
+                        bytes: vec![1, 2, 3],
+                    },
+                    ChangePiece {
+                        seq: ChangeSeq(43),
+                        epoch: "epoch-fixture".into(),
+                        total: None,
+                        offset: 0,
+                        bytes: Vec::new(),
+                    },
+                ],
+                last: ChangeSeq(43),
+                must_snapshot: false,
+            }),
+        ),
+        reply(
+            2,
+            ReplyBody::Changes(ChangeBatch {
+                pieces: Vec::new(),
+                last: ChangeSeq(90),
+                must_snapshot: true,
+            }),
+        ),
+        reply(
+            3,
+            ReplyBody::SnapshotReady(SnapshotReady {
+                snapshot: SnapshotId(9),
+                seq: ChangeSeq(43),
+                epoch: "epoch-fixture".into(),
+                size: 4 * 1024 * 1024,
+                key: Secret::new("0f".repeat(32)),
+            }),
+        ),
+        Frame::Changed(Changed {
+            account: account(),
+            last: ChangeSeq(44),
+        }),
+    ];
+    for frame in &frames {
+        round_trip(frame);
+    }
+    // A changeset's bytes are never printed.
+    let printed = format!("{:?}", frames[5]);
+    assert!(!printed.contains("[1, 2, 3]"), "{printed}");
 }
 
 #[test]
@@ -851,6 +946,7 @@ fn debug_never_prints_a_secret() {
         "https://chat.whatsapp.com/InviteCode123",
         "InviteCode123",
         "call-link-token-0123",
+        "transport-key-0123456789abcdef",
     ];
     let frames = [
         Frame::Hello(Hello {
@@ -914,6 +1010,16 @@ fn debug_never_prints_a_secret() {
                 video: true,
                 generation: 1,
             },
+        ),
+        reply(
+            7,
+            ReplyBody::SnapshotReady(SnapshotReady {
+                snapshot: SnapshotId(1),
+                seq: ChangeSeq(1),
+                epoch: "epoch-fixture".into(),
+                size: 1,
+                key: Secret::new(secrets[8]),
+            }),
         ),
     ];
     for frame in &frames {

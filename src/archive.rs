@@ -18,6 +18,10 @@ mod calls;
 #[cfg(feature = "server")]
 pub mod capture;
 pub mod chat_export;
+#[cfg(feature = "server")]
+pub mod feed;
+#[cfg(feature = "server")]
+pub mod replicated;
 pub use calls::CALL_LOG_LIMIT;
 mod drafts;
 mod encryption;

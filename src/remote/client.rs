@@ -1512,7 +1512,8 @@ impl<D: Dial> Connection<D> {
             }
             Frame::Unrequested(Unrequested { account, body }) => self.reply(None, account, body),
             Frame::Ping(Ping { seq }) => send_frame(link, Frame::Pong(Pong { seq })).await?,
-            Frame::Pong(_) => {}
+            // No replica follows the changes yet.
+            Frame::Pong(_) | Frame::Changed(_) => {}
             Frame::Error(error) => log::warn!("the server did not take a frame: {error:?}"),
             Frame::Hello(_)
             | Frame::Welcome(_)
@@ -1545,7 +1546,9 @@ impl<D: Dial> Connection<D> {
             | ReplyBody::Accounts { .. }
             | ReplyBody::AccountAdded { .. }
             | ReplyBody::UploadReady { .. }
-            | ReplyBody::Uploaded { .. } => return,
+            | ReplyBody::Uploaded { .. }
+            | ReplyBody::Changes(_)
+            | ReplyBody::SnapshotReady(_) => return,
             _ => {}
         }
         let keep = matches!(body, ReplyBody::StickerPackPreview(Ok(_))).then(|| body.clone());

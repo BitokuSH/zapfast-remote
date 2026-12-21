@@ -116,6 +116,12 @@ impl DataDir {
         self.dirs.cache.join("server").join("uploads")
     }
 
+    /// The folder of the snapshots made for replicas
+    /// ([`Snapshots`](super::snapshots::Snapshots)), emptied at every start.
+    pub fn snapshots_dir(&self) -> PathBuf {
+        self.dirs.cache.join("server").join("snapshots")
+    }
+
     /// Creates the state and cache folders, private to the server's user.
     pub fn ensure(&self) -> std::io::Result<()> {
         self.dirs.ensure()

@@ -143,14 +143,14 @@ fn identity_for(parent: &Path) -> Result<String> {
 /// operation fails as a locked keyring does, and nothing falls back to a
 /// disposable archive.
 #[cfg(not(any(feature = "local", feature = "server")))]
-fn platform_store() -> Result<std::sync::Arc<dyn CredentialStoreApi>> {
+pub(super) fn platform_store() -> Result<std::sync::Arc<dyn CredentialStoreApi>> {
     anyhow::bail!("This build keeps no archives of its own")
 }
 
 /// The OS keyring on a desktop; on a server, which has none, the key file
 /// `ZAPFAST_KEY_FILE` names (ADR-013).
 #[cfg(all(feature = "server", not(feature = "local")))]
-fn platform_store() -> Result<std::sync::Arc<dyn CredentialStoreApi>> {
+pub(super) fn platform_store() -> Result<std::sync::Arc<dyn CredentialStoreApi>> {
     Ok(
         crate::remote::key_file::Store::from_env().map_err(keyring_error)?
             as std::sync::Arc<dyn CredentialStoreApi>,
@@ -158,7 +158,7 @@ fn platform_store() -> Result<std::sync::Arc<dyn CredentialStoreApi>> {
 }
 
 #[cfg(feature = "local")]
-fn platform_store() -> Result<std::sync::Arc<dyn CredentialStoreApi>> {
+pub(super) fn platform_store() -> Result<std::sync::Arc<dyn CredentialStoreApi>> {
     #[cfg(target_os = "linux")]
     let store = zbus_secret_service_keyring_store::Store::new();
     #[cfg(target_os = "macos")]
@@ -247,7 +247,7 @@ fn create_key(entry: &keyring_core::Entry) -> Result<Zeroizing<[u8; 32]>> {
     Ok(key)
 }
 
-fn key_literal(key: &[u8; 32]) -> Zeroizing<String> {
+pub(super) fn key_literal(key: &[u8; 32]) -> Zeroizing<String> {
     use std::fmt::Write;
     let mut literal = Zeroizing::new(String::with_capacity(67));
     literal.push_str("x'");
@@ -258,7 +258,7 @@ fn key_literal(key: &[u8; 32]) -> Zeroizing<String> {
     literal
 }
 
-fn keyed(path: &Path, key: &[u8; 32]) -> Result<Connection> {
+pub(super) fn keyed(path: &Path, key: &[u8; 32]) -> Result<Connection> {
     unlock(Connection::open(path)?, key)
 }
 
@@ -290,7 +290,7 @@ fn unlock(connection: Connection, key: &[u8; 32]) -> Result<Connection> {
     Ok(connection)
 }
 
-fn private_file(path: &Path) -> Result<()> {
+pub(super) fn private_file(path: &Path) -> Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

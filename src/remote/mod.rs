@@ -5,7 +5,7 @@
 //! Both sides must speak the same [`PROTOCOL_VERSION`].
 
 /// Version of the wire protocol between a remote client and the server.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 pub mod bytes;
 pub mod classify;

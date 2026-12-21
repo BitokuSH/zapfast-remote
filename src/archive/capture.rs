@@ -30,55 +30,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+pub use super::replicated::{LOCAL, LogState, REPLICATED, schema_epoch};
+use super::{Archive, Result};
 use rusqlite::session::Session;
 use rusqlite::{Connection, OptionalExtension, params};
-use sha2::{Digest, Sha256};
-
-use super::{Archive, Result};
-
-/// The tables a replica receives. Every archive table is either here or in
-/// [`LOCAL`]; a test fails on one that is in neither.
-pub const REPLICATED: &[&str] = &[
-    "chat_removals",
-    "chats",
-    "communities",
-    "community_subgroups",
-    "contacts",
-    "drafts",
-    "edit_ids",
-    "favorite_changes",
-    "favorite_stickers",
-    "favorites",
-    "group_receipts",
-    "lids",
-    "local_chat_labels",
-    "local_labels",
-    "message_pins",
-    "message_removals",
-    "messages",
-    "meta",
-    "motion_clips",
-    "pending_message_removals",
-    "poll_history",
-    "poll_votes",
-    "polls",
-    "removed_recent_stickers",
-    "stars",
-    "statuses",
-    "stickers",
-];
-
-/// The tables that stay on the machine that wrote them: its own files and
-/// folder names (step 5.1), and the change log itself. SQLite's own
-/// `sqlite_*` tables are neither replicated nor listed.
-pub const LOCAL: &[&str] = &[
-    "media_files",
-    "status_files",
-    "sticker_files",
-    "local_meta",
-    "change_log",
-    "change_log_state",
-];
 
 /// How long the log keeps a change: 30 days (Q2's default).
 pub const RETENTION_SECONDS: i64 = 30 * 24 * 60 * 60;
@@ -109,17 +64,47 @@ const DERIVED_PENDING: &str = "derived_pending";
 /// The number of the newest change an account's archive committed, shared
 /// by its worker, which advances it, and the hub, which tags broadcasts
 /// with it.
-#[derive(Debug, Default)]
-pub struct ChangeClock(AtomicU64);
+#[derive(Default)]
+pub struct ChangeClock {
+    seq: AtomicU64,
+    /// Told each time the clock moves on: the hub, which announces the
+    /// change to its clients.
+    listener: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl std::fmt::Debug for ChangeClock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ChangeClock")
+            .field("last", &self.last())
+            .finish_non_exhaustive()
+    }
+}
 
 impl ChangeClock {
     /// The newest committed change, or `None` before the first.
     pub fn last(&self) -> Option<u64> {
-        Some(self.0.load(Ordering::Acquire)).filter(|seq| *seq > 0)
+        Some(self.seq.load(Ordering::Acquire)).filter(|seq| *seq > 0)
+    }
+
+    /// Calls `listener` each time a newer change commits, from the thread
+    /// that committed it; it must not wait.
+    pub fn listen(&self, listener: impl Fn() + Send + Sync + 'static) {
+        *self.listener.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(listener));
     }
 
     pub(crate) fn set(&self, seq: u64) {
-        self.0.fetch_max(seq, Ordering::AcqRel);
+        let before = self.seq.fetch_max(seq, Ordering::AcqRel);
+        if seq > before {
+            let listener = self
+                .listener
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if let Some(listener) = listener {
+                listener();
+            }
+        }
     }
 }
 
@@ -145,27 +130,6 @@ pub fn clock(archive: &Path) -> Option<Arc<ChangeClock>> {
 /// Forgets an archive that is gone.
 pub fn disable(archive: &Path) {
     enabled(|clocks| clocks.remove(archive));
-}
-
-/// What a client needs to know of the log to tell whether changesets can
-/// bring its replica up to date (steps 5.3 and 5.4).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LogState {
-    /// The newest change, 0 before the first.
-    pub last: u64,
-    /// The newest marker: a replica older than it takes a snapshot.
-    pub snapshot_from: u64,
-    /// The oldest change still kept: a replica that needs an older one
-    /// takes a snapshot.
-    pub low_water: u64,
-}
-
-impl LogState {
-    /// Whether a replica that reflects change `applied` must take a
-    /// snapshot rather than apply the changes after it.
-    pub fn must_snapshot(&self, applied: u64) -> bool {
-        applied < self.snapshot_from || applied.saturating_add(1) < self.low_water
-    }
 }
 
 /// The session of an archive whose changes are captured.
@@ -199,36 +163,6 @@ fn session(connection: &Connection) -> Result<Session<'static>> {
     // SAFETY: a session holds the connection's handle, not a reference into
     // `Connection`, which only ties its lifetime; see `Capture`.
     Ok(unsafe { std::mem::transmute::<Session<'_>, Session<'static>>(session) })
-}
-
-/// A hash of the replicated tables' schema: their tables, indexes and
-/// triggers as `sqlite_master` holds them, sorted. A replica applies a
-/// changeset only under the epoch it was captured under.
-pub fn schema_epoch(connection: &Connection) -> Result<String> {
-    let mut statement = connection.prepare(
-        "SELECT type, name, tbl_name, sql FROM sqlite_master
-         WHERE sql IS NOT NULL ORDER BY type, name",
-    )?;
-    let rows = statement.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-        ))
-    })?;
-    let mut hash = Sha256::new();
-    for row in rows {
-        let (kind, name, table, sql) = row?;
-        if !REPLICATED.contains(&table.as_str()) {
-            continue;
-        }
-        for part in [&kind, &name, &sql] {
-            hash.update(part.as_bytes());
-            hash.update([0]);
-        }
-    }
-    Ok(crate::settings::hex(&hash.finalize()))
 }
 
 fn state(connection: &Connection, key: &str) -> Result<Option<rusqlite::types::Value>> {

@@ -18,6 +18,13 @@ pub trait Engine: Send + Sync + 'static {
     /// Deletes the archive key `identity` names. Called only once the
     /// account's archive is gone.
     fn forget_key(&self, identity: &str) -> anyhow::Result<()>;
+
+    /// The key of the account's archive, which exists, for reading its
+    /// change log and making snapshots of it on connections of the hub's
+    /// own (ADR-007). Never makes a key.
+    fn archive_key(&self, dirs: &AccountDirs) -> anyhow::Result<zeroize::Zeroizing<[u8; 32]>> {
+        crate::archive::feed::existing_key(&dirs.archive_db())
+    }
 }
 
 /// The worker of the desktop app, headless: whatsapp-rust, the archive and

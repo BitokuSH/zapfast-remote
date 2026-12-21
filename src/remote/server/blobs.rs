@@ -105,9 +105,43 @@ pub async fn stream(
     sink: mpsc::Sender<Message>,
     stall: Duration,
 ) -> Result<(), FetchEnd> {
-    let (mut file, total) = open_under(&path, &roots).await.map_err(FetchEnd::Failed)?;
-    let mut extension = extension_of(&path);
-    let mut offset = 0u64;
+    let (file, total) = open_under(&path, &roots).await.map_err(FetchEnd::Failed)?;
+    send(stream, file, total, 0, extension_of(&path), sink, stall).await
+}
+
+/// Streams a file the hub made itself, a snapshot, from `offset`, so a
+/// download cut short resumes. An offset past the end fails as a file the
+/// server does not hold.
+pub async fn stream_own(
+    stream: u64,
+    path: PathBuf,
+    offset: u64,
+    sink: mpsc::Sender<Message>,
+    stall: Duration,
+) -> Result<(), FetchEnd> {
+    use tokio::io::AsyncSeekExt;
+    let gone = |_| FetchEnd::Failed(RequestFailure::UnknownBlob);
+    let mut file = tokio::fs::File::open(&path).await.map_err(gone)?;
+    let total = file.metadata().await.map_err(gone)?.len();
+    if offset > total {
+        return Err(FetchEnd::Failed(RequestFailure::UnknownBlob));
+    }
+    file.seek(std::io::SeekFrom::Start(offset))
+        .await
+        .map_err(gone)?;
+    send(stream, file, total, offset, None, sink, stall).await
+}
+
+/// Sends `file`, `total` bytes long, from `offset` to its end.
+async fn send(
+    stream: u64,
+    mut file: tokio::fs::File,
+    total: u64,
+    mut offset: u64,
+    mut extension: Option<String>,
+    sink: mpsc::Sender<Message>,
+    stall: Duration,
+) -> Result<(), FetchEnd> {
     loop {
         let want = (total - offset).min(BLOB_CHUNK as u64) as usize;
         let mut bytes = vec![0; want];

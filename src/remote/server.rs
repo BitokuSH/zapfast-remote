@@ -24,6 +24,7 @@ pub mod routes;
 #[cfg(any(test, feature = "demo"))]
 pub mod sample;
 pub mod shutdown;
+pub mod snapshots;
 pub mod uploads;
 
 #[cfg(test)]

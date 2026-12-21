@@ -520,7 +520,7 @@ fn the_handshake_carries_the_protocol_version() {
     assert!(hello.version_check().is_ok());
     let (_, back) = decode_frame(&encode_frame(&Frame::Hello(hello.clone())).unwrap()).unwrap();
     let Frame::Hello(back) = back else { panic!() };
-    assert_eq!(back.protocol, 1);
+    assert_eq!(back.protocol, crate::remote::PROTOCOL_VERSION);
 
     use crate::remote::wire::{Refusal, Side};
     let older = Hello {
@@ -530,13 +530,13 @@ fn the_handshake_carries_the_protocol_version() {
     assert!(matches!(
         older.version_check(),
         Err(Refusal::VersionMismatch {
-            server: 1,
+            server: crate::remote::PROTOCOL_VERSION,
             client: 0,
             update: Side::Client
         })
     ));
     let newer = Hello {
-        protocol: 2,
+        protocol: crate::remote::PROTOCOL_VERSION + 1,
         ..hello
     };
     assert!(matches!(

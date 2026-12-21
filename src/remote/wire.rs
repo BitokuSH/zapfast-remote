@@ -58,10 +58,14 @@ macro_rules! wire_enum {
 
 mod actions;
 mod notices;
+mod replica;
 mod replies;
 
 pub use actions::{Action, GifChoice, QueryBody};
 pub use notices::{Broadcast, CallState, LinkState};
+pub use replica::{
+    CHANGES_BUDGET, ChangeBatch, ChangePiece, Changed, ReplicaRequest, SnapshotId, SnapshotReady,
+};
 pub use replies::{ReplyBody, RequestFailure, Unsent, ViewedPack};
 
 /// A secret on the wire. Its `Debug` never prints it, so a wire value logged
@@ -291,6 +295,9 @@ pub enum RequestBody {
     Query(QueryBody),
     /// A file to fetch or to upload (ADR-008), which the hub answers itself.
     Blob(BlobRequest),
+    /// About the client's replica of the account (ADR-007), which the hub
+    /// answers itself.
+    Replica(ReplicaRequest),
 }
 
 /// A request about a file rather than an account's state (ADR-008). The hub
@@ -322,6 +329,11 @@ pub enum BlobRequest {
         name: String,
         size: u64,
     },
+    /// Streams the snapshot file [`SnapshotReady`] named, from `offset`, as
+    /// a fetch streams a file: blob chunks whose `stream` is this request's
+    /// id, each naming the file's length. A snapshot the server no longer
+    /// holds fails [`RequestFailure::UnknownBlob`].
+    Snapshot { snapshot: SnapshotId, offset: u64 },
 }
 
 /// The server's answer to one request, sent only to the connection that
@@ -393,6 +405,8 @@ pub enum Frame {
     Ping(Ping),
     Pong(Pong),
     Error(FrameError),
+    /// The newest change an account's server logged (ADR-007).
+    Changed(Changed),
 }
 
 #[cfg(test)]

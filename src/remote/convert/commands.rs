@@ -32,7 +32,9 @@ pub fn request_body(
     let built = match body {
         RequestBody::Action(_) => CommandClass::Action,
         RequestBody::Query(_) => CommandClass::Query,
-        RequestBody::Blob(_) => return Err(ConvertError::Misclassified { name }),
+        RequestBody::Blob(_) | RequestBody::Replica(_) => {
+            return Err(ConvertError::Misclassified { name });
+        }
     };
     if built != class {
         return Err(ConvertError::Misclassified { name });
@@ -62,6 +64,7 @@ pub fn command(
                 name: blob_request_name(&blob),
             });
         }
+        RequestBody::Replica(_) => return Err(ConvertError::ServerWide { name: "Replica" }),
     };
     if command_class(&command) != expected {
         return Err(ConvertError::Misclassified {
@@ -93,6 +96,7 @@ fn blob_request_name(request: &BlobRequest) -> &'static str {
     match request {
         BlobRequest::Fetch { .. } => "Fetch",
         BlobRequest::Upload { .. } => "Upload",
+        BlobRequest::Snapshot { .. } => "Snapshot",
     }
 }
 
