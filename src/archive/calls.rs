@@ -76,7 +76,7 @@ impl Archive {
         let mut statement = self.connection.prepare(
             "SELECT chat, id FROM messages
              WHERE json_extract(content, '$.kind') = 'call'
-             ORDER BY timestamp DESC, rowid DESC LIMIT ?1",
+             ORDER BY timestamp DESC, arrival DESC LIMIT ?1",
         )?;
         let keys: Vec<(String, String)> = statement
             .query_map(params![limit as i64], |row| Ok((row.get(0)?, row.get(1)?)))?

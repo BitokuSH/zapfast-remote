@@ -67,7 +67,7 @@ impl Archive {
             .as_mut()
             .map(|file| zip::ZipWriter::new(file.as_file_mut()));
         let upper: i64 = self.connection.query_row(
-            "SELECT COALESCE(MAX(rowid), 0) FROM messages WHERE chat = ?1",
+            "SELECT COALESCE(MAX(arrival), 0) FROM messages WHERE chat = ?1",
             [chat],
             |row| row.get(0),
         )?;
@@ -80,13 +80,13 @@ impl Archive {
                 "This chat is no longer available for export"
             );
             // Match transcript ordering, including the phone's order for timestamp ties.
-            // The rowid ceiling excludes messages arriving after the export starts.
+            // The arrival ceiling excludes messages arriving after the export starts.
             let mut query = self.connection.prepare(
-                "SELECT rowid, timestamp, COALESCE(history_order, 9223372036854775807),
-                        sender, sender_name, from_me, content, edited
-                 FROM messages WHERE chat = ?1 AND rowid <= ?2
-                   AND (timestamp, COALESCE(history_order, 9223372036854775807), rowid) > (?3, ?4, ?5)
-                 ORDER BY timestamp, COALESCE(history_order, 9223372036854775807), rowid LIMIT ?6",
+                "SELECT arrival, timestamp, COALESCE(history_order, 9223372036854775807),
+                        sender, sender_name, from_me, content, edited, id
+                 FROM messages WHERE chat = ?1 AND arrival <= ?2
+                   AND (timestamp, COALESCE(history_order, 9223372036854775807), arrival) > (?3, ?4, ?5)
+                 ORDER BY timestamp, COALESCE(history_order, 9223372036854775807), arrival LIMIT ?6",
             )?;
             let rows = query
                 .query_map(
@@ -101,6 +101,7 @@ impl Archive {
                             row.get::<_, bool>(5)?,
                             row.get::<_, String>(6)?,
                             row.get::<_, bool>(7)?,
+                            row.get::<_, String>(8)?,
                         ))
                     },
                 )?
@@ -108,10 +109,11 @@ impl Archive {
             if rows.is_empty() {
                 break;
             }
-            for (rowid, at, order, sender, name, own, json, edited) in rows {
+            for (arrival, at, order, sender, name, own, json, edited, id) in rows {
                 check_cancelled(cancelled)?;
-                let content: Content = serde_json::from_str(&json)
+                let mut content: Content = serde_json::from_str(&json)
                     .map_err(|_| anyhow::anyhow!("An archived message could not be read"))?;
+                self.fill_files(chat, &id, &mut content)?;
                 let sender = if own {
                     "You".to_owned()
                 } else {
@@ -163,7 +165,7 @@ impl Archive {
                     }
                 }
                 counts.messages += 1;
-                cursor = (at, order, rowid);
+                cursor = (at, order, arrival);
             }
             progress(counts);
         }

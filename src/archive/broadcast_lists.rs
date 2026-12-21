@@ -130,7 +130,7 @@ impl Archive {
         let unread: HashSet<String> = {
             let mut statement = transaction.prepare(
                 "SELECT id FROM messages WHERE chat = ?1
-                 ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
+                 ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, arrival DESC
                  LIMIT COALESCE((SELECT unread FROM chats WHERE id = ?1), 0)",
             )?;
             statement
@@ -157,7 +157,7 @@ impl Archive {
                      AND NOT EXISTS (SELECT 1 FROM message_removals r WHERE r.chat = ?1 AND r.id = m.id
                         AND r.account = COALESCE((SELECT value FROM meta WHERE key = 'me_pn'), ''))
                      AND NOT EXISTS (SELECT 1 FROM pending_message_removals p WHERE p.chat = ?1 AND p.id = m.id)
-                     ORDER BY m.timestamp, m.rowid",
+                     ORDER BY m.timestamp, m.arrival",
                 )?;
                 statement
                     .query_map(params![list, chat, sender], |row| {
@@ -238,6 +238,11 @@ impl Archive {
             )?;
             let mut copies = self.duplicate_copies(list, chat)?;
             copies.retain(|(id, _)| taken.iter().any(|(taken, _, _)| taken == id));
+            Self::move_files(
+                &transaction,
+                "f.id IN (SELECT value FROM json_each(?3))",
+                &[&list, &chat, &ids],
+            )?;
             // A person's messages in the chat with them are filed under that
             // chat's id, as they arrive.
             transaction.execute(

@@ -81,7 +81,7 @@ pub(super) fn account_folder(root: &Path, slot: &AccountId, phone: Option<&str>)
 pub(super) fn chat_folder(archive: &Archive, account: &Path, chat: &str, name: &str) -> PathBuf {
     let source = component(name);
     let stored = archive
-        .meta(&format!("{CHAT_FOLDER}{chat}"))
+        .local_meta(&format!("{CHAT_FOLDER}{chat}"))
         .ok()
         .flatten()
         .and_then(|value| {
@@ -93,7 +93,7 @@ pub(super) fn chat_folder(archive: &Archive, account: &Path, chat: &str, name: &
     }
     let owner = |folder: &str| {
         archive
-            .meta(&format!("{FOLDER_OWNER}{}", folder.to_lowercase()))
+            .local_meta(&format!("{FOLDER_OWNER}{}", folder.to_lowercase()))
             .ok()
             .flatten()
     };
@@ -109,8 +109,8 @@ pub(super) fn chat_folder(archive: &Archive, account: &Path, chat: &str, name: &
         .unwrap_or_else(|| source.clone());
     // An archive that cannot record the choice still gives a usable folder;
     // the next download simply chooses again.
-    let _ = archive.set_meta(&format!("{FOLDER_OWNER}{}", folder.to_lowercase()), chat);
-    let _ = archive.set_meta(
+    let _ = archive.set_local_meta(&format!("{FOLDER_OWNER}{}", folder.to_lowercase()), chat);
+    let _ = archive.set_local_meta(
         &format!("{CHAT_FOLDER}{chat}"),
         &format!("{source}{SEPARATOR}{folder}"),
     );

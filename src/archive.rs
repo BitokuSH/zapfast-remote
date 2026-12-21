@@ -23,6 +23,7 @@ pub use encryption::{archive_key_identity, copy_archive_key, forget_archive_key}
 mod favorites;
 pub use favorites::Favorite;
 mod labels;
+mod local_files;
 pub use labels::{DEFAULT_COLOR, LABEL_LIMIT, NAME_LIMIT};
 mod pins;
 pub use pins::{Pinned, Pinner};
@@ -300,11 +301,11 @@ const UNREAD_NEWER_THAN: &str = "SELECT COUNT(*) FROM messages INDEXED BY messag
 /// A chat's incoming messages from second `?2` on that mention someone,
 /// oldest first.
 const UNREAD_MENTIONING: &str = "SELECT id, mentions, timestamp,
-            COALESCE(history_order, 9223372036854775807), rowid
+            COALESCE(history_order, 9223372036854775807), arrival
      FROM messages INDEXED BY messages_mentioning
      WHERE chat = ?1 AND from_me = 0 AND mentions <> '[]'
        AND id NOT LIKE 'zapfast-timer-%' AND timestamp >= ?2
-     ORDER BY timestamp, 4, rowid";
+     ORDER BY timestamp, 4, arrival";
 
 /// Adds columns introduced after the initial schema when missing.
 const MIGRATIONS: &[(&str, &str, &str)] = &[
@@ -323,6 +324,8 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("chat_removals", "muted_until", "INTEGER"),
     ("chat_removals", "mute_updated_at", "INTEGER"),
     ("messages", "history_order", "INTEGER"),
+    // The order rows were filed in, for ties on time (`local_files`).
+    ("messages", "arrival", "INTEGER"),
     ("messages", "thumbnail", "BLOB"),
     ("messages", "mentions", "TEXT NOT NULL DEFAULT '[]'"),
     ("chats", "participants", "TEXT NOT NULL DEFAULT '[]'"),
@@ -383,18 +386,35 @@ struct MessageCopy {
     content: Option<Content>,
     edited: bool,
     reactions: Vec<crate::model::Reaction>,
+    /// Its downloaded files (slot, path), which `content` includes.
+    files: Vec<(String, String)>,
 }
 
 impl MessageCopy {
-    fn new(chat: &str, json: String, edited: bool, reactions: &str) -> Self {
+    fn new(chat: &str, json: String, edited: bool, reactions: &str, files: &str) -> Self {
+        let files: Vec<(String, String)> = serde_json::from_str(files).unwrap_or_default();
+        let mut content: Option<Content> = serde_json::from_str(&json).ok();
+        if let Some(content) = &mut content {
+            local_files::fill(content, &files);
+        }
         Self {
             chat: chat.to_owned(),
-            content: serde_json::from_str(&json).ok(),
+            content,
             json,
             edited,
             reactions: serde_json::from_str(reactions).unwrap_or_default(),
+            files,
         }
     }
+}
+
+/// A message's recorded files as a JSON list of `[slot, path]`, in slot
+/// order, for the message `alias` names.
+fn files_json(alias: &str) -> String {
+    format!(
+        "(SELECT json_group_array(json_array(slot, path)) FROM (SELECT slot, path FROM media_files
+             WHERE chat = {alias}.chat AND id = {alias}.id ORDER BY slot))"
+    )
 }
 
 /// How a merge settles the reactions of a message it meets twice.
@@ -423,7 +443,7 @@ fn replaceable(content: &Content) -> bool {
 
 const CHAT_JOIN: &str = "FROM chats c
              LEFT JOIN messages m ON m.chat = c.id AND m.rowid = (
-                 SELECT rowid FROM messages WHERE chat = c.id ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC LIMIT 1
+                 SELECT rowid FROM messages WHERE chat = c.id ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, arrival DESC LIMIT 1
              )";
 
 fn chat_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
@@ -710,6 +730,7 @@ impl Archive {
         connection.execute_batch(favorites::SCHEMA)?;
         connection.execute_batch(stars::SCHEMA)?;
         connection.execute_batch(pins::SCHEMA)?;
+        connection.execute_batch(local_files::SCHEMA)?;
         for (table, column, definition) in MIGRATIONS {
             let exists = connection
                 .prepare(&format!("PRAGMA table_info({table})"))?
@@ -723,6 +744,8 @@ impl Archive {
         }
         connection.execute_batch(broadcast_lists::INDEX)?;
         connection.execute_batch(UNREAD_MENTION_INDEXES)?;
+        connection.execute_batch(local_files::ARRIVAL)?;
+        local_files::migrate(&connection)?;
         favorites::adopt_local_marks(&connection)?;
         Self::prune_receipts(&connection)?;
         Ok(Self { connection })
@@ -1298,8 +1321,8 @@ impl Archive {
                  WHERE m.chat = ?1 AND m.from_me = 0 AND m.id NOT LIKE 'zapfast-timer-%'
                  AND (m.timestamp > boundary.timestamp
                       OR (m.timestamp = boundary.timestamp AND
-                          (COALESCE(m.history_order, 9223372036854775807), m.rowid) >
-                          (COALESCE(boundary.history_order, 9223372036854775807), boundary.rowid)))))
+                          (COALESCE(m.history_order, 9223372036854775807), m.arrival) >
+                          (COALESCE(boundary.history_order, 9223372036854775807), boundary.arrival)))))
              WHERE id = ?1 AND EXISTS(SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2)",
             params![chat, message],
         )?;
@@ -1454,7 +1477,7 @@ impl Archive {
             "SELECT id, sender FROM messages WHERE chat = ?1 AND from_me = 0
              AND id NOT LIKE 'zapfast-call-%' AND id NOT LIKE 'zapfast-timer-%'
              AND timestamp >= COALESCE((SELECT read_through FROM chats WHERE id = ?1), -1)
-             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC LIMIT ?2",
+             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, arrival DESC LIMIT ?2",
         )?;
         let rows = statement.query_map(params![chat, i64::from(limit)], |row| {
             Ok((row.get(0)?, row.get(1)?))
@@ -1490,11 +1513,9 @@ impl Archive {
             return Ok(None);
         };
         media.path = path.map(Path::to_path_buf);
-        if self.set_content(chat, id, &message.content, message.edited)? {
-            Ok(Some(message))
-        } else {
-            Ok(None)
-        }
+        // The content itself does not change: only the file recorded for it.
+        let recorded = self.put_file(chat, id, local_files::Slot::at(card), path)?;
+        Ok((path.is_none() || recorded).then_some(message))
     }
 
     /// Keeps the download keys of a motion photo's clip and marks its photo.
@@ -1550,54 +1571,32 @@ impl Archive {
 
     /// Returns all recorded motion clip paths.
     pub fn motion_paths(&self) -> Result<Vec<(String, String, PathBuf)>> {
-        let mut statement = self.connection.prepare(
-            "SELECT chat, id, coalesce(json_extract(content, '$.motion.path'),
-                json_extract(content, '$.audio.path')) AS path
-             FROM messages WHERE path IS NOT NULL",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                PathBuf::from(row.get::<_, String>(2)?),
-            ))
-        })?;
-        rows.collect()
+        Ok(self
+            .recorded_files("slot IN ('motion', 'audio')")?
+            .into_iter()
+            .map(|(chat, id, _, path)| (chat, id, path))
+            .collect())
     }
 
     /// Returns all recorded attachment paths.
     pub fn media_paths(&self) -> Result<Vec<(String, String, std::path::PathBuf)>> {
-        let mut statement = self.connection.prepare(
-            "SELECT chat, id, coalesce(json_extract(content, '$.media.path'),
-                 json_extract(content, '$.card.image.path')) AS path
-             FROM messages WHERE path IS NOT NULL",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                std::path::PathBuf::from(row.get::<_, String>(2)?),
-            ))
-        })?;
-        rows.collect()
+        Ok(self
+            .recorded_files("slot = 'media'")?
+            .into_iter()
+            .map(|(chat, id, _, path)| (chat, id, path))
+            .collect())
     }
 
     /// Includes each carousel attachment separately so moves and cache cleanup
     /// never reuse one card's image for another.
     pub fn carousel_media_paths(&self) -> Result<Vec<(String, String, usize, std::path::PathBuf)>> {
-        let mut statement = self.connection.prepare(
-            "SELECT m.chat, m.id, c.key, json_extract(c.value, '$.image.path') AS image_path
-             FROM messages m, json_each(m.content, '$.card.carousel') c WHERE image_path IS NOT NULL",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get::<_, u32>(2)? as usize,
-                std::path::PathBuf::from(row.get::<_, String>(3)?),
-            ))
-        })?;
-        rows.collect()
+        Ok(self
+            .recorded_files("slot LIKE 'card:%'")?
+            .into_iter()
+            .filter_map(|(chat, id, slot, path)| {
+                Some((chat, id, local_files::card_of(&slot)?, path))
+            })
+            .collect())
     }
 
     /// Stores a privacy id mapping and reconciles history already filed under
@@ -1704,6 +1703,11 @@ impl Archive {
             params![lid_chat, phone_chat],
         )?;
         let copies = self.duplicate_copies(&lid_chat, &phone_chat)?;
+        Self::move_files(
+            &transaction,
+            "f.timestamp > COALESCE((SELECT through FROM chat_removals WHERE chat = ?2), -1)",
+            &[&lid_chat, &phone_chat],
+        )?;
         transaction.execute(
             "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list)
              SELECT ?2, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list
@@ -1842,20 +1846,33 @@ impl Archive {
     /// that `to` holds as well. Raw messages are not read here: a merge
     /// fetches one only for the copy whose content it takes.
     fn duplicate_copies(&self, from: &str, to: &str) -> Result<Vec<(String, [MessageCopy; 2])>> {
-        let mut statement = self.connection.prepare(
-            "SELECT f.id, f.content, f.edited, f.reactions, t.content, t.edited, t.reactions
+        let (here, there) = (files_json("f"), files_json("t"));
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT f.id, f.content, f.edited, f.reactions, {here}, t.content, t.edited, t.reactions, {there}
              FROM messages f JOIN messages t ON t.chat = ?2 AND t.id = f.id
              WHERE f.chat = ?1 AND f.timestamp > COALESCE(
                 (SELECT through FROM chat_removals WHERE chat = ?2), -1)
-             AND (f.content <> t.content OR f.reactions <> t.reactions)
-             ORDER BY f.id",
-        )?;
+             AND (f.content <> t.content OR f.reactions <> t.reactions OR {here} <> {there})
+             ORDER BY f.id"
+        ))?;
         let rows = statement.query_map(params![from, to], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 [
-                    MessageCopy::new(from, row.get(1)?, row.get(2)?, &row.get::<_, String>(3)?),
-                    MessageCopy::new(to, row.get(4)?, row.get(5)?, &row.get::<_, String>(6)?),
+                    MessageCopy::new(
+                        from,
+                        row.get(1)?,
+                        row.get(2)?,
+                        &row.get::<_, String>(3)?,
+                        &row.get::<_, String>(4)?,
+                    ),
+                    MessageCopy::new(
+                        to,
+                        row.get(5)?,
+                        row.get(6)?,
+                        &row.get::<_, String>(7)?,
+                        &row.get::<_, String>(8)?,
+                    ),
                 ],
             ))
         })?;
@@ -1865,7 +1882,11 @@ impl Archive {
     fn stored_copy(&self, chat: &str, id: &str) -> Result<Option<MessageCopy>> {
         self.connection
             .query_row(
-                "SELECT content, edited, reactions FROM messages WHERE chat = ?1 AND id = ?2",
+                &format!(
+                    "SELECT content, edited, reactions, {} FROM messages m
+                     WHERE chat = ?1 AND id = ?2",
+                    files_json("m")
+                ),
                 params![chat, id],
                 |row| {
                     Ok(MessageCopy::new(
@@ -1873,6 +1894,7 @@ impl Archive {
                         row.get(0)?,
                         row.get(1)?,
                         &row.get::<_, String>(2)?,
+                        &row.get::<_, String>(3)?,
                     ))
                 },
             )
@@ -1908,6 +1930,9 @@ impl Archive {
                         "UPDATE messages SET content = ?3, edited = ?4 WHERE chat = ?1 AND id = ?2",
                         params![chat, id, there.json, there.edited],
                     )?;
+                }
+                if row.files != there.files {
+                    self.set_files(chat, &id, &there.files)?;
                 }
             } else if let Some(kept) = &row.content {
                 self.settle_content(chat, &id, kept, row.edited, &copies)?;
@@ -1962,6 +1987,7 @@ impl Archive {
                         "UPDATE messages SET content = ?3, edited = ?4 WHERE chat = ?1 AND id = ?2",
                         params![chat, id, real.json, real.edited],
                     )?;
+                    self.set_files(chat, id, &real.files)?;
                     return Ok(());
                 }
             },
@@ -2044,9 +2070,9 @@ impl Archive {
         if self.message_removed(&message.chat, &message.id)? {
             return Ok(());
         }
-        self.connection.execute(
-            "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?19)
+        self.connection.prepare_cached(&format!(
+            "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, arrival)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?19, {})
              ON CONFLICT(chat, id) DO UPDATE SET
                 history_order = COALESCE(excluded.history_order, messages.history_order),
                 sender_name = COALESCE(excluded.sender_name, sender_name),
@@ -2068,6 +2094,8 @@ impl Archive {
                 forwarded = excluded.forwarded,
                 delivered_at = COALESCE(delivered_at, excluded.delivered_at),
                 read_at = COALESCE(read_at, excluded.read_at)",
+            local_files::NEXT_ARRIVAL
+        ))?.execute(
             params![
                 message.chat,
                 message.id,
@@ -2075,7 +2103,7 @@ impl Archive {
                 message.sender_name,
                 message.from_me,
                 message.timestamp,
-                serde_json::to_string(&message.content).unwrap_or_default(),
+                local_files::stored(&message.content),
                 status_rank(message.status),
                 message
                     .quoted
@@ -2094,6 +2122,7 @@ impl Archive {
                 message.history_order,
             ],
         )?;
+        self.write_files(&message.chat, &message.id, &message.content)?;
         if matches!(message.content, Content::Image { motion: None, .. }) {
             self.connection
                 .execute(MARK_MOTION, params![message.chat, message.id])?;
@@ -2116,10 +2145,10 @@ impl Archive {
         let mut statement = self.connection.prepare(
             "SELECT id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order
              FROM messages
-             WHERE chat = ?1 AND (timestamp < ?2 OR (timestamp = ?2 AND (COALESCE(history_order, 9223372036854775807), rowid) <
-                 (SELECT COALESCE(history_order, 9223372036854775807), rowid
+             WHERE chat = ?1 AND (timestamp < ?2 OR (timestamp = ?2 AND (COALESCE(history_order, 9223372036854775807), arrival) <
+                 (SELECT COALESCE(history_order, 9223372036854775807), arrival
                   FROM messages WHERE chat = ?1 AND id = ?3)))
-             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
+             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, arrival DESC
              LIMIT ?4",
         )?;
         let (before_time, before_id) = before.unwrap_or((i64::MAX, ""));
@@ -2153,6 +2182,7 @@ impl Archive {
             })?;
         let mut messages: Vec<Message> = rows.collect::<Result<_>>()?;
         messages.reverse();
+        self.fill_messages(&mut messages)?;
         Ok(messages)
     }
 
@@ -2178,7 +2208,7 @@ impl Archive {
              AND json_valid(content)
              AND json_extract(content, '$.kind') != 'disappearing_timer'
              AND (?4 IS NULL OR {SEARCHED_TEXT} LIKE ?4 ESCAPE '\\')
-             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
+             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, arrival DESC
              LIMIT ?5"
         );
         let mut statement = self.connection.prepare(&sql)?;
@@ -2192,7 +2222,7 @@ impl Archive {
             ],
             searched_message,
         )?;
-        rows.collect()
+        self.filled(rows.collect())
     }
 
     /// The rows the info panel files as media, documents and links: this
@@ -2217,12 +2247,13 @@ impl Archive {
                     OR json_extract(content, '$.text') LIKE '%http://%'
                     OR json_extract(content, '$.text') LIKE '%https://%'
                     OR json_extract(content, '$.text') LIKE '%www.%')
-             ORDER BY timestamp DESC, rowid DESC"
+             ORDER BY timestamp DESC, arrival DESC"
         );
         let mut statement = self.connection.prepare(&sql)?;
         let mut links = 0;
         for row in statement.query_map(params![chat], searched_message)? {
-            let row = row?;
+            let mut row = row?;
+            self.fill_files(chat, &row.id, &mut row.content)?;
             if !row.content.web_links().is_empty() {
                 rows.push(row);
                 links += 1;
@@ -2243,12 +2274,12 @@ impl Archive {
              FROM messages
              WHERE chat = ?1 AND json_valid(content)
                AND json_extract(content, '$.kind') {kinds}
-             ORDER BY timestamp DESC, rowid DESC
+             ORDER BY timestamp DESC, arrival DESC
              LIMIT ?2"
         );
         let mut statement = self.connection.prepare(&sql)?;
         let rows = statement.query_map(params![chat, limit as i64], searched_message)?;
-        rows.collect()
+        self.filled(rows.collect())
     }
 
     /// Searches visible message text, filenames, polls, contacts, and places,
@@ -2258,7 +2289,7 @@ impl Archive {
             "SELECT {SEARCH_COLUMNS}
              FROM messages
              WHERE json_valid(content) AND {SEARCHED_TEXT} LIKE ?1 ESCAPE '\\'
-             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
+             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, arrival DESC
              LIMIT ?2"
         );
         let mut statement = self.connection.prepare(&sql)?;
@@ -2266,7 +2297,7 @@ impl Archive {
             params![search_pattern(needle), limit as i64],
             searched_message,
         )?;
-        rows.collect()
+        self.filled(rows.collect())
     }
 
     /// Runs `sql` on the archive, for tests that need a row it cannot read.
@@ -2286,10 +2317,10 @@ impl Archive {
         let mut statement = self.connection.prepare(
             "SELECT id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order
              FROM messages
-             WHERE chat = ?1 AND timestamp >= ?2 AND (timestamp < ?3 OR (timestamp = ?3 AND (COALESCE(history_order, 9223372036854775807), rowid) <
-                 (SELECT COALESCE(history_order, 9223372036854775807), rowid
+             WHERE chat = ?1 AND timestamp >= ?2 AND (timestamp < ?3 OR (timestamp = ?3 AND (COALESCE(history_order, 9223372036854775807), arrival) <
+                 (SELECT COALESCE(history_order, 9223372036854775807), arrival
                   FROM messages WHERE chat = ?1 AND id = ?4)))
-             ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, rowid ASC
+             ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, arrival ASC
              LIMIT ?5",
         )?;
         let rows = statement.query_map(
@@ -2322,7 +2353,7 @@ impl Archive {
                 })
             },
         )?;
-        rows.collect()
+        self.filled(rows.collect())
     }
 
     /// Returns downloaded stickers we sent (`from_me`) or received, newest
@@ -2331,13 +2362,14 @@ impl Archive {
     /// cannot hint at who is behind the lock.
     pub fn recent_stickers(&self, limit: usize, from_me: bool) -> Result<Vec<ArchivedSticker>> {
         let mut statement = self.connection.prepare(
-            "SELECT json_extract(content, '$.media.path') AS path, MAX(timestamp), raw
-             FROM messages
-             WHERE json_extract(content, '$.kind') = 'sticker' AND path IS NOT NULL
+            "SELECT f.path, MAX(timestamp), raw
+             FROM messages JOIN media_files f
+               ON f.chat = messages.chat AND f.id = messages.id AND f.slot = 'media'
+             WHERE json_extract(content, '$.kind') = 'sticker'
                AND from_me = ?2
                AND (from_me OR NOT EXISTS (
                    SELECT 1 FROM chats WHERE chats.id = messages.chat AND chats.locked))
-             GROUP BY path
+             GROUP BY f.path
              ORDER BY 2 DESC
              LIMIT ?1",
         )?;
@@ -2359,7 +2391,8 @@ impl Archive {
         let mut statement = self.connection.prepare(
             "SELECT chat, id FROM messages
              WHERE json_extract(content, '$.kind') = 'sticker'
-               AND json_extract(content, '$.media.path') IS NULL
+               AND NOT EXISTS (SELECT 1 FROM media_files f WHERE f.chat = messages.chat
+                   AND f.id = messages.id AND f.slot = 'media')
                AND raw IS NOT NULL
                AND from_me = 1
              ORDER BY timestamp DESC
@@ -2393,7 +2426,8 @@ impl Archive {
     /// Returns recent phone stickers by latest use.
     pub fn phone_stickers(&self) -> Result<Vec<PhoneSticker>> {
         let mut statement = self.connection.prepare(
-            "SELECT hash, raw, last_used, path FROM stickers
+            "SELECT s.hash, s.raw, s.last_used, f.path FROM stickers s
+             LEFT JOIN sticker_files f ON f.hash = s.hash
              ORDER BY last_used DESC, weight DESC
              LIMIT 120",
         )?;
@@ -2411,11 +2445,7 @@ impl Archive {
     }
 
     pub fn set_sticker_path(&self, hash: &str, path: &Path) -> Result<()> {
-        self.connection.execute(
-            "UPDATE stickers SET path = ?2 WHERE hash = ?1",
-            params![hash, path.to_string_lossy()],
-        )?;
-        Ok(())
+        self.put_sticker_file(hash, path)
     }
 
     /// Returns raw messages for re-deriving fields in newer versions.
@@ -2481,18 +2511,21 @@ impl Archive {
         thumbnail: Option<&[u8]>,
         forwarded: bool,
     ) -> Result<()> {
-        self.connection.execute(
+        if self.connection.execute(
             "UPDATE messages SET content = ?3, mentions = ?4, thumbnail = COALESCE(?5, thumbnail), forwarded = ?6
              WHERE chat = ?1 AND id = ?2",
             params![
                 chat,
                 id,
-                serde_json::to_string(content).unwrap_or_default(),
+                local_files::stored(content),
                 serde_json::to_string(mentions).unwrap_or_default(),
                 thumbnail,
                 forwarded
             ],
-        )?;
+        )? > 0
+        {
+            self.write_files(chat, id, content)?;
+        }
         Ok(())
     }
 
@@ -2750,10 +2783,11 @@ impl Archive {
         // The query walks the newest first, so the page is turned back round:
         // the strip and the stepping both read oldest to newest.
         let mut list = self.gallery_query(
+            chat,
             "SELECT id, timestamp, content, thumbnail, sender, sender_name FROM messages
              WHERE chat = ?1 AND json_valid(content)
              AND json_extract(content, '$.kind') IN ('image', 'video', 'interactive')
-             ORDER BY timestamp DESC, rowid DESC",
+             ORDER BY timestamp DESC, arrival DESC",
             params![chat],
             limit,
             true,
@@ -2778,12 +2812,12 @@ impl Archive {
         let anchor = self
             .connection
             .query_row(
-                "SELECT timestamp, rowid FROM messages WHERE chat = ?1 AND id = ?2",
+                "SELECT timestamp, arrival FROM messages WHERE chat = ?1 AND id = ?2",
                 params![chat, message],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
             )
             .optional()?;
-        let Some((timestamp, rowid)) = anchor else {
+        let Some((timestamp, arrival)) = anchor else {
             return self.gallery_media(chat, limit);
         };
         // Half the page looks forward, so stepping works both ways from the
@@ -2791,23 +2825,25 @@ impl Archive {
         let ahead = limit / 2;
         let behind = limit - ahead;
         let mut list = self.gallery_query(
+            chat,
             "SELECT id, timestamp, content, thumbnail, sender, sender_name FROM messages
              WHERE chat = ?1 AND json_valid(content)
              AND json_extract(content, '$.kind') IN ('image', 'video', 'interactive')
-             AND (timestamp < ?2 OR (timestamp = ?2 AND rowid <= ?3))
-             ORDER BY timestamp DESC, rowid DESC",
-            params![chat, timestamp, rowid],
+             AND (timestamp < ?2 OR (timestamp = ?2 AND arrival <= ?3))
+             ORDER BY timestamp DESC, arrival DESC",
+            params![chat, timestamp, arrival],
             behind,
             true,
         )?;
         list.reverse();
         let mut newer = self.gallery_query(
+            chat,
             "SELECT id, timestamp, content, thumbnail, sender, sender_name FROM messages
              WHERE chat = ?1 AND json_valid(content)
              AND json_extract(content, '$.kind') IN ('image', 'video', 'interactive')
-             AND (timestamp > ?2 OR (timestamp = ?2 AND rowid > ?3))
-             ORDER BY timestamp ASC, rowid ASC",
-            params![chat, timestamp, rowid],
+             AND (timestamp > ?2 OR (timestamp = ?2 AND arrival > ?3))
+             ORDER BY timestamp ASC, arrival ASC",
+            params![chat, timestamp, arrival],
             ahead,
             false,
         )?;
@@ -2827,6 +2863,7 @@ impl Archive {
     /// take a place in the page and push older items out of it.
     fn gallery_query(
         &self,
+        chat: &str,
         sql: &str,
         parameters: impl rusqlite::Params,
         limit: usize,
@@ -2848,9 +2885,10 @@ impl Archive {
                 break;
             }
             let (id, timestamp, raw, thumbnail, sender, sender_name) = row?;
-            let content: Content = serde_json::from_str(&raw).unwrap_or(Content::Unsupported {
+            let mut content: Content = serde_json::from_str(&raw).unwrap_or(Content::Unsupported {
                 what: "unreadable".into(),
             });
+            self.fill_files(chat, &id, &mut content)?;
             let mut items = MediaItem::of_content(
                 &id,
                 timestamp,
@@ -2910,14 +2948,9 @@ impl Archive {
     fn file_used_outside(&self, chats: &str, id: &str, file: &Path) -> Result<bool> {
         self.connection
             .prepare_cached(
-                "SELECT EXISTS (SELECT 1 FROM messages
-                     WHERE NOT (id = ?2 AND chat IN (SELECT value FROM json_each(?1)))
-                       AND (json_extract(content, '$.media.path') = ?3
-                            OR json_extract(content, '$.card.image.path') = ?3
-                            OR json_extract(content, '$.motion.path') = ?3
-                            OR json_extract(content, '$.audio.path') = ?3
-                            OR EXISTS (SELECT 1 FROM json_each(content, '$.card.carousel') c
-                                       WHERE json_extract(c.value, '$.image.path') = ?3)))",
+                "SELECT EXISTS (SELECT 1 FROM media_files
+                     WHERE path = ?3
+                       AND NOT (id = ?2 AND chat IN (SELECT value FROM json_each(?1))))",
             )?
             .query_row(params![chats, id, file.to_string_lossy()], |row| row.get(0))
     }
@@ -2926,18 +2959,9 @@ impl Archive {
     /// including an interactive card's image and each carousel card's image.
     fn cached_media(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<PathBuf>> {
         let mut statement = self.connection.prepare(&format!(
-            "SELECT file FROM (
-                 SELECT json_extract(m.content, '$.media.path') AS file FROM messages m WHERE {filter}
-                 UNION ALL
-                 SELECT json_extract(m.content, '$.card.image.path') FROM messages m WHERE {filter}
-                 UNION ALL
-                 SELECT json_extract(m.content, '$.motion.path') FROM messages m WHERE {filter}
-                 UNION ALL
-                 SELECT json_extract(m.content, '$.audio.path') FROM messages m WHERE {filter}
-                 UNION ALL
-                 SELECT json_extract(c.value, '$.image.path')
-                 FROM messages m, json_each(m.content, '$.card.carousel') c WHERE {filter}
-             ) WHERE file IS NOT NULL"
+            "SELECT f.path FROM messages m
+             JOIN media_files f ON f.chat = m.chat AND f.id = m.id
+             WHERE {filter}"
         ))?;
         let rows =
             statement.query_map(params, |row| Ok(PathBuf::from(row.get::<_, String>(0)?)))?;
@@ -2989,7 +3013,7 @@ impl Archive {
         self.connection
             .query_row(
                 "SELECT id FROM messages WHERE chat = ?1 AND sender = ?2
-                 ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC LIMIT 1",
+                 ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, arrival DESC LIMIT 1",
                 params![chat, sender],
                 |row| row.get(0),
             )
@@ -3025,7 +3049,7 @@ impl Archive {
             let positions = self
                 .connection
                 .prepare_cached(
-                    "SELECT COALESCE(history_order, 9223372036854775807), rowid FROM messages
+                    "SELECT COALESCE(history_order, 9223372036854775807), arrival FROM messages
                      WHERE chat = ?1 AND from_me = 0 AND id NOT LIKE 'zapfast-timer-%'
                        AND timestamp = ?2
                      ORDER BY 1 DESC, 2 DESC LIMIT ?3",
@@ -3068,7 +3092,7 @@ impl Archive {
     }
 
     pub fn message(&self, chat: &str, id: &str) -> Result<Option<Message>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order
              FROM messages WHERE chat = ?1 AND id = ?2",
         )?;
@@ -3100,7 +3124,12 @@ impl Archive {
                     thumbnail: row.get(9)?,
                 })
             })
-            .optional()
+            .optional()?
+            .map(|mut message| {
+                self.fill_files(chat, id, &mut message.content)?;
+                Ok(message)
+            })
+            .transpose()
     }
 
     /// Returns the earliest message for phone-history requests.
@@ -3110,7 +3139,7 @@ impl Archive {
             .query_row(
                 "SELECT id FROM messages WHERE chat = ?1
                  AND id NOT LIKE 'zapfast-call-%' AND id NOT LIKE 'zapfast-timer-%'
-                 ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, rowid ASC LIMIT 1",
+                 ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, arrival ASC LIMIT 1",
                 params![chat],
                 |row| row.get(0),
             )
@@ -3287,13 +3316,11 @@ impl Archive {
     fn write_content(&self, chat: &str, id: &str, content: &Content, edited: bool) -> Result<bool> {
         let changed = self.connection.execute(
             "UPDATE messages SET content = ?3, edited = ?4 WHERE chat = ?1 AND id = ?2",
-            params![
-                chat,
-                id,
-                serde_json::to_string(content).unwrap_or_default(),
-                edited
-            ],
+            params![chat, id, local_files::stored(content), edited],
         )?;
+        if changed > 0 {
+            self.write_files(chat, id, content)?;
+        }
         Ok(changed > 0)
     }
 
@@ -3310,10 +3337,13 @@ impl Archive {
             params![
                 chat,
                 id,
-                serde_json::to_string(content).unwrap_or_default(),
+                local_files::stored(content),
                 serde_json::to_string(mentions).unwrap_or_default(),
             ],
         )?;
+        if changed > 0 {
+            self.write_files(chat, id, content)?;
+        }
         Ok(changed > 0)
     }
 
@@ -3427,16 +3457,9 @@ impl Archive {
     /// there, taking a better poster name when the row offers one, and never
     /// dropping a picture or video that already downloaded.
     pub fn put_status(&self, status: &StatusUpdate) -> Result<()> {
-        let mut status = status.clone();
-        if let Ok(Some(existing)) = self.status(&status.id)
-            && let Some(media) = status_media_mut(&mut status.content)
-            && media.path.is_none()
-            && let Some(downloaded) = status_media(&existing.content)
-        {
-            media.path = downloaded.path.clone();
-        }
-        let content = serde_json::to_string(&status.content)
-            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        // The stored file stays unless this copy brings one: it lives in
+        // `status_files`, which this write leaves alone otherwise.
+        let content = local_files::stored(&status.content);
         self.connection.execute(
             "INSERT INTO statuses (id, sender, sender_name, timestamp, from_me, content, background, viewed)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -3456,19 +3479,22 @@ impl Archive {
                 i64::from(status.viewed),
             ],
         )?;
+        if let Some(path) = status_media(&status.content).and_then(|media| media.path.as_deref()) {
+            self.put_status_file(&status.id, path)?;
+        }
         Ok(())
     }
 
     /// Every status update in the archive, newest first.
     pub fn statuses(&self) -> Result<Vec<StatusUpdate>> {
-        self.query_statuses("SELECT id, sender, sender_name, timestamp, from_me, content, background, viewed, download_failed FROM statuses ORDER BY timestamp DESC")
+        self.query_statuses(&format!("{STATUS_SELECT} ORDER BY s.timestamp DESC"))
     }
 
     /// One status update by id.
     pub fn status(&self, id: &str) -> Result<Option<StatusUpdate>> {
         self.connection
             .query_row(
-                "SELECT id, sender, sender_name, timestamp, from_me, content, background, viewed, download_failed FROM statuses WHERE id = ?1",
+                &format!("{STATUS_SELECT} WHERE s.id = ?1"),
                 params![id],
                 status_row,
             )
@@ -3507,14 +3533,13 @@ impl Archive {
 
     /// Stores a downloaded picture's or video's path on a status.
     pub fn set_status_media_path(&self, id: &str, path: &Path) -> Result<()> {
-        let Some(mut status) = self.status(id)? else {
+        let Some(status) = self.status(id)? else {
             return Ok(());
         };
-        let Some(media) = status_media_mut(&mut status.content) else {
+        if status_media(&status.content).is_none() {
             return Ok(());
-        };
-        media.path = Some(path.to_owned());
-        self.put_status(&status)
+        }
+        self.put_status_file(id, path)
     }
 
     /// Forgets statuses posted before `before` (unix seconds); their 24 hours
@@ -3643,7 +3668,7 @@ impl Archive {
     /// Clears all archived data during unlinking.
     pub fn clear(&self) -> Result<()> {
         self.connection.execute_batch(
-            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
+            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes; DELETE FROM media_files; DELETE FROM status_files; DELETE FROM local_meta;",
         )
     }
 }
@@ -3672,6 +3697,7 @@ fn status_media_mut(content: &mut Content) -> Option<&mut Media> {
 /// Reads one `statuses` row.
 fn status_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StatusUpdate> {
     let content: String = row.get(5)?;
+    let path: Option<String> = row.get(9)?;
     Ok(StatusUpdate {
         id: row.get(0)?,
         sender: row.get(1)?,
@@ -3689,7 +3715,17 @@ fn status_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StatusUpdate> {
         viewed: row.get::<_, i64>(7)? != 0,
         download_failed: row.get::<_, i64>(8)? != 0,
     })
+    .map(|mut status| {
+        local_files::fill_status(&mut status, path);
+        status
+    })
 }
+
+/// The columns [`status_row`] reads, with the post's file.
+const STATUS_SELECT: &str =
+    "SELECT s.id, s.sender, s.sender_name, s.timestamp, s.from_me, s.content, s.background,
+            s.viewed, s.download_failed, f.path
+     FROM statuses s LEFT JOIN status_files f ON f.id = s.id";
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -3813,9 +3849,10 @@ pub(crate) mod tests {
     #[cfg(feature = "engine")]
     pub(crate) fn set_derived_update_failure(archive: &super::Archive, fail: bool) {
         archive.connection.execute_batch(if fail {
-            "CREATE TRIGGER reject_derived_update BEFORE UPDATE OF content ON messages BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;"
+            "CREATE TRIGGER reject_derived_update BEFORE UPDATE OF content ON messages BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;
+             CREATE TRIGGER reject_file_record BEFORE INSERT ON media_files BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;"
         } else {
-            "DROP TRIGGER reject_derived_update"
+            "DROP TRIGGER reject_derived_update; DROP TRIGGER reject_file_record"
         }).unwrap();
     }
 
@@ -5687,9 +5724,7 @@ pub(crate) mod tests {
         archive
             .connection
             .execute(
-                "UPDATE messages SET content = json_set(content, '$.card',
-                     json('{\"carousel\": [{\"image\": {\"path\": \"shared.jpg\"}}]}'))
-                 WHERE chat = ?1 AND id = 'carousel'",
+                "INSERT INTO media_files (chat, id, slot, path) VALUES (?1, 'carousel', 'card:0', 'shared.jpg')",
                 params![chat],
             )
             .expect("carousel card");
@@ -5700,9 +5735,7 @@ pub(crate) mod tests {
         archive
             .connection
             .execute(
-                "UPDATE messages SET content = json_set(content, '$.audio',
-                     json('{\"path\": \"sound.ogg\"}'))
-                 WHERE chat = ?1 AND id = 'carousel'",
+                "INSERT INTO media_files (chat, id, slot, path) VALUES (?1, 'carousel', 'audio', 'sound.ogg')",
                 params![chat],
             )
             .expect("sticker sound");
@@ -7067,7 +7100,8 @@ pub(crate) mod tests {
             },
         };
         archive.insert_message(&picture, None).unwrap();
-        archive.connection.execute_batch("CREATE TRIGGER ignore_media_paths BEFORE UPDATE OF content ON messages BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+        archive.connection.execute_batch("CREATE TRIGGER ignore_media_paths BEFORE UPDATE OF content ON messages BEGIN SELECT RAISE(IGNORE); END;
+            CREATE TRIGGER ignore_media_files BEFORE INSERT ON media_files BEGIN SELECT RAISE(IGNORE); END;").unwrap();
         let path = Path::new("synthetic/download.jpg");
         assert!(
             archive
@@ -7086,7 +7120,7 @@ pub(crate) mod tests {
         );
         archive
             .connection
-            .execute_batch("DROP TRIGGER ignore_media_paths")
+            .execute_batch("DROP TRIGGER ignore_media_paths; DROP TRIGGER ignore_media_files")
             .unwrap();
         assert!(
             archive
@@ -7101,9 +7135,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// Checks that persisting a downloaded path updates the attachment content stored in the archive.
+    /// Checks that persisting a downloaded path updates the attachment the archive reads back.
     #[test]
-    fn media_paths_are_written_into_the_content() {
+    fn media_paths_are_recorded_for_the_attachment() {
         let archive = Archive::in_memory().expect("opens");
         let chat = "1@s.whatsapp.net";
         archive.ensure_chat(chat, "A").expect("chat");
@@ -7148,7 +7182,7 @@ pub(crate) mod tests {
                 "SELECT id, mentions FROM messages WHERE chat = ?1 AND from_me = 0
                  AND id NOT LIKE 'zapfast-timer-%'
                  ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC,
-                          rowid DESC
+                          arrival DESC
                  LIMIT ?2",
             )
             .unwrap();
