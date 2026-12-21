@@ -472,6 +472,8 @@ local = [
 # The client side of remote mode: talk to a zapfast-server instead, with
 # each paired server's device key in the OS keyring.
 remote = [
+    # Applies the server's archive changesets to the replica (ADR-007).
+    "rusqlite/session",
     "dep:rmp-serde",
     "dep:tokio-rustls",
     "dep:futures-util",
@@ -482,6 +484,8 @@ remote = [
 # The headless zapfast-server binary, which runs the engine.
 server = [
     "engine",
+    # Captures each committed batch of the archive as a changeset (ADR-007).
+    "rusqlite/session",
     "dep:rmp-serde",
     "dep:tokio-rustls",
     "dep:futures-util",

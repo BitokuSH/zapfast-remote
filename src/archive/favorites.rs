@@ -296,7 +296,11 @@ mod tests {
         connection.execute_batch(SCHEMA).unwrap();
         adopt_local_marks(&connection).unwrap();
         adopt_local_marks(&connection).unwrap();
-        let archive = Archive { connection };
+        let archive = Archive {
+            #[cfg(feature = "server")]
+            capture: Default::default(),
+            connection,
+        };
         assert_eq!(chats(&archive), ["x@s.whatsapp.net"]);
         archive
             .apply_phone_favorites(&[favorite("p@s.whatsapp.net")], 1)

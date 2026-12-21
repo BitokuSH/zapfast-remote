@@ -31,6 +31,8 @@ impl Archive {
         ensure!(path.is_file(), "The archive is unavailable");
         let key = super::encryption::key_for(path)?;
         Ok(Self {
+            #[cfg(feature = "server")]
+            capture: Default::default(),
             connection: super::encryption::read_only(path, &key)?,
         })
     }

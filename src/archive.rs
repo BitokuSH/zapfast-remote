@@ -15,6 +15,8 @@ use crate::model::{
 mod broadcast_lists;
 pub use broadcast_lists::Adopted;
 mod calls;
+#[cfg(feature = "server")]
+pub mod capture;
 pub mod chat_export;
 pub use calls::CALL_LOG_LIMIT;
 mod drafts;
@@ -65,6 +67,9 @@ pub struct ArchivedSticker {
 }
 
 pub struct Archive {
+    /// Declared first, so a session is deleted before its connection closes.
+    #[cfg(feature = "server")]
+    capture: std::cell::RefCell<Option<capture::Capture>>,
     connection: Connection,
 }
 
@@ -684,19 +689,38 @@ impl Archive {
     /// cannot hold a `Batch` across its work. Each call must be paired with
     /// one `end_batch`. Batches opened meanwhile nest inside it.
     pub fn begin_batch(&self) -> Result<()> {
-        self.connection.execute_batch("SAVEPOINT outer_batch")
+        self.connection.execute_batch("SAVEPOINT outer_batch")?;
+        #[cfg(feature = "server")]
+        self.capture_opened();
+        Ok(())
     }
 
     /// Commits the writes since `begin_batch`. When the commit fails, they
     /// roll back, so no transaction is left open.
     pub fn end_batch(&self) -> Result<()> {
+        #[cfg(feature = "server")]
+        let captured = match self.capture_closing() {
+            Ok(captured) => captured,
+            Err(error) => {
+                self.roll_back_outer_batch();
+                return Err(error);
+            }
+        };
         if let Err(error) = self.connection.execute_batch("RELEASE outer_batch") {
-            let _ = self
-                .connection
-                .execute_batch("ROLLBACK TO outer_batch; RELEASE outer_batch");
+            self.roll_back_outer_batch();
             return Err(error);
         }
+        #[cfg(feature = "server")]
+        self.capture_committed(captured);
         Ok(())
+    }
+
+    fn roll_back_outer_batch(&self) {
+        let _ = self
+            .connection
+            .execute_batch("ROLLBACK TO outer_batch; RELEASE outer_batch");
+        #[cfg(feature = "server")]
+        self.capture_rolled_back();
     }
 
     /// Whether writes made now may still roll back with an open batch.
@@ -748,7 +772,11 @@ impl Archive {
         local_files::migrate(&connection)?;
         favorites::adopt_local_marks(&connection)?;
         Self::prune_receipts(&connection)?;
-        Ok(Self { connection })
+        Ok(Self {
+            #[cfg(feature = "server")]
+            capture: Default::default(),
+            connection,
+        })
     }
 
     /// Creates a chat or replaces a phone-number title with a better name. A
@@ -3667,6 +3695,9 @@ impl Archive {
 
     /// Clears all archived data during unlinking.
     pub fn clear(&self) -> Result<()> {
+        // A replica takes a snapshot rather than every row's deletion.
+        #[cfg(feature = "server")]
+        self.snapshot_required();
         self.connection.execute_batch(
             "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes; DELETE FROM media_files; DELETE FROM status_files; DELETE FROM local_meta;",
         )

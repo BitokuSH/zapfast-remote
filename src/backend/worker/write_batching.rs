@@ -9,7 +9,9 @@
 //! ```
 //!
 //! `ZAPFAST_BENCH_CHATS`, `ZAPFAST_BENCH_MESSAGES` and
-//! `ZAPFAST_BENCH_REMOVALS` change the size. All the data is synthetic:
+//! `ZAPFAST_BENCH_REMOVALS` change the size. In a build with the `server`
+//! feature, `ZAPFAST_BENCH_CAPTURE=1` captures every committed batch into
+//! the change log, as a server's worker does. All the data is synthetic:
 //! made-up ids, text and thumbnails.
 
 use super::*;
@@ -252,6 +254,13 @@ fn history_write_bench() {
     let path = directory.path().join("archive.db");
     let (mut worker, events, _commands, _wa) = super::receipt_tests::worker();
     worker.archive = Archive::open_encrypted_for_test(&path, &[7; 32]).unwrap();
+    // As a server's worker: every committed batch logs its changeset.
+    #[cfg(feature = "server")]
+    let capture = setting("ZAPFAST_BENCH_CAPTURE", 0) == 1;
+    #[cfg(feature = "server")]
+    if capture {
+        worker.archive.start_capture_for_test();
+    }
     worker.me_pn = Some(ME_IN_GROUPS.to_owned());
     let chat_ids: Vec<String> = chunks
         .iter()
@@ -266,6 +275,8 @@ fn history_write_bench() {
         }
     });
     let after_history = (size(&path), size(&path.with_extension("db-wal")));
+    #[cfg(feature = "server")]
+    let logged_history = capture.then(|| worker.archive.change_log_size_for_test());
 
     // The phone sends recent history first and the full history after it,
     // so a first sync files many messages twice.
@@ -324,6 +335,15 @@ fn history_write_bench() {
         mib(deletions.write_bytes),
         mib(deletions.wchar),
     );
+    #[cfg(feature = "server")]
+    if let Some((entries, bytes)) = logged_history {
+        let (all_entries, all_bytes) = worker.archive.change_log_size_for_test();
+        println!(
+            "change log: {entries} entries, {:.1} MiB after the history; {all_entries} entries, {:.1} MiB in all",
+            mib(bytes as u64),
+            mib(all_bytes as u64),
+        );
+    }
 }
 
 fn test_worker() -> (Worker, std::sync::mpsc::Receiver<Event>) {

@@ -27,6 +27,8 @@ pub struct WhatsApp;
 
 impl Engine for WhatsApp {
     fn start(&self, dirs: &AccountDirs, waker: Waker) -> Backend {
+        // Each turn of the worker commits with its changeset (ADR-007).
+        crate::archive::capture::enable(&dirs.archive_db());
         // The worker words its errors in one language; each client keeps
         // its own for what it draws.
         let mut backend = Backend::spawn(dirs.clone(), crate::i18n::Locale::default(), waker);

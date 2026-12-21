@@ -68,6 +68,10 @@ authority or domain name is needed.
 Back up the `data` and `keys` volumes separately: the archives in `data`
 cannot be opened without the keys.
 
+Each account's archive on the server also keeps a log of its recent
+changes, for the desktops that follow it: at most 30 days of changes and
+at most 1 GB. Allow for up to that much more disk per account.
+
 The commands below run inside the container. With the compose example,
 start each with
 `docker compose -f contrib/server/compose.yaml exec zapfast-server`.

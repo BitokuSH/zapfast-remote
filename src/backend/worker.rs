@@ -68,6 +68,7 @@ mod state_replay;
 mod statuses;
 mod sticker_pace;
 mod stickers;
+mod turns;
 #[cfg(test)]
 mod write_batching;
 
@@ -1106,6 +1107,7 @@ pub async fn run(
             }
         }
     };
+    let mut turn = turns::first(&archive, &dirs);
     // Commands sent while the archive opened stay queued in their order, but the devices picked in
     // Settings apply before the link starts: a call can ring before the queue is read.
     let mut early: VecDeque<Command> = std::iter::from_fn(|| inbox.try_recv().ok()).collect();
@@ -1301,6 +1303,8 @@ pub async fn run(
         forward_queue: None,
     };
     worker.load_state();
+    worker.end_turn(&mut turn);
+    let backfills = worker.begin_backfills();
     worker.backfill();
     worker.backfill_wrapped_stickers();
     worker.backfill_extended_polls();
@@ -1313,6 +1317,8 @@ pub async fn run(
     worker.backfill_interactive();
     worker.adopt_broadcast_lists();
     worker.relocate_media();
+    worker.end_backfills(backfills);
+    turn = worker.begin_turn();
     discard_attachment_staging(&worker.dirs.media_cache_dir());
     discard_attachment_staging(&worker.dirs.sticker_cache_dir());
     // Saved stickers are user data, but an interrupted download's staging
@@ -1320,6 +1326,7 @@ pub async fn run(
     // otherwise stay there forever, this folder having no other sweep.
     discard_attachment_staging(&worker.dirs.saved_sticker_dir());
     worker.start_bot().await;
+    worker.end_turn(&mut turn);
     let mut wa_events = wa_events;
     let mut tick = tokio::time::interval(link_watch::CHECK_INTERVAL);
     'commands: loop {
@@ -1331,6 +1338,7 @@ pub async fn run(
             .call
             .as_ref()
             .and_then(|runtime| runtime.frames.clone());
+        turn = worker.begin_turn();
         tokio::select! {
             command = next_command(&mut early, &mut inbox) => {
                 match command {
@@ -1424,10 +1432,14 @@ pub async fn run(
                 worker.reconcile_call().await;
             }
         }
+        worker.end_turn(&mut turn);
     }
+    worker.end_turn(&mut turn);
+    turn = worker.begin_turn();
     worker.stop_chat_export().await;
     worker.shutdown_call().await;
     worker.stop_bot().await;
+    worker.end_turn(&mut turn);
 }
 
 impl Worker {

@@ -12,8 +12,10 @@
 //! `ZAPFAST_BENCH_MESSAGES` and `ZAPFAST_BENCH_CHATS` change the size, and
 //! `ZAPFAST_BENCH_ARCHIVED` files that many older messages first, untimed,
 //! as a long-used archive holds; with `ZAPFAST_BENCH_READ=1` they are read
-//! before the catch-up starts. All the data is synthetic: made-up ids, names
-//! and text.
+//! before the catch-up starts. In a build with the `server` feature,
+//! `ZAPFAST_BENCH_CAPTURE=1` captures every committed batch into the change
+//! log, as a server's worker does. All the data is synthetic: made-up ids,
+//! names and text.
 
 use super::*;
 
@@ -26,7 +28,12 @@ fn setting(name: &str, default: usize) -> usize {
 
 /// The `n`th message of the backlog: chats take turns, a third of them
 /// groups, with a photo now and then and some replies.
-fn backlog_message(prefix: &str, n: usize, chats: usize, at: i64) -> wa_events::InboundMessage {
+pub(super) fn backlog_message(
+    prefix: &str,
+    n: usize,
+    chats: usize,
+    at: i64,
+) -> wa_events::InboundMessage {
     let index = n % chats;
     let group = index.is_multiple_of(3);
     let chat = if group {
@@ -108,6 +115,11 @@ fn catch_up_bench() {
     let path = directory.path().join("archive.db");
     let (mut worker, events, _commands, _wa) = super::receipt_tests::worker();
     worker.archive = Archive::open_encrypted_for_test(&path, &[7; 32]).unwrap();
+    // As a server's worker: every committed batch logs its changeset.
+    #[cfg(feature = "server")]
+    if setting("ZAPFAST_BENCH_CAPTURE", 0) == 1 {
+        worker.archive.start_capture_for_test();
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -141,6 +153,11 @@ fn catch_up_bench() {
             worker.archive.set_unread(&chat.id, 0).unwrap();
         }
     }
+    #[cfg(feature = "server")]
+    let logged_before = worker
+        .archive
+        .capturing()
+        .then(|| worker.archive.change_log_size_for_test());
     let (sender, mut waiting) = mpsc::unbounded_channel();
     let batch: Vec<_> = (0..messages)
         .map(|n| backlog_message("B", n, chats, 1_760_000_000))
@@ -189,4 +206,14 @@ fn catch_up_bench() {
         seconds * 1000.0 / messages as f64,
         slowest.0.as_secs_f64() * 1000.0,
     );
+    #[cfg(feature = "server")]
+    if let Some((entries, bytes)) = logged_before {
+        let (after_entries, after_bytes) = worker.archive.change_log_size_for_test();
+        println!(
+            "change log: {} entries, {:.2} MiB for the catch-up ({:.2} KiB a message)",
+            after_entries - entries,
+            (after_bytes - bytes) as f64 / (1024.0 * 1024.0),
+            (after_bytes - bytes) as f64 / 1024.0 / messages as f64,
+        );
+    }
 }
