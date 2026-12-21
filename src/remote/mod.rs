@@ -20,6 +20,8 @@ pub mod convert;
 pub mod key_file;
 #[cfg(any(feature = "remote", feature = "server"))]
 pub mod pairing;
+#[cfg(feature = "remote")]
+pub mod replica;
 #[cfg(feature = "server")]
 pub mod server;
 #[cfg(any(feature = "remote", feature = "server"))]

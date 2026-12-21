@@ -367,7 +367,7 @@ fn keyring_failure(error: keyring_core::Error) -> std::io::Error {
 
 /// The OS keyring: the Secret Service on Linux, the Keychain on macOS, the
 /// Credential Manager on Windows, as the archive keys use.
-fn os_store() -> std::io::Result<Arc<KeyringStore>> {
+pub(crate) fn os_store() -> std::io::Result<Arc<KeyringStore>> {
     #[cfg(target_os = "linux")]
     let store = zbus_secret_service_keyring_store::Store::new();
     #[cfg(target_os = "macos")]

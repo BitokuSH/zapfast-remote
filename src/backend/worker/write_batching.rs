@@ -151,7 +151,11 @@ fn entry(
 
 /// A sync of `chats` chats holding `messages` messages between them, a
 /// quarter of them groups, in chunks of `per_chunk` chats.
-fn synthetic_history(chats: usize, messages: usize, per_chunk: usize) -> Vec<ParsedHistory> {
+pub(super) fn synthetic_history(
+    chats: usize,
+    messages: usize,
+    per_chunk: usize,
+) -> Vec<ParsedHistory> {
     // Some chats are busy and most are quiet, as on a real phone.
     let weights: Vec<usize> = (0..chats).map(|i| 1 + 40 / (1 + i % 50)).collect();
     let total: usize = weights.iter().sum();
@@ -199,7 +203,7 @@ fn synthetic_history(chats: usize, messages: usize, per_chunk: usize) -> Vec<Par
 }
 
 /// The phone's "delete for me" of `id`, as the runtime queues it.
-fn deletion(worker: &Worker, chat: &str, id: &str) -> RuntimeEvent {
+pub(super) fn deletion(worker: &Worker, chat: &str, id: &str) -> RuntimeEvent {
     RuntimeEvent::MessageRemoval {
         generation: worker.privacy_generation,
         event: Arc::new(wa_events::Event::DeleteMessageForMeUpdate(

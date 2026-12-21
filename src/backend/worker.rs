@@ -63,6 +63,8 @@ mod new_group;
 mod poll_history;
 mod polls;
 mod prefetch;
+#[cfg(all(test, feature = "server", feature = "remote"))]
+mod replica_sync;
 mod star_recovery;
 mod state_replay;
 mod statuses;
