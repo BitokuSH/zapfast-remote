@@ -151,6 +151,7 @@ fn attach(app: &mut App, link: &RemoteLink, account: &str) {
         server_account: RemoteAccountId(account.into()),
         dirs: app.account().dirs.clone(),
         locale: app.locale,
+        replica: None,
     };
     let waker = app.demo_waker();
     app.backend = Backend::remote(link, remote, waker);

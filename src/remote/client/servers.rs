@@ -406,6 +406,9 @@ pub struct ServerLinks {
     links: HashMap<ServerId, RemoteLink>,
     app_version: String,
     timing: Timing,
+    /// Where remote accounts' replica keys are kept; `None` keeps no
+    /// replica (ADR-007).
+    replica_keys: Option<crate::remote::replica::ReplicaKeys>,
     /// States shown for servers without a link, for the demo's pages.
     #[cfg(any(test, feature = "demo"))]
     shown: HashMap<ServerId, ServerState>,
@@ -438,9 +441,17 @@ impl ServerLinks {
             links: HashMap::new(),
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             timing: Timing::default(),
+            replica_keys: None,
             #[cfg(any(test, feature = "demo"))]
             shown: HashMap::new(),
         }
+    }
+
+    /// Keeps a replica of each remote account opened from now on, its key
+    /// in `keys` (ADR-007).
+    pub fn with_replica_keys(mut self, keys: crate::remote::replica::ReplicaKeys) -> Self {
+        self.replica_keys = Some(keys);
+        self
     }
 
     /// Sets how links opened from now on speak and wait (tests).
@@ -579,6 +590,7 @@ impl ServerLinks {
             server_account: RemoteAccountId(place.account.clone()),
             dirs,
             locale,
+            replica: self.replica_keys.clone(),
         };
         Ok(Backend::remote(&link, account, waker))
     }

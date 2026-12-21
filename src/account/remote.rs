@@ -51,8 +51,19 @@ impl Remotes {
                     }
                 }
             };
+            let mut links = ServerLinks::new(registry, credentials);
+            // Each remote account's replica has a key of its own in the OS
+            // keyring; without the keyring no replica is kept.
+            if !cfg!(test) {
+                match crate::remote::replica::ReplicaKeys::os() {
+                    Ok(keys) => links = links.with_replica_keys(keys),
+                    Err(error) => {
+                        log::warn!("the OS keyring is not available for replica keys: {error}")
+                    }
+                }
+            }
             Self {
-                links: ServerLinks::new(registry, credentials),
+                links,
                 window: Default::default(),
             }
         }

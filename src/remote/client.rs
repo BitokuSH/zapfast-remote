@@ -81,6 +81,7 @@ mod fetch;
 mod local;
 mod media;
 pub mod pair;
+mod replication;
 pub mod servers;
 #[cfg(all(test, feature = "server"))]
 mod tests;
@@ -88,6 +89,7 @@ mod upload;
 
 use fetch::{Effect, Fetches, Parked};
 use media::ClientMedia;
+use replication::{Replication, Step};
 use upload::{ReadChunk, Sending, UploadBook};
 
 /// How long a request is remembered for its replies. The hub keeps its
@@ -128,6 +130,9 @@ pub struct Timing {
     pub backoff_max: Duration,
     /// How often cancel flags and upload gates are looked at.
     pub watch_tick: Duration,
+    /// The longest a notice waits for the replica to reach the change it
+    /// follows (ADR-007).
+    pub replica_hold: Duration,
 }
 
 impl Default for Timing {
@@ -138,6 +143,7 @@ impl Default for Timing {
             backoff_min: Duration::from_millis(500),
             backoff_max: Duration::from_secs(60),
             watch_tick: Duration::from_millis(100),
+            replica_hold: Duration::from_secs(3),
         }
     }
 }
@@ -293,6 +299,9 @@ pub struct RemoteAccount {
     pub dirs: AccountDirs,
     /// The interface's language from the first moment.
     pub locale: Locale,
+    /// Where the key of the account's replica is kept (ADR-007); `None`
+    /// keeps no replica, and notices are not held for one.
+    pub replica: Option<crate::remote::replica::ReplicaKeys>,
 }
 
 /// One connection to a server, shared by its accounts. Cloning shares it;
@@ -345,6 +354,8 @@ enum Control {
     Register {
         account: RemoteAccountId,
         sink: Sink,
+        /// The replica's file and keys, when it keeps one.
+        replica: Option<(PathBuf, crate::remote::replica::ReplicaKeys)>,
     },
     Unregister {
         account: RemoteAccountId,
@@ -403,6 +414,7 @@ impl RemoteLink {
         let (control, inbox) = mpsc::unbounded_channel();
         let (state_tx, state) = watch::channel(ServerState::Connecting { attempt: 1 });
         let (reads_tx, reads) = mpsc::channel(upload::READ_AHEAD);
+        let (replica_tx, replica_done) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             control,
             state,
@@ -428,6 +440,8 @@ impl RemoteLink {
             reads,
             statuses: HashMap::new(),
             outbox: VecDeque::new(),
+            replication: Replication::new(replica_tx, config.timing.replica_hold),
+            replica_done,
             next_request: 1,
             next_ping: 1,
             dialer: std::marker::PhantomData,
@@ -502,6 +516,10 @@ impl RemoteLink {
         let sink = self.shared.next_sink.fetch_add(1, Ordering::Relaxed);
         let files = AccountFiles::new(&account);
         let media = files.media.clone();
+        let replica = account
+            .replica
+            .clone()
+            .map(|keys| (crate::remote::replica::path(&account.dirs), keys));
         let _ = self.shared.control.send(Control::Register {
             account: account.server_account.clone(),
             sink: Sink {
@@ -510,6 +528,7 @@ impl RemoteLink {
                 waker: waker.clone(),
                 files,
             },
+            replica,
         });
         self.shared.set_locale(account.locale);
         let router = Router {
@@ -791,6 +810,10 @@ struct Connection<D: Dial> {
     statuses: HashMap<RemoteAccountId, Broadcast>,
     /// What the media steps decided, for [`Connection::flush`] to carry out.
     outbox: VecDeque<Effect>,
+    /// Each account's replica (ADR-007).
+    replication: Replication,
+    /// What the replicas' threads did.
+    replica_done: mpsc::UnboundedReceiver<(replication::Tag, crate::remote::replica::Done)>,
     next_request: u64,
     next_ping: u64,
     /// The dialer's link type, which `serve` takes.
@@ -905,8 +928,12 @@ impl<D: Dial> Connection<D> {
     fn offline(&mut self, control: Option<Control>) -> bool {
         match control {
             None | Some(Control::Close) => false,
-            Some(Control::Register { account, sink }) => {
-                self.register(account, sink);
+            Some(Control::Register {
+                account,
+                sink,
+                replica,
+            }) => {
+                self.register(account, sink, replica);
                 true
             }
             Some(Control::Unregister { account, sink }) => {
@@ -946,12 +973,21 @@ impl<D: Dial> Connection<D> {
         }
     }
 
-    fn register(&mut self, account: RemoteAccountId, sink: Sink) {
+    fn register(
+        &mut self,
+        account: RemoteAccountId,
+        sink: Sink,
+        replica: Option<(PathBuf, crate::remote::replica::ReplicaKeys)>,
+    ) {
         if self.accounts.contains_key(&account) {
             log::warn!(
                 "remote account {} was attached twice; the newer one takes its events",
                 account.0
             );
+        }
+        if let Some((path, keys)) = replica {
+            self.replication
+                .register(account.clone(), sink.id, path, keys);
         }
         self.accounts.insert(account, sink);
     }
@@ -963,6 +999,7 @@ impl<D: Dial> Connection<D> {
             .is_some_and(|known| known.id == sink)
         {
             self.accounts.remove(account);
+            self.replication.unregister(account, sink);
             self.online.remove(account);
             self.receipts.remove(account);
             self.statuses.remove(account);
@@ -1010,6 +1047,11 @@ impl<D: Dial> Connection<D> {
         let lost = self.sending.lost(self.locale);
         self.outbox.extend(lost);
         self.settle_offline();
+        for step in self.replication.lost() {
+            if let Step::Deliver(account, body) = step {
+                self.notice(account, body);
+            }
+        }
         for (_, (answer, _)) in self.answers.drain() {
             answer(Err(RequestError::NotConnected));
         }
@@ -1070,6 +1112,11 @@ impl<D: Dial> Connection<D> {
         if self.flush(link).await.is_err() {
             return Ended::Lost;
         }
+        // Each replica asks what it lacks.
+        let steps = self.replication.connected(&mut self.next_request);
+        if self.steps(link, steps).await.is_err() {
+            return Ended::Lost;
+        }
         let mut heartbeat = tokio::time::interval(self.timing.heartbeat);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         heartbeat.tick().await;
@@ -1093,9 +1140,9 @@ impl<D: Dial> Connection<D> {
                 control = self.inbox.recv() => match control {
                     None | Some(Control::Close) => return Ended::Closed,
                     Some(Control::Reconnect) => return Ended::Again,
-                    Some(Control::Register { account, sink }) => {
+                    Some(Control::Register { account, sink, replica }) => {
                         let id = sink.id;
-                        self.register(account.clone(), sink);
+                        self.register(account.clone(), sink, replica);
                         if self.send_command(link, account, id, Command::ReplayState).await.is_err() {
                             return Ended::Lost;
                         }
@@ -1136,10 +1183,21 @@ impl<D: Dial> Connection<D> {
                         return Ended::Lost;
                     }
                 }
+                Some((tag, done)) = self.replica_done.recv() => {
+                    let steps = self.replication.done(tag, done, &mut self.next_request);
+                    if self.steps(link, steps).await.is_err() {
+                        return Ended::Lost;
+                    }
+                }
                 _ = watching.tick(), if !self.watches.is_empty()
                     || self.sending.is_active()
-                    || self.fetches.is_waiting() => {
+                    || self.fetches.is_waiting()
+                    || self.replication.is_waiting() => {
                     if self.cancel_watched(link).await.is_err() {
+                        return Ended::Lost;
+                    }
+                    let steps = self.replication.tick(&mut self.next_request);
+                    if self.steps(link, steps).await.is_err() {
                         return Ended::Lost;
                     }
                     let cancelled = self.sending.watch(self.locale);
@@ -1489,15 +1547,37 @@ impl<D: Dial> Connection<D> {
         let frame = match message {
             Message::Frame { frame, .. } => frame,
             Message::Blob(chunk) => {
+                if let Some(steps) = self.replication.chunk(&chunk) {
+                    return self.steps(link, steps).await;
+                }
                 let effects = self.fetches.chunk(chunk);
                 self.outbox.extend(effects);
                 return self.flush(link).await;
             }
         };
         match frame {
-            Frame::Notice(Notice { account, body, .. }) => self.notice(account, body),
+            Frame::Notice(Notice {
+                account,
+                after_change,
+                body,
+            }) => {
+                let steps =
+                    self.replication
+                        .notice(account, after_change, body, &mut self.next_request);
+                return self.steps(link, steps).await;
+            }
+            Frame::Changed(changed) => {
+                let steps = self.replication.changed(
+                    &changed.account,
+                    changed.last,
+                    &mut self.next_request,
+                );
+                return self.steps(link, steps).await;
+            }
             Frame::Reply(Reply { id, body }) => {
-                if let Some(effects) = self.fetches.reply(id, &body) {
+                if let Some(steps) = self.replication.reply(id, &body, &mut self.next_request) {
+                    return self.steps(link, steps).await;
+                } else if let Some(effects) = self.fetches.reply(id, &body) {
                     self.outbox.extend(effects);
                 } else if let Some(effects) = self.sending.reply(id, &body, self.locale) {
                     self.outbox.extend(effects);
@@ -1512,14 +1592,25 @@ impl<D: Dial> Connection<D> {
             }
             Frame::Unrequested(Unrequested { account, body }) => self.reply(None, account, body),
             Frame::Ping(Ping { seq }) => send_frame(link, Frame::Pong(Pong { seq })).await?,
-            // No replica follows the changes yet.
-            Frame::Pong(_) | Frame::Changed(_) => {}
+            Frame::Pong(_) => {}
             Frame::Error(error) => log::warn!("the server did not take a frame: {error:?}"),
             Frame::Hello(_)
             | Frame::Welcome(_)
             | Frame::Refused(_)
             | Frame::Request(_)
             | Frame::Cancel(_) => log::warn!("the server sent a frame out of turn"),
+        }
+        self.flush(link).await
+    }
+
+    /// Carries out what the replicas decided: frames go out, notices on to
+    /// their accounts; then whatever that queued.
+    async fn steps(&mut self, link: &mut D::Link, steps: Vec<Step>) -> Result<(), TransportError> {
+        for step in steps {
+            match step {
+                Step::Frame(frame) => send_frame(link, frame).await?,
+                Step::Deliver(account, body) => self.notice(account, body),
+            }
         }
         self.flush(link).await
     }

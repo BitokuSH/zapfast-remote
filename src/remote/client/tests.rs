@@ -22,6 +22,7 @@ use crate::remote::server::{
 };
 
 mod desktops;
+mod replica;
 
 /// How long a test waits for something that must happen.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -183,6 +184,7 @@ impl Server {
                 backoff_min: Duration::from_millis(20),
                 backoff_max: Duration::from_millis(200),
                 watch_tick: Duration::from_millis(20),
+                replica_hold: Duration::from_millis(500),
             },
         }
     }
@@ -242,6 +244,7 @@ fn account(server_account: &str, root: &Path) -> RemoteAccount {
         server_account: RemoteAccountId(server_account.into()),
         dirs,
         locale: Locale::default(),
+        replica: None,
     }
 }
 

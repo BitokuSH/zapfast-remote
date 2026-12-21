@@ -185,6 +185,7 @@ mod live {
             backoff_min: Duration::from_millis(20),
             backoff_max: Duration::from_millis(200),
             watch_tick: Duration::from_millis(20),
+            replica_hold: Duration::from_millis(500),
         }
     }
 
@@ -475,6 +476,7 @@ mod live {
                 server_account: RemoteAccountId(number.clone()),
                 dirs,
                 locale: crate::i18n::Locale::default(),
+                replica: None,
             },
             Waker::default(),
         );

@@ -148,6 +148,7 @@ fn shown_desktop(server: &Server, root: &std::path::Path, device: &str) -> App {
         server_account: RemoteAccountId(ACCOUNT.into()),
         dirs: app.account().dirs.clone(),
         locale: app.locale,
+        replica: None,
     };
     let waker = app.demo_waker();
     app.backend = Backend::remote(&link, remote, waker);
@@ -173,6 +174,7 @@ fn hidden_desktop(server: &Server, root: &std::path::Path, device: &str) -> App 
         server_account: RemoteAccountId(ACCOUNT.into()),
         dirs: account.dirs.clone(),
         locale: app.locale,
+        replica: None,
     };
     account.backend = Backend::remote(&link, remote, app.demo_waker());
     account.link = LinkStatus::Starting;
