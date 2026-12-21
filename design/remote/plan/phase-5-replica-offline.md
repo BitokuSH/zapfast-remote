@@ -21,6 +21,107 @@ extension and note where the fallback differs.
 - This is an archive migration and applies to local mode too, so it gets its
   own tests with fixtures of the old layout.
 
+#### Step 5.1 outcome
+
+Done in `src/archive/local_files.rs`, with small edits to the archive's
+readers and writers. Paths and the arrival order move in one migration,
+version 1 of `meta` key `local_files`.
+
+- Moved out of shared rows:
+  - `messages.content`: `$.media.path` and `$.card.image.path` (slot
+    `media`), `$.motion.path` (`motion`), `$.audio.path` (`audio`) and
+    `$.card.carousel[i].image.path` (`card:i`) go to
+    `media_files (chat, id, slot, path)`.
+  - `statuses.content` `$.media.path` goes to `status_files (id, path)`.
+  - `stickers.path` goes to `sticker_files (hash, path)`. The column stays,
+    always NULL, so an older build still opens the archive.
+  - `meta` keys `download_folder:*` and `download_folder_owner:*` go to
+    `local_meta (key, value)`; `download_folders.rs` reads and writes there.
+  - Nothing else holds a path: avatars are files only, `quoted`, `reactions`
+    and `mentions` carry none, and the other tables were checked.
+- Triggers delete a message's, a status's and a sticker's files with their
+  row, so a replica's own files follow the rows `apply` deletes. `clear`
+  empties the new tables except `sticker_files`, as it leaves `stickers`.
+- Readers put the paths back (`fill_files` after each query that returns
+  messages, a join for statuses and stickers), so the interface and the
+  wire see the same `Message` as before. A write of a message's content
+  replaces its recorded files with the paths that content holds, which is
+  what writing a path inside the content did; files already recorded as
+  they are are not written again. A download (`put_media_path_at`) now
+  writes only its `media_files` row and no longer rewrites the message.
+  Path listings (`media_paths`, `motion_paths`, `carousel_media_paths`,
+  `files_only_in`, `file_in_use`, a removed chat's files, recent stickers)
+  read `media_files` instead of `json_extract` over every message.
+- Merges (privacy id into phone number, broadcast list into a person's
+  chat) copy the moved messages' files as their upsert settles content, and
+  `settle_duplicates` compares and restores files along with content.
+- Arrival order: `messages.arrival` (`MIGRATIONS`), indexed. A new row takes
+  `MAX(arrival) + 1` in `insert_message`, and a trigger numbers any other
+  insert the same way, so the merges and tests' raw inserts need no change.
+  Existing rows take their rowid, which is exactly today's order. Every
+  `ORDER BY`, cursor and position that broke ties with `rowid` uses
+  `arrival`: the chat list's last message, the unread boundary and unread
+  mention window, paging (`messages`, `messages_range`), search, the info
+  panel's media, the album and its anchor, `oldest`, `latest_id_from`,
+  `unread_incoming`, the call log, broadcast-list adoption and the chat
+  export's cursor and ceiling. The chat list still joins its last message
+  by rowid, which is only a row's handle inside one file.
+- Migration: each 2,000 messages without an arrival number are numbered and
+  stripped in one `Batch`, so the write-ahead log stays small and a stopped
+  migration resumes; statuses, stickers, folder names and the version mark
+  then move in one more. Readable content is rewritten exactly as this
+  build writes it when it reads back unchanged; anything else (content of a
+  newer build) loses only its paths, every other field kept. Edited rows
+  keep their stored (edited) content: only the path leaves it. The
+  derived-content backfills (`backfill`, interactive v4, albums, view once,
+  round videos) still read the message with its paths, carry them with
+  `keep_local_paths` and write them back through `set_derived` or
+  `set_content`, which records them again; their existing tests pass
+  unchanged. One info line gives counts only.
+- Tests (`archive::local_files::tests`): every table has a primary key
+  (all did; no table needed one); stored content carries no path and reads
+  back whole, including a carousel, an audio sticker and a motion photo; a
+  download records its file without rewriting the message; an old-layout
+  SQLCipher archive (paths in content, `stickers.path`, folder names in
+  `meta`, an edited row, a newer build's content, ties within one second)
+  migrates with every path, the edit and the order kept, a message filed
+  afterwards comes last, and opening again or rerunning the migration
+  changes no row; an interrupted migration resumes; `split_paths` takes
+  only paths. Existing tests that wrote paths into content JSON or made
+  content writes fail now do the same to `media_files`
+  (`a_revoked_message_lets_go_of_its_protobuf_and_its_own_files`,
+  `media_path_updates_must_actually_write_the_row` and the
+  `set_derived_update_failure` fixture).
+- Benchmarks, release build, the same machine, old and new binaries run
+  alternately twice:
+
+  | Bench | Before | After |
+  | --- | --- | --- |
+  | `history_write_bench` first sync (38,840 messages) | 14.0 s, 14.2 s; 185.7 MiB written; archive 83.9 MiB | 9.6 s, 10.5 s; 187.9 MiB written; archive 84.5 MiB |
+  | same, replay | 11.6 s, 11.9 s; 0.5 MiB | 8.2 s, 9.1 s; 0.5 MiB |
+  | same, 5,000 deletions | 1.58 s, 1.57 s; 1.2 MiB | 1.66 s, 0.96 s; 1.2 MiB |
+  | `catch_up_bench` (15,000 messages) | 8.05 s, 9.33 s | 8.12 s, 7.74 s |
+
+  Writes grow 1.2% (the arrival index). The history speed-up comes from
+  `Archive::message` now caching its statement, which history filing calls
+  for every message; the rest is noise. The new ignored
+  `local_files::tests::migration_bench` migrates 40,000 old-layout messages
+  (4,000 with a file) in 0.55 s, with a 5.4 MiB write-ahead log.
+- Deviations: `status_files` is a table of its own rather than a slot in
+  `media_files`, since statuses have no chat. The rowid tie-breaks of
+  `message_pins`, `stars` and `local_labels` (`pinned_at`, `starred_at`,
+  `created_at`) are left as they are: their ties are rare and their order
+  is not this step's; 5.4 should break them by primary key before replicas
+  show them.
+- Downgrades: an older build still opens a migrated archive, but it writes
+  paths into content again and its downloads are not in `media_files`.
+  Readers keep a path still in content when nothing is recorded, but the
+  path listings do not see it.
+- Needs the maintainer: run the migration once on a copy of a real,
+  long-used archive (Linux, and ideally Windows and macOS) and compare the
+  album, recent stickers, saved-download folders and a chat's order before
+  and after; only synthetic fixtures were used here.
+
 ### 5.2 Change capture on the server
 
 - Enable rusqlite's `session` feature for `remote` and `server` only.
