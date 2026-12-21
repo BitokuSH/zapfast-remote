@@ -18,8 +18,8 @@ use crate::paths::AccountDirs;
 use crate::remote::codec::{Channel, Message};
 use crate::remote::transport::{Loopback, Transport, TransportError, loopback};
 use crate::remote::wire::{
-    AccountSummary, Action, Broadcast, DeviceId, Frame, LinkState, Ping, RemoteAccountId, Reply,
-    ReplyBody, Request, RequestBody, RequestFailure, RequestId, Secret,
+    AccountSummary, Action, Broadcast, ChangeSeq, DeviceId, Frame, LinkState, Ping,
+    RemoteAccountId, Reply, ReplyBody, Request, RequestBody, RequestFailure, RequestId, Secret,
 };
 
 /// How long a test waits to be sure nothing arrives.
@@ -47,6 +47,8 @@ struct Fake {
 
 impl Engine for Fake {
     fn start(&self, dirs: &AccountDirs, _waker: Waker) -> Backend {
+        // As the real engine does; the tests advance the clock themselves.
+        crate::archive::capture::enable(&dirs.archive_db());
         let (backend, inbox, events) = Backend::recording_with_events();
         self.workers
             .lock()
@@ -357,6 +359,50 @@ async fn broadcasts_reach_every_connection_and_local_events_none() {
         ));
         assert!(client.quiet().await);
     }
+}
+
+/// Each notice names the newest change the worker committed when the hub
+/// relayed it, so the numbers never go back (ADR-007).
+#[tokio::test]
+async fn broadcasts_carry_the_change_they_follow() {
+    let hub = Harness::new(&["1"]);
+    let mut client = hub.client().await;
+    let clock =
+        crate::archive::capture::clock(&hub.data.account(&AccountId("1".into())).archive_db())
+            .expect("the engine enabled capture");
+    async fn notice(hub: &Harness, client: &mut Client, event: Event) -> Option<ChangeSeq> {
+        hub.emit("1", event);
+        match client.frame().await {
+            Frame::Notice(notice) => notice.after_change,
+            other => panic!("a notice, not {other:?}"),
+        }
+    }
+
+    assert_eq!(
+        notice(&hub, &mut client, chat_removed("fixture-0")).await,
+        None
+    );
+    clock.set(3);
+    assert_eq!(
+        notice(&hub, &mut client, chat_removed("fixture-1")).await,
+        Some(ChangeSeq(3))
+    );
+    clock.set(5);
+    let mut last = ChangeSeq(0);
+    for n in 2..5 {
+        let after = notice(&hub, &mut client, chat_removed(&format!("fixture-{n}")))
+            .await
+            .unwrap();
+        assert!(after >= last);
+        last = after;
+    }
+    assert_eq!(last, ChangeSeq(5));
+    // A link notice too, and a clock never goes back.
+    clock.set(4);
+    assert_eq!(
+        notice(&hub, &mut client, Event::Link(LinkStatus::Connected)).await,
+        Some(ChangeSeq(5))
+    );
 }
 
 #[tokio::test]

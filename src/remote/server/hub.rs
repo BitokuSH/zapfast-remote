@@ -76,8 +76,8 @@ use crate::remote::convert::{
 };
 use crate::remote::transport::Transport;
 use crate::remote::wire::{
-    AccountSummary, Action, BlobRef, BlobRequest, Broadcast, DeviceId, Frame, FrameError,
-    LinkState, Notice, Pong, RemoteAccountId, Reply, ReplyBody, Request, RequestBody,
+    AccountSummary, Action, BlobRef, BlobRequest, Broadcast, ChangeSeq, DeviceId, Frame,
+    FrameError, LinkState, Notice, Pong, RemoteAccountId, Reply, ReplyBody, Request, RequestBody,
     RequestFailure, Unrequested,
 };
 
@@ -364,12 +364,16 @@ struct Slot {
     receipts: ReceiptWatches,
     /// Whether a `RemoveAccount` is in flight.
     removing: bool,
+    /// The newest change the worker committed to the archive's change log,
+    /// when it captures changes (ADR-007).
+    changes: Option<Arc<crate::archive::capture::ChangeClock>>,
 }
 
 impl Slot {
     fn new(id: AccountId, dirs: AccountDirs, backend: Backend) -> Self {
         let remote = RemoteAccountId(id.as_str().to_owned());
         let linked = dirs.session_db().exists();
+        let changes = crate::archive::capture::clock(&dirs.archive_db());
         Self {
             blobs: Published::new(remote.clone()),
             summary: AccountSummary {
@@ -386,7 +390,19 @@ impl Slot {
             presence: Presence::default(),
             receipts: ReceiptWatches::default(),
             removing: false,
+            changes,
         }
+    }
+
+    /// The change a notice relayed now follows: the newest the worker
+    /// committed. An event is relayed after it was emitted, so this is
+    /// never older than the newest change committed before it was; a
+    /// client that applied it has every change the event can name.
+    fn after_change(&self) -> Option<ChangeSeq> {
+        self.changes
+            .as_ref()
+            .and_then(|clock| clock.last())
+            .map(ChangeSeq)
     }
 
     /// Tells the worker what a change of presence or typing changed.
@@ -578,7 +594,7 @@ impl Hub {
                         slot.link.clone().map(|state| {
                             Frame::Notice(Notice {
                                 account: slot.remote.clone(),
-                                after_change: None,
+                                after_change: slot.after_change(),
                                 body: Broadcast::Link(state),
                             })
                         })
@@ -1160,7 +1176,7 @@ impl Hub {
             Outbound::Broadcast(body) => {
                 let frame = Frame::Notice(Notice {
                     account: remote.clone(),
-                    after_change: None,
+                    after_change: slot.after_change(),
                     body,
                 });
                 self.deliver_all(&frame);
@@ -1245,6 +1261,7 @@ impl Hub {
         let public = without_secrets(&state);
         slot.link = Some(public.clone());
         let linking = slot.linking;
+        let after_change = slot.after_change();
         let connections: Vec<ConnectionId> = self.connections.keys().copied().collect();
         for connection in connections {
             let body = if Some(connection) == linking {
@@ -1256,7 +1273,7 @@ impl Hub {
                 connection,
                 Frame::Notice(Notice {
                     account: remote.clone(),
-                    after_change: None,
+                    after_change,
                     body: Broadcast::Link(body),
                 }),
             );
@@ -1276,6 +1293,7 @@ impl Hub {
         let account = slot.id.clone();
         tokio::task::spawn_blocking(move || {
             slot.backend.shutdown();
+            crate::archive::capture::disable(&slot.dirs.archive_db());
             let result = delete_account(engine.as_ref(), &slot.dirs);
             let _ = inputs.blocking_send(Input::Removed { account, result });
         });
