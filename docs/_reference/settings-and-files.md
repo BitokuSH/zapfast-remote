@@ -17,6 +17,7 @@ On Linux:
 | Paired servers | `~/.config/zapfast/servers.json` | Only with [remote mode](/remote-mode/): each server's name; its address and this computer's key are in the keyring |
 | Session keys | `~/.local/state/zapfast/accounts/<id>/session.db` | Deleting it unlinks that number |
 | Message archive | `~/.local/state/zapfast/accounts/<id>/archive.db` | Encrypted; the only copy of history WhatsApp will not send again |
+| Server account's copy | `~/.local/state/zapfast/accounts/<id>/replica.db` | Only with [remote mode](/remote-mode/): this computer's encrypted copy of the server's archive for that account, made again from the server whenever it is missing or unreadable |
 | Per-number settings | `~/.local/state/zapfast/accounts/<id>/settings.json` | Notifications, receipts, typing, automatic downloads, background history, the last open chat, the chat-list chip or label, and the wallpaper |
 | Stickers and packs | `~/.local/state/zapfast/accounts/<id>/stickers/` | Plain WebP files; each pack is a folder |
 | Wallpaper image | `~/.local/state/zapfast/accounts/<id>/wallpaper.jpg` | Copy of the chosen picture (or `.png`, `.webp`, `.gif`) |
@@ -105,6 +106,12 @@ archive to `archive-unreadable-<date>.db`, forgets the linked session, and
 shows the linking screen; linking again brings recent history back from your
 phone. Remove the old ZapFast entry under **Linked devices** on the phone
 afterwards.
+
+A server account's copy (`replica.db`) is encrypted the same way, with a
+key of its own in the same credential store, made for that account on this
+computer. Unlike the archive it needs no backup: if its key is gone or the
+file cannot be read, ZapFast deletes it and copies the server's archive
+again.
 
 Only the archive and its SQLite journal are encrypted. Session keys,
 downloaded media, profile pictures, stickers, and settings are ordinary files;

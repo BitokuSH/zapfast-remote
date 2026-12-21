@@ -271,6 +271,71 @@ Done in `src/archive/capture.rs` (server builds only) and
 - The client writes it to a staging file under its own key, verifies it, and
   replaces the replica atomically, as the plaintext migration does today.
 
+#### Step 5.3 outcome
+
+Done in `src/archive/feed.rs` (server builds), `src/remote/server/hub/replication.rs`,
+`src/remote/server/snapshots.rs` and `src/remote/wire/replica.rs`. What 5.2 kept in
+`capture.rs` and both sides need (`REPLICATED`, `LOCAL`, `LogState`, `schema_epoch`)
+moved to `src/archive/replicated.rs`, built for `server` and `remote`.
+
+- Protocol: pull, not push. `RequestBody::Replica` carries
+  `ReplicaRequest::Changes { after, offset }`, `Snapshot` and
+  `Release { snapshot }`; `BlobRequest::Snapshot { snapshot, offset }` streams
+  a snapshot's file like any blob; `ReplyBody::Changes(ChangeBatch)` and
+  `ReplyBody::SnapshotReady` answer; `Frame::Changed { account, last }` goes
+  to every connection on the replication channel whenever an account's
+  change clock moves on (the clock now calls a listener that wakes the hub),
+  so a client pulls even when no notice follows a change. Every addition is
+  a new variant, but an older peer would refuse them, so `PROTOCOL_VERSION`
+  is 2 (ADR-012: bumped on any incompatible wire change; client and server
+  ship together).
+- Changes: `Feed` reads the log on a connection of its own (one per account,
+  kept by the hub between requests, `busy_timeout` 5 s), in one short read
+  transaction per request, `CHANGES_BUDGET` (512 KiB) of changeset bytes per
+  reply, so a reply stays under `MAX_FRAME`. A change larger than what is
+  left is cut (`substr` in SQL, never read whole) and the client asks again
+  from the byte it reached. A marker ends a reply as a piece without bytes;
+  a missing number, or `LogState::must_snapshot`, sets `must_snapshot`.
+- Snapshot: `feed::snapshot` attaches a working file under a random 32-byte
+  transport key, then in one read transaction reads the newest `seq` (from
+  `sqlite_sequence`, so it is right after retention) and the schema epoch
+  and runs `sqlcipher_export` (ATTACH cannot run inside a transaction, so it
+  comes first). In the working copy the change log tables are dropped and
+  the other local tables emptied, then `VACUUM INTO` writes the staging
+  file without their pages, so no server path or old changeset reaches a
+  client; the working copy is deleted. The transport key is made on the
+  blocking thread, handed back with the result, put in the reply as a
+  `Secret` (hidden from `Debug`) and dropped; it is never logged or written.
+- Snapshot files live in the server's `cache/server/snapshots/` (0700, 0600
+  files), at most `MAX_SNAPSHOTS` (8), one per device and account (a newer
+  request replaces the device's older one). Only the device that asked may
+  fetch it. They are deleted on `Release`, ten minutes unused
+  (`SNAPSHOT_EXPIRY`, at the hub's sweep), with their account, on failure,
+  and every file there at startup.
+- Read path, measured (`the_worker_writes_on_while_a_snapshot_is_made`, 5,000
+  messages with 1 KiB raw each, a writer committing 5 messages a turn in a
+  loop): a 7.5 MiB snapshot held its read transaction 160 ms of 386 ms; the
+  writer committed 170 turns meanwhile, the slowest 8 ms, never refused;
+  the WAL reached 5.3 MiB. The copy reflects exactly the changes up to its
+  number, whatever the writer committed meanwhile (asserted).
+- Logging: snapshot sizes, timings and the `seq` it reflects; account,
+  connection and snapshot numbers; never a key, path or row.
+- Tests: `archive::feed::tests` (order, budget cuts and resuming by offset,
+  an offset past the change refused; a replica before the first marker,
+  inside and past retention; a schema change's marker ends the reply and a
+  replica at the marker follows the new epoch; a snapshot holds every
+  replicated table, no log tables, empty local tables, the same versions,
+  and opens with neither the archive key nor as plain SQLite; a snapshot
+  stopped after its export, strip or vacuum leaves no file; the writer goes
+  on during a snapshot), `remote::server::snapshots::tests`,
+  `remote::server::tests::each_new_change_is_announced_to_every_connection`,
+  wire round trips and `Debug` redaction of the transport key.
+- Deviations: the export copies the change log into the working copy before
+  it is dropped, which costs a write of the log's size per snapshot; ATTACH
+  of a filtered schema is not offered by `sqlcipher_export`, and exporting
+  table by table would lose the single-call consistency. The snapshot is
+  not compressed (encrypted pages do not compress).
+
 ### 5.4 Apply on the client
 
 - `remote::replica`: opens the client's SQLCipher archive with a keyring key
@@ -279,6 +344,113 @@ Done in `src/archive/capture.rs` (server builds only) and
 - A gap, a failed apply, or a schema mismatch triggers a new snapshot. The
   old replica stays readable until the new one is verified.
 - Broadcasts wait for their change number before reaching the window.
+
+#### Step 5.4 outcome
+
+Done in `src/archive/replica.rs` (the file), `src/remote/replica.rs` (path,
+key, thread) and `src/remote/client/replication.rs` (the protocol on the
+connection), with small hooks in `src/remote/client.rs`.
+
+- File and key: `state/accounts/<id>/replica.db`, in the remote account's own
+  folder, which has no `archive.db`. Its key is random and kept in the OS
+  keyring under the archive keys' service as `replica-<sha256 of the
+  account folder's canonical path>`, never `archive-…`, so it cannot be
+  mixed with a local account's key (tests use a mock keyring). The key is
+  read once, by the replica's thread. A missing key or an unreadable file
+  deletes the replica and takes a snapshot (the server holds everything);
+  a locked or missing keyring leaves the account without a replica for the
+  session, deleting nothing. `ServerLinks::with_replica_keys` turns
+  replicas on; `Remotes::load` does so outside tests.
+- Install: the download goes to `replica.db.download` (0600) beside the
+  replica; the thread opens it with the transport key, checks
+  `integrity_check`, the announced epoch and that it has no change log,
+  exports it with `sqlcipher_export` into `replica.db.installing` under the
+  replica's key, writes `replica_state` (`applied`, `epoch`), carries this
+  computer's own file records (`media_files` and the like) over for rows
+  the snapshot still has, opens the new file again and checks integrity,
+  epoch and `applied`, fsyncs it, then checkpoints and closes the old
+  replica, removes its `-wal`/`-shm` and renames, as the plaintext
+  migration does. Until the rename the old replica is untouched and readable;
+  staging files are removed on failure and at the thread's start.
+- Apply: each change in its own transaction with `applied` in the same
+  transaction, through `apply_strm` filtered to `REPLICATED`. A delete of a
+  row the replica's own triggers already removed is omitted; any other
+  conflict aborts (the change is not applied). Out of order, another epoch,
+  a conflict or a database error each fail with nothing changed. The
+  replica is opened without `Archive::prepare`, so no migration or fixup
+  makes it differ from the server.
+- On the connection: each attached account with a replica has a follower
+  and a `zapfast-replica` thread. It pulls once a connection is up, when
+  `Changed` or a notice names a newer change, and again while a reply
+  leaves it behind; pieces of a large change are joined in memory (up to
+  `MAX_CHANGE`, 256 MiB, beyond which a snapshot is cheaper) and resumed by
+  offset after a reconnect. A gap, a marker, `must_snapshot`, a failed
+  apply or install, no replica, or an expired snapshot (`UnknownBlob`) take
+  a snapshot; a download resumes from the byte it reached while the server
+  keeps the file (the transport key stays in memory only). Failures back
+  off from 1 s to 60 s. A server without a log for the account answers
+  `Unsupported` and is not asked again on that connection.
+- Broadcasts wait for their change: a notice tagged with a change the
+  replica has not applied is held, with every notice after it so the order
+  stays, until the replica reaches the tag ("at least": the tag may be the
+  change before its own turn's). `Timing::replica_hold` (3 s) bounds the
+  wait; then the notices go anyway, and if nothing arrived or applied in
+  that time and nothing is in flight, the replica takes a snapshot. While
+  there is nothing to wait for (no replica yet, a snapshot under way, no
+  key, no log on the server, or the link is down) notices pass at once,
+  since queries still go to the server until 5.5. Queries were not moved.
+- Logging: counts, sizes, change numbers and remote account numbers only.
+- Tests: `archive::replica::tests` (follows the log table by table and
+  persists; out of order, another epoch and a conflict change nothing; a
+  stop before the commit leaves the old state; an install stopped after
+  its checks, after its export or after its verification leaves the old
+  replica readable and no staging file, as does a wrong epoch; it opens
+  with neither the server's key nor the transport key nor as plain SQLite;
+  a schema change forces a snapshot; local file records are carried over
+  only for rows the snapshot has), `backend::worker::replica_sync`
+  (the server's worker files half of `write_batching`'s first sync, 30
+  chats and 900 messages; the desktop takes a snapshot, then follows the
+  rest, a replay, 200 deletions, a 600-message `catch_up_bench` backlog and
+  read state, equal table by table after each; a second desktop's snapshot
+  is equal too), `remote::client::replication::tests` (notices wait in
+  order and pass once applied; a stuck replica lets them go and takes a
+  snapshot; gaps, markers, `must_snapshot`, an oversized change, a failed
+  apply and no replica take a snapshot; a change in pieces and a download
+  resume after a reconnect; a broken download is cancelled; no log holds
+  nothing back), `remote::client::tests::replica` over the real TLS link
+  (events arrive only after their change is in the replica; a desktop
+  away inside retention catches up without a snapshot and one away past it
+  gets a new file; a schema change gives a new snapshot; a desktop without
+  a replica hears events at once) and `remote::replica::tests` (one key per
+  account, a lost key deletes the replica).
+- Bandwidth (NFR-5), `replica_bandwidth_bench` (ignored), release build,
+  `write_batching`'s first sync of 2,000 chats and 40,000 messages, then
+  `catch_up_bench`'s 15,000 messages in 60 chats as a week away, 60 chats
+  read:
+
+  | What | Bytes on the wire |
+  | --- | --- |
+  | First sync, a snapshot (archive with its log: 162.4 MiB) | 81.5 MiB, made and installed in 5.2 s |
+  | A week's catch-up, 21 changes in 28 replies | 14.0 MiB (0.96 KiB a message), applied in 1.1 s |
+  | The same desktop by a new snapshot instead | 97.2 MiB |
+
+  The fixtures' thumbnails are random bytes; real ones are smaller. The
+  wire adds under 0.1% to the changesets.
+- Deviations: pull with an announcement rather than pushed changesets, so
+  the hub never queues a client's backlog and a slow desktop costs the
+  server nothing. A stuck replica's notices are delivered after the hold
+  rather than dropped. The download is resumed only within the server's
+  ten minutes and this process: the transport key is never written down,
+  so after a restart the client asks for a new snapshot.
+- Open points for 5.5 and later: queries still go to the server; the
+  replica is complete enough to answer them (5.5). An install needs the
+  old replica to itself: while another connection has it open, switching
+  it out of WAL fails, the install is refused and retried after the
+  back-off (the end-to-end tests poll the file, and some of their runs
+  take a few seconds longer, as this would make them), so 5.5's
+  readers should go through the replica's thread or close for an install. A replica is never
+  deleted with its account yet (5.7 handles removal; forgetting an account
+  removes its folder, and with it the file, but not the keyring entry).
 
 ### 5.5 Queries move to the client
 

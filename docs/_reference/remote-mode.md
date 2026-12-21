@@ -70,7 +70,11 @@ cannot be opened without the keys.
 
 Each account's archive on the server also keeps a log of its recent
 changes, for the desktops that follow it: at most 30 days of changes and
-at most 1 GB. Allow for up to that much more disk per account.
+at most 1 GB. Allow for up to that much more disk per account. A desktop
+that first follows an account, or was away longer than the log reaches,
+gets a copy of the whole archive instead: the server writes it under its
+cache folder while the desktop downloads it, and deletes it once the
+desktop has it, after ten minutes unused, or when the server starts.
 
 The commands below run inside the container. With the compose example,
 start each with
@@ -144,6 +148,24 @@ certificate is not the one this computer paired with, or the server and
 ZapFast run versions that do not match. The banner says which. For the
 first three it offers **Pair again**, which opens **Settings > Servers**;
 for a version mismatch it says which side to update.
+
+## A copy on each desktop
+
+Each desktop keeps its own copy of every server account it uses, in the
+account's folder on this computer (see [Settings & Files](/settings-and-files/)).
+The first time, it downloads a copy of the server's archive; after that it
+downloads only what changed, as it happens and after being away. A desktop
+that was away for longer than the server keeps its log, or that finds its
+copy unreadable, downloads the whole archive again, and keeps showing the
+old copy until the new one is ready.
+
+The copy is encrypted with a key of this computer's own, in its keyring,
+not the server's. It travels inside the same encrypted connection as
+everything else, under a key made for that one download.
+
+The window still asks the server for what it shows; a message or change
+that arrives is shown once this computer's copy has it, so the two never
+disagree for long.
 
 ## Photos, videos and other files
 
