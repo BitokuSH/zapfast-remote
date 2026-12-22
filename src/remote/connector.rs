@@ -95,6 +95,7 @@ async fn dial(
         .await
         .map_err(|error| ConnectError::Network(error.kind()))?;
     let _ = tcp.set_nodelay(true);
+    let peer = tcp.peer_addr().ok();
     let config = tls::client_config(pinned).map_err(|_| ConnectError::Tls)?;
     let name = ServerName::try_from(tls::SERVER_NAME).map_err(|_| ConnectError::Tls)?;
     let stream = tokio_rustls::TlsConnector::from(Arc::new(config))
@@ -108,7 +109,7 @@ async fn dial(
         .connect_on(stream)
         .await
         .map_err(|_| ConnectError::WebSocket)?;
-    let mut link = WebSocket::new(stream, Some(IDLE_TIMEOUT));
+    let mut link = WebSocket::new(stream, Some(IDLE_TIMEOUT)).reached_at(peer);
     let frame = Frame::Hello(hello);
     link.send(Message::Frame {
         channel: Channel::of(&frame),

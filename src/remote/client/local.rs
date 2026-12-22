@@ -12,8 +12,9 @@
 //! Settings measures and empties it, attachments are saved from it, and a
 //! copy found gone is fetched again. Local commands whose work needs the
 //! replica or the local worker's archive (exports, sticker packs, chat
-//! sounds, link previews, GIF search, call devices) are not handled yet: a
-//! person who asks for one is told so, and background ones are dropped.
+//! sounds, link previews, GIF search) are not handled yet: a person who asks
+//! for one is told so, and background ones are dropped. A call's devices go
+//! to the connection's task, which has the call's sound (the `voice` module).
 
 use std::sync::Arc;
 
@@ -157,16 +158,21 @@ impl Local {
                 card,
                 path,
             } => self.missing(chat, message, card, &path),
-            // No replica (Phase 5) to start over, and the call devices are
-            // Phase 6's.
-            Command::StartOverArchive
-            | Command::SetPreferredDevices(_)
-            | Command::SetDownloadFolder(_)
+            // A call's devices are with its sound, on the connection's task.
+            Command::SetPreferredDevices(_)
             | Command::RefreshCallDevices
             | Command::SetCallSpeakerMuted(_)
             | Command::SetCallMicrophone(_)
             | Command::SetCallSpeaker(_)
-            | Command::SetCallCameraDevice(_)
+            | Command::SetCallCameraDevice(_) => {
+                let _ = self.link.control.send(super::Control::Devices {
+                    account: self.media.account().clone(),
+                    command: Box::new(command),
+                });
+            }
+            // No replica (Phase 5) to start over.
+            Command::StartOverArchive
+            | Command::SetDownloadFolder(_)
             | Command::SetChatExportAllowed(_)
             | Command::CancelChatExport
             | Command::FetchLinkPreview { .. }

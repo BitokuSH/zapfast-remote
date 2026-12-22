@@ -900,9 +900,11 @@ impl Worker {
             return;
         }
         // A server refuses nothing on its own either: a second offer rings on the phone, and one
-        // that cannot be called is only ignored.
+        // that cannot be called is only ignored. So does a video call while a desktop has only
+        // sound to give.
+        let no_video = calls::offer_is_video(action) && !calls::remote_video_calls_enabled();
         if self.call_desk.is_remote()
-            && (self.call_busy() || !rings_in(&self.offer_chat(incoming, group), group))
+            && (no_video || self.call_busy() || !rings_in(&self.offer_chat(incoming, group), group))
         {
             self.ring_on_phone_only(incoming, group);
             return;
@@ -2010,6 +2012,10 @@ mod tests {
     }
 
     fn offer(call_id: &str, from: &str) -> IncomingCall {
+        offer_with(call_id, from, false)
+    }
+
+    fn offer_with(call_id: &str, from: &str, is_video: bool) -> IncomingCall {
         IncomingCall::builder()
             .from(from.parse().unwrap())
             .stanza_id("STANZA".to_owned())
@@ -2021,7 +2027,7 @@ mod tests {
                 caller_country_code: None,
                 device_class: None,
                 joinable: false,
-                is_video: false,
+                is_video,
                 audio: Vec::new(),
                 group_jid: None,
             })
@@ -2048,6 +2054,13 @@ mod tests {
         worker
             .handle_command(Command::CallDesk(CallDesk::Desktops(Some(desks))))
             .await;
+        // A video call is the phone's until video has a way to a desktop.
+        worker
+            .call_signaling(&offer_with("V1", "15550005555@s.whatsapp.net", true))
+            .await;
+        assert!(worker.call.is_none());
+        assert_eq!(worker.phone_only_calls.len(), 2);
+
         let _ = events.try_iter().count();
         worker
             .call_signaling(&offer("B2", "15550003333@s.whatsapp.net"))
@@ -2080,7 +2093,7 @@ mod tests {
         worker
             .call_signaling(&offer("C3", "15550004444@s.whatsapp.net"))
             .await;
-        assert_eq!(worker.phone_only_calls.len(), 2, "left to the phone");
+        assert_eq!(worker.phone_only_calls.len(), 3, "left to the phone");
         assert!(worker.call.is_some());
 
         // What is asked of a call that is gone does nothing to this one.

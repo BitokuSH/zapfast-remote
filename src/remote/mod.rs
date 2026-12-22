@@ -5,7 +5,7 @@
 //! Both sides must speak the same [`PROTOCOL_VERSION`].
 
 /// Version of the wire protocol between a remote client and the server.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 pub mod bytes;
 pub mod classify;
@@ -18,6 +18,8 @@ pub mod connector;
 pub mod convert;
 #[cfg(feature = "server")]
 pub mod key_file;
+#[cfg(any(feature = "remote", feature = "server"))]
+pub mod media;
 #[cfg(any(feature = "remote", feature = "server"))]
 pub mod pairing;
 #[cfg(feature = "remote")]

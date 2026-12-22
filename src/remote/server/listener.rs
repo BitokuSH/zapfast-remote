@@ -1,5 +1,8 @@
 //! The network side of the server (ADR-004): one TCP port, TLS with the
-//! server's own certificate, a WebSocket inside it, then the handshake.
+//! server's own certificate, a WebSocket inside it, then the handshake. The
+//! UDP port with the same number takes calls' sound over QUIC
+//! ([`media`](super::media)); if it cannot be bound, calls use the
+//! desktops' connections instead.
 //!
 //! A desktop's first frame is a [`Hello`]. The server answers [`Welcome`]
 //! and hands the connection to the hub, or answers a [`Refusal`] (another
@@ -122,6 +125,9 @@ pub fn listen_address(args: impl IntoIterator<Item = OsString>) -> Result<String
 pub struct Listening {
     address: SocketAddr,
     task: JoinHandle<()>,
+    /// Takes calls' sound, when UDP could be bound. It has the port, with
+    /// the connections it let in.
+    quic: Option<JoinHandle<()>>,
 }
 
 impl Listening {
@@ -134,6 +140,9 @@ impl Listening {
     /// hub.
     pub fn stop(&self) {
         self.task.abort();
+        if let Some(quic) = &self.quic {
+            quic.abort();
+        }
     }
 
     /// The accepting task, which runs until stopped.
@@ -152,6 +161,8 @@ pub async fn listen(
     config: ListenerConfig,
 ) -> Result<Listening, ListenError> {
     let tls = identity.server_config().map_err(ListenError::Identity)?;
+    let media = hub.media();
+    let quic_tls = tls.clone();
     let acceptor = tokio_rustls::TlsAcceptor::from(tls);
     let listener = TcpListener::bind(address)
         .await
@@ -159,6 +170,16 @@ pub async fn listen(
     let address = listener
         .local_addr()
         .map_err(|error| ListenError::Bind(error.kind()))?;
+    let quic = match listen_quic(address, &quic_tls) {
+        Ok(quic) => {
+            media.listens(true);
+            Some(tokio::spawn(super::media::accept(quic, media)))
+        }
+        Err(kind) => {
+            log::warn!("no UDP on the port: {kind}; calls use the desktops' connections");
+            None
+        }
+    };
     let pending = Arc::new(Semaphore::new(PENDING_HANDSHAKES));
     let task = tokio::spawn(async move {
         loop {
@@ -190,7 +211,21 @@ pub async fn listen(
             });
         }
     });
-    Ok(Listening { address, task })
+    Ok(Listening {
+        address,
+        task,
+        quic,
+    })
+}
+
+/// QUIC on the UDP port at `address`, with the certificate of `tls`.
+fn listen_quic(
+    address: SocketAddr,
+    tls: &rustls::ServerConfig,
+) -> Result<quinn::Endpoint, std::io::ErrorKind> {
+    let config = crate::remote::media::quic::server_config(tls, PENDING_HANDSHAKES)
+        .map_err(|_| std::io::ErrorKind::Unsupported)?;
+    quinn::Endpoint::server(config, address).map_err(|error| error.kind())
 }
 
 type ServerLink = WebSocket<tokio_rustls::server::TlsStream<TcpStream>>;

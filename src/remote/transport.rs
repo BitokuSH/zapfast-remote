@@ -77,6 +77,12 @@ pub trait Transport {
     /// fails with [`TransportError::Codec`]; the caller then closes.
     fn receive(&mut self) -> impl Future<Output = Result<Message, TransportError>> + Send;
 
+    /// The address of the other end, which a call's QUIC goes to as well
+    /// (ADR-010); `None` where there is no network between.
+    fn peer(&self) -> Option<std::net::SocketAddr> {
+        None
+    }
+
     /// Closes this end: later sends from either end fail, and the other end
     /// receives what was already queued, then [`TransportError::Closed`].
     fn close(&mut self) -> impl Future<Output = ()> + Send;

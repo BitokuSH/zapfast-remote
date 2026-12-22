@@ -1405,9 +1405,17 @@ pub enum Words {
     ReplicaStorage,
     /// Calling on a server account, whose calls are the phone's.
     CallsOnPhone,
+    /// A video call on a server account, which has voice calls only.
+    VideoCallsOnPhone,
     /// A person's call to a server account, which rings on the phone only;
     /// `{caller}` is who.
     AnswerOnPhone,
+    /// The same for a call in a group, `{group}`.
+    AnswerGroupOnPhone,
+    /// Why a call on a server account did not begin, `{error}`.
+    CallNotStarted,
+    /// The same for one that rang here.
+    CallNotAnswered,
 }
 
 /// [`Words`] in the interface's language.
@@ -1563,6 +1571,16 @@ pub fn words(locale: Locale, words: Words) -> String {
         Words::CallsOnPhone => gettext(
             locale,
             "Calls on an account on your server happen on your phone for now.",
+        ),
+        Words::CallNotStarted => gettext(locale, "The call could not be started: {error}"),
+        Words::CallNotAnswered => gettext(locale, "The call could not be answered: {error}"),
+        Words::VideoCallsOnPhone => gettext(
+            locale,
+            "Video calls on an account on your server happen on your phone for now.",
+        ),
+        Words::AnswerGroupOnPhone => gettext(
+            locale,
+            "{caller} is calling {group}. Answer on your phone.",
         ),
         Words::AnswerOnPhone => gettext(locale, "{caller} is calling you. Answer on your phone."),
         Words::ServerReadOnly => gettext(

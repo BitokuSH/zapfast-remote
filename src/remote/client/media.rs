@@ -76,6 +76,11 @@ impl ClientMedia {
         }
     }
 
+    /// The account, as its server names it.
+    pub(crate) fn account(&self) -> &RemoteAccountId {
+        &self.inner.account
+    }
+
     fn known(&self) -> std::sync::MutexGuard<'_, HashMap<BlobRef, PathBuf>> {
         self.inner
             .known

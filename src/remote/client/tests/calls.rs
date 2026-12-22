@@ -3,21 +3,28 @@
 //! by the test.
 
 use super::*;
+use crate::call_audio::fake;
 use crate::calls::{CallOutcome, CallPhase, CallRequest, CallUpdate, next_generation};
 use crate::model::CallDirection;
 
-fn server(calls: bool) -> Server {
+pub(super) fn server(calls: bool) -> Server {
     let fake = Arc::new(Fake::default());
     let config = HubConfig {
         calls,
+        video_calls: calls,
         ..HubConfig::default()
     };
     Server::start_engine(&["1"], config, fake.clone(), fake)
 }
 
+/// A microphone that hears nothing and a speaker, for a call to open.
+fn quiet_devices() -> (fake::Fixture, fake::Speaker) {
+    fake::install(vec![0.0; 1600], 1, 16_000, (16_000, 1))
+}
+
 /// The next call the window hears of.
 #[track_caller]
-fn call(backend: &Backend) -> CallUpdate {
+pub(super) fn call(backend: &Backend) -> CallUpdate {
     match event(backend, |event| matches!(event, Event::Call(_))) {
         Event::Call(update) => *update,
         _ => unreachable!(),
@@ -25,7 +32,7 @@ fn call(backend: &Backend) -> CallUpdate {
 }
 
 /// The next thing asked of a call, past what is not about one.
-fn asked(server: &Server) -> (u64, CallRequest) {
+pub(super) fn asked(server: &Server) -> (u64, CallRequest) {
     let command = server.command("1", |command| matches!(command, Command::OnCall { .. }));
     match command {
         Command::OnCall {
@@ -36,14 +43,19 @@ fn asked(server: &Server) -> (u64, CallRequest) {
     }
 }
 
-fn worker_says(server: &Server, number: u64, direction: CallDirection, phase: CallPhase) {
+pub(super) fn worker_says(
+    server: &Server,
+    number: u64,
+    direction: CallDirection,
+    phase: CallPhase,
+) {
     let mut update = CallUpdate::placing(number, CHAT.into(), false);
     update.direction = direction;
     update.phase = phase;
     server.emit("1", Event::Call(Box::new(update)));
 }
 
-fn start_call(generation: u64) -> Command {
+pub(super) fn start_call(generation: u64) -> Command {
     Command::StartCall {
         chat: CHAT.into(),
         video: false,
@@ -54,6 +66,7 @@ fn start_call(generation: u64) -> Command {
 
 #[test]
 fn a_call_rings_on_both_desktops_until_one_answers() {
+    let (_devices, _speaker) = quiet_devices();
     let server = server(true);
     let folders = (scratch(), scratch());
     let (_first_link, first) = desktop(&server, folders.0.path());
@@ -127,6 +140,7 @@ fn a_decline_on_one_desktop_ends_the_ring_on_both() {
 
 #[test]
 fn a_placed_call_keeps_the_windows_number() {
+    let (_devices, _speaker) = quiet_devices();
     let server = server(true);
     let folders = (scratch(), scratch());
     let (_link, backend) = desktop(&server, folders.0.path());
@@ -174,6 +188,7 @@ fn a_placed_call_keeps_the_windows_number() {
 /// does not stay "Connecting…".
 #[test]
 fn a_call_the_server_refuses_fails_in_the_window() {
+    let (_devices, _speaker) = quiet_devices();
     let server = server(false);
     let folder = scratch();
     let (_link, backend) = desktop(&server, folder.path());

@@ -351,7 +351,7 @@ impl TestClient {
     async fn frame(&mut self) -> Result<Frame, ClientError> {
         match self.link.receive().await.map_err(ClientError::Transport)? {
             Message::Frame { frame, .. } => Ok(frame),
-            Message::Blob(_) => Err(ClientError::Unexpected("blob chunk")),
+            _ => Err(ClientError::Unexpected("a chunk or sound")),
         }
     }
 

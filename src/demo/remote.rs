@@ -436,7 +436,7 @@ mod tests {
     }
 
     /// While calls on a server account are the phone's
-    /// (`calls::REMOTE_CALLS_ENABLED`), its header offers none, and one
+    /// (`calls::REMOTE_VOICE_CALLS_ENABLED`), its header offers none, and one
     /// asked for some other way is answered with a word instead of a call.
     #[test]
     fn a_server_account_offers_no_call_while_its_calls_are_the_phones() {
@@ -444,10 +444,10 @@ mod tests {
         apply_flags(&mut app, Some("remote-account"));
         let offers = |app: &mut App| labels(app).iter().any(|label| label == "Voice call");
         {
-            let _on = crate::calls::override_remote_calls(true);
+            let _on = crate::calls::override_remote_calls(true, true);
             assert!(offers(&mut app));
         }
-        let _off = crate::calls::override_remote_calls(false);
+        let _off = crate::calls::override_remote_calls(false, false);
         assert!(!offers(&mut app));
 
         let chat = app.open_chat.clone().unwrap();
@@ -477,6 +477,66 @@ mod tests {
                 .message
                 .ends_with("is calling you. Answer on your phone.")
         }),);
+    }
+
+    /// Voice calls on a server account happen here and video calls on the
+    /// phone (`calls::REMOTE_VIDEO_CALLS_ENABLED`): nothing offers one, and
+    /// one asked for some other way is answered with a word.
+    #[test]
+    fn a_server_account_offers_voice_calls_and_no_video() {
+        let mut app = app();
+        apply_flags(&mut app, Some("remote-account"));
+        let offers = |app: &mut App, what: &str| labels(app).iter().any(|label| label == what);
+        assert!(offers(&mut app, "Voice call"));
+        assert!(!offers(&mut app, "Video call"));
+        {
+            let _on = crate::calls::override_remote_calls(true, true);
+            assert!(offers(&mut app, "Video call"));
+        }
+
+        let chat = app.open_chat.clone().unwrap();
+        let ctx = egui::Context::default();
+        for action in [
+            crate::model::Action::StartVideoCall(chat.clone()),
+            crate::model::Action::OpenUrl(
+                "https://call.whatsapp.com/video/AbCdEf1234567890".into(),
+            ),
+        ] {
+            app.toasts.clear();
+            app.actions.push(action);
+            render(&mut app, &ctx);
+            let said = crate::util::words(app.locale, crate::util::Words::VideoCallsOnPhone);
+            assert!(app.toasts.iter().any(|toast| toast.message == said));
+        }
+        assert!(app.call.is_none() && app.dialog.is_none());
+
+        // A group's video call is left to the phone for its video, not for
+        // being a group's.
+        let mut ringing =
+            crate::calls::CallUpdate::placing(1, "120363000000000001@g.us".into(), true);
+        ringing.direction = crate::model::CallDirection::Incoming;
+        ringing.phase = crate::calls::CallPhase::Incoming;
+        app.handle_phone_only_call(ringing);
+        assert!(app.call.is_none());
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.message.ends_with(". Answer on your phone."))
+        );
+
+        // On the call screen a voice call has no camera to turn on, nor a
+        // word about the peer wanting one.
+        let mut up = crate::calls::CallUpdate::placing(2, chat, false);
+        up.phase = crate::calls::CallPhase::Active;
+        up.video_requested = true;
+        app.handle_call_update(up);
+        let shown = labels(&mut app);
+        assert!(shown.iter().any(|label| label == "Mute"), "{shown:?}");
+        assert!(
+            !shown
+                .iter()
+                .any(|label| label.contains("camera") || label == "Start video")
+        );
     }
 
     /// A text sent from the window goes to the server and comes back as

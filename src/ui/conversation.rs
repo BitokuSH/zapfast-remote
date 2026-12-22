@@ -472,7 +472,11 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                 let call_buttons = if callable(chat, app.me.as_deref())
                     && (call_here || app.calls_here() && !app.blocklist.contains(&chat.id))
                 {
-                    if call_here { 1.0 } else { 2.0 }
+                    if call_here || !app.video_calls_here() {
+                        1.0
+                    } else {
+                        2.0
+                    }
                 } else {
                     0.0
                 };
@@ -713,11 +717,13 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                     ) {
                                         app.actions.push(Action::StartCall(chat.id.clone()));
                                     }
-                                    if super::menu::item(
-                                        ui,
-                                        Some(Icon::Video),
-                                        video_call_label.as_ref(),
-                                    ) {
+                                    if app.video_calls_here()
+                                        && super::menu::item(
+                                            ui,
+                                            Some(Icon::Video),
+                                            video_call_label.as_ref(),
+                                        )
+                                    {
                                         app.actions.push(Action::StartVideoCall(chat.id.clone()));
                                     }
                                 }
@@ -842,7 +848,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                         if call_button.clicked() {
                             app.actions.push(call);
                         }
-                        if !call_here {
+                        if !call_here && app.video_calls_here() {
                             let tip = crate::i18n::gettext(app.locale, "Video call");
                             if palette.vibrant() {
                                 ui.add_space(BUTTON_GAP);
@@ -2829,6 +2835,8 @@ struct View<'a> {
     server_down: bool,
     /// The account's calls run in this window (`App::calls_here`).
     calls_here: bool,
+    /// So do its video calls (`App::video_calls_here`).
+    video_calls_here: bool,
     account_receipts_off: bool,
     poll_voting: &'a HashSet<(ChatId, String)>,
     interactive_pending: &'a HashSet<(ChatId, String)>,
@@ -3309,6 +3317,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         connected: app.is_connected(),
         server_down: app.server_down(),
         calls_here: app.calls_here(),
+        video_calls_here: app.video_calls_here(),
         account_receipts_off: app.account_receipts_off,
         poll_voting: &app.poll_voting,
         interactive_pending: &app.interactive_sending,
@@ -5769,12 +5778,14 @@ fn call_menu(
     if voice.clicked() {
         actions.push(Action::StartCall(chat.clone()));
     }
-    if widgets::menu_item(
-        ui,
-        &palette,
-        Some(Icon::Video),
-        &crate::i18n::gettext(view.locale, "Video call"),
-    ) {
+    if view.video_calls_here
+        && widgets::menu_item(
+            ui,
+            &palette,
+            Some(Icon::Video),
+            &crate::i18n::gettext(view.locale, "Video call"),
+        )
+    {
         actions.push(Action::StartVideoCall(chat.clone()));
     }
 }
@@ -7943,6 +7954,7 @@ pub(crate) fn list_menu(
         connected: app.is_connected(),
         server_down: app.server_down(),
         calls_here: app.calls_here(),
+        video_calls_here: app.video_calls_here(),
         poll_voting: &app.poll_voting,
         interactive_pending: &app.interactive_sending,
         // Nothing scrolls, highlights, or selects in a list row.
@@ -14705,6 +14717,7 @@ END:VCARD"
             connected: false,
             server_down: false,
             calls_here: true,
+            video_calls_here: true,
             poll_voting: &app.poll_voting,
             interactive_pending: &app.interactive_sending,
             anchor: None,

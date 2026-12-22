@@ -317,6 +317,30 @@ fn truncated_and_trailing_data_are_refused() {
 }
 
 #[test]
+fn a_calls_sound_round_trips_unread() {
+    for packet in [Vec::new(), vec![1, 2, 3], vec![9; 1100]] {
+        let sound = MediaPacket {
+            stream: 0x0102_0304,
+            packet,
+        };
+        let encoded = encode(&Message::Media(sound.clone())).unwrap();
+        assert_eq!(encoded.len(), 5 + sound.packet.len(), "its number and tag");
+        assert!(!format!("{sound:?}").contains("1, 2, 3"));
+        let Ok(Message::Media(decoded)) = decode(&encoded) else {
+            panic!("a packet");
+        };
+        assert_eq!(decoded, sound);
+    }
+    assert!(decode(&[Channel::Media as u8, 0, 0]).is_err(), "no number");
+    let long = MediaPacket {
+        stream: 0,
+        packet: vec![0; MAX_MEDIA_MESSAGE],
+    };
+    assert!(encode(&Message::Media(long)).is_err());
+    assert!(decode(&vec![Channel::Media as u8; MAX_MEDIA_MESSAGE + 1]).is_err());
+}
+
+#[test]
 fn errors_never_show_payloads() {
     let secret = "very-secret-device-key";
     let mut frame = encode_frame(&samples()[1]).unwrap();

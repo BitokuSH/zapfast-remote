@@ -417,10 +417,18 @@ fn replica_frames_round_trip() {
             account: account(),
             last: ChangeSeq(44),
         }),
+        Frame::CallMedia(CallMedia {
+            account: account(),
+            call: CallName::Desktop(7),
+            stream: 3,
+            token: Secret::new("token-fixture"),
+            quic: true,
+        }),
     ];
     for frame in &frames {
         round_trip(frame);
     }
+    assert!(!format!("{frames:?}").contains("token-fixture"));
     // A changeset's bytes are never printed.
     let printed = format!("{:?}", frames[5]);
     assert!(!printed.contains("[1, 2, 3]"), "{printed}");

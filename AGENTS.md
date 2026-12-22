@@ -232,8 +232,14 @@ the product boundaries below where they differ, and only there.
   one: `calls/local.rs` holds this computer's, `calls/bridge.rs` stands in
   for a desktop's on a server, and `CallDesk` on the worker says which a call
   takes. On a server `remote/server/calls.rs` decides which desktop a call
-  belongs to, all of it off behind `calls::REMOTE_CALLS_ENABLED` until a
-  call's media has a channel; a bare generation never crosses the wire. `src/call_audio.rs` bridges the engine's 16 kHz frames to a
+  belongs to; a bare generation never crosses the wire. Its sound goes
+  between `remote/server/media.rs` and `remote/client/voice.rs` as
+  `remote/media/` packs it: Opus over QUIC datagrams on the server's port,
+  else over the WebSocket, and anything late is dropped, never queued. The
+  desktop opens its devices before it sends `AnswerCall` or `StartCall`.
+  Voice is on (`calls::REMOTE_VOICE_CALLS_ENABLED`); video is not yet
+  (`REMOTE_VIDEO_CALLS_ENABLED`), so a video offer rings on the phone only.
+  `src/call_audio.rs` bridges the engine's 16 kHz frames to a
   fastframe-audio microphone and a speaker output of the call's own behind
   stable channels, so a device change rebinds a stream instead of the call;
   its pickers list and open devices by the system's id (`DeviceId`).

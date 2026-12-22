@@ -4,9 +4,9 @@
 //!   the hub over the data directory (or the one `ZAPFAST_DATA_DIR` names)
 //!   and every account in it, with archive keys in the file
 //!   `ZAPFAST_KEY_FILE` names, and listens for desktops on the address given
-//!   (every IPv4 interface on port 47130 by default) with the certificate it
-//!   made on its first start. Paired desktops are admitted; stop it with a
-//!   signal.
+//!   (every IPv4 interface on port 47130 by default), and for their calls'
+//!   sound on the same port over UDP, with the certificate it made on its
+//!   first start. Paired desktops are admitted; stop it with a signal.
 //! - `zapfast-server pair --address <host[:port]>` prints a pairing secret
 //!   for a new desktop, valid for ten minutes and one use. It works while
 //!   `run` is serving.

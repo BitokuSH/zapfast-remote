@@ -26,6 +26,7 @@ mod desktops;
 mod offline;
 mod queries;
 mod replica;
+mod sound;
 
 /// How long a test waits for something that must happen.
 const PATIENCE: Duration = Duration::from_secs(10);

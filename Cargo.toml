@@ -51,6 +51,11 @@ rmp-serde = { version = "1", optional = true }
 # already in the tree at these versions.
 tokio-rustls = { version = "0.26", default-features = false, optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["sink"], optional = true }
+# A call's sound between the server and a desktop (ADR-010): QUIC datagrams,
+# over the rustls and ring above. Remote and server only. Without the default
+# features: no platform certificate verifier (the certificate is pinned), no
+# aws-lc-rs, no `log` bridge, no bloom filter for 0-RTT tokens, which are off.
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
 # The server's self-signed certificate (ADR-004). Server only; already in the
 # tree through the call stack's DTLS at this version.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"], optional = true }
@@ -477,6 +482,7 @@ remote = [
     "dep:rmp-serde",
     "dep:tokio-rustls",
     "dep:futures-util",
+    "dep:quinn",
     "dep:zbus-secret-service-keyring-store",
     "dep:apple-native-keyring-store",
     "dep:windows-native-keyring-store",
@@ -489,6 +495,7 @@ server = [
     "dep:rmp-serde",
     "dep:tokio-rustls",
     "dep:futures-util",
+    "dep:quinn",
     "dep:rcgen",
     "tokio-websockets/server",
 ]

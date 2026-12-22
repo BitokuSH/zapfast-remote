@@ -1605,6 +1605,24 @@ pub(crate) mod fake {
         (Fixture { _alone: alone }, speaker)
     }
 
+    /// A computer without devices, for as long as the guard lives: no other
+    /// test installs any meanwhile.
+    #[cfg(all(feature = "remote", feature = "server"))]
+    pub(crate) fn none() -> Fixture {
+        Fixture {
+            _alone: ALONE.lock().unwrap_or_else(|error| error.into_inner()),
+        }
+    }
+
+    /// Whether a test's devices are installed.
+    #[cfg(feature = "remote")]
+    pub(crate) fn installed() -> bool {
+        INSTALLED
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some()
+    }
+
     /// The microphone to hand a reader, if a test installed one.
     pub(super) fn open_microphone(_device: Option<&str>) -> Option<Microphone> {
         let installed = INSTALLED.lock().unwrap_or_else(|error| error.into_inner());

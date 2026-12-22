@@ -15,6 +15,7 @@ fn hub() -> Harness {
         &["1"],
         HubConfig {
             calls: true,
+            video_calls: true,
             ..HubConfig::default()
         },
     )
@@ -262,11 +263,53 @@ async fn the_worker_knows_whether_a_desktop_is_there() {
     assert!(!hub.desk().await);
 }
 
+/// Voice calls are on and video calls are not: placing one, joining one or
+/// turning the camera on is refused here, whatever the window offers.
+#[tokio::test]
+async fn a_server_without_video_calls_refuses_every_way_to_one() {
+    let usual = HubConfig::default();
+    assert!(usual.calls && !usual.video_calls);
+    let hub = Harness::with_config(&["1"], usual);
+    let mut client = hub.client().await;
+    assert!(hub.desk().await);
+    let place = Action::StartCall {
+        chat: CALLER.into(),
+        video: true,
+        generation: 1,
+    };
+    let join = Action::JoinCallLink {
+        token: Secret::new("fixture-token"),
+        video: true,
+        generation: 2,
+    };
+    for action in [place, join] {
+        client.action(Some("1"), action).await;
+        assert!(matches!(
+            client.reply().await.body,
+            ReplyBody::Failed(RequestFailure::Unsupported)
+        ));
+    }
+    hub.emit("1", ringing(5));
+    client.call().await;
+    client.action(Some("1"), answer(5)).await;
+    assert_eq!(hub.on_call().await, (5, CallRequest::Answer));
+    let camera = |on| Action::SetCallCamera {
+        call: Some(CallName::Server(5)),
+        on,
+    };
+    client.action(Some("1"), camera(true)).await;
+    assert!(matches!(
+        client.reply().await.body,
+        ReplyBody::Failed(RequestFailure::Unsupported)
+    ));
+    client.action(Some("1"), camera(false)).await;
+    assert_eq!(hub.on_call().await, (5, CallRequest::Camera(false)));
+}
+
 /// While remote calls are off nothing of a call reaches the worker: it is
 /// told of no desktop, so every offer stays the phone's.
 #[tokio::test]
 async fn with_remote_calls_off_no_call_is_placed_or_taken() {
-    assert!(!HubConfig::default().calls, "until its media has a channel");
     let hub = Harness::new(&["1"]);
     let mut client = hub.client().await;
     client.start_call(1).await;

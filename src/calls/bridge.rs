@@ -309,6 +309,11 @@ impl DesktopEnd {
         }
     }
 
+    /// How many microphone frames the engine has yet to take.
+    pub fn microphone_waiting(&self) -> usize {
+        self.microphone_queue.len()
+    }
+
     /// The next frame to play; `None` once the call is over.
     pub async fn speaker(&self) -> Option<Vec<i16>> {
         self.speaker.recv().await.ok()

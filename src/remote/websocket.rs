@@ -55,6 +55,7 @@ pub struct WebSocket<S> {
     stream: tokio_websockets::WebSocketStream<S>,
     idle: Option<Duration>,
     deadline: Option<Instant>,
+    peer: Option<std::net::SocketAddr>,
 }
 
 impl<S> std::fmt::Debug for WebSocket<S> {
@@ -78,7 +79,15 @@ where
             stream,
             idle,
             deadline: idle.map(|idle| Instant::now() + idle),
+            peer: None,
         }
+    }
+
+    /// Remembers the address the other end was reached at.
+    #[cfg(any(feature = "remote", test))]
+    pub fn reached_at(mut self, peer: Option<std::net::SocketAddr>) -> Self {
+        self.peer = peer;
+        self
     }
 
     /// Sends bytes that skipped the codec, to test what a receiver does with
@@ -139,6 +148,10 @@ where
             }
             // A WebSocket ping or pong, which the library has answered.
         }
+    }
+
+    fn peer(&self) -> Option<std::net::SocketAddr> {
+        self.peer
     }
 
     async fn close(&mut self) {

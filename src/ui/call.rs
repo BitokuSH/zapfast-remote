@@ -208,7 +208,7 @@ fn live(
                 theme::medium(15.0),
                 status_color(call, palette),
             );
-            if call.video_requested {
+            if call.video_requested && app.call_may_have_video() {
                 // The camera button below answers it.
                 ui.add_space(4.0);
                 theme::text(
@@ -503,8 +503,8 @@ fn controls(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Palet
     let live = call.phase.is_live();
     // A group call takes video only when it began as a video call: the
     // library refuses to turn a group's voice call into one, so no button
-    // offers it.
-    let camera = call.group.is_none() || call.video;
+    // offers it. Nor does one on an account whose calls have no video yet.
+    let camera = (call.group.is_none() || call.video) && app.call_may_have_video();
     let buttons = if camera { 4.0 } else { 3.0 };
     {
         ui.spacing_mut().item_spacing.x = CONTROL_GAP;

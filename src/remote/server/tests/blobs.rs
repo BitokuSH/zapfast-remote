@@ -97,7 +97,7 @@ impl Client {
                     offsets.push(chunk.offset);
                     file.accept(chunk).expect("chunks arrive in order");
                 }
-                Message::Frame { frame, .. } => panic!("a chunk, not {frame:?}"),
+                other => panic!("a chunk, not {other:?}"),
             }
         }
         (file.finish().unwrap(), offsets)
@@ -338,7 +338,7 @@ async fn a_cancel_stops_a_download() {
                 assert!(matches!(reply.body, ReplyBody::Cancelled));
                 break;
             }
-            Message::Frame { frame, .. } => panic!("{frame:?}"),
+            other => panic!("{other:?}"),
         }
     }
     // Chunks queued before the cancel may still come; then nothing.
@@ -392,7 +392,7 @@ async fn a_slow_blob_reader_does_not_hold_up_control_frames() {
                 assert!(matches!(notice.body, Broadcast::ChatRemoved { .. }));
                 chunks_before_notice = Some(chunks);
             }
-            Message::Frame { frame, .. } => panic!("{frame:?}"),
+            other => panic!("{other:?}"),
         }
     }
     assert_eq!(file.finish().unwrap(), bytes);
@@ -404,7 +404,7 @@ async fn a_slow_blob_reader_does_not_hold_up_control_frames() {
 async fn a_client_that_takes_no_chunk_is_disconnected() {
     let config = HubConfig {
         blob_stall: Duration::from_millis(200),
-        ..HubConfig::default()
+        ..no_calls()
     };
     let hub = Harness::with_config(&["1"], config);
     let (near, far) = loopback_with_capacity(2);
@@ -470,7 +470,7 @@ async fn an_upload_over_the_limits_is_refused() {
             total: 1536,
             ..UploadLimits::default()
         },
-        ..HubConfig::default()
+        ..no_calls()
     };
     let hub = Harness::with_config(&["1"], config);
     let mut client = hub.client().await;
@@ -511,7 +511,7 @@ async fn unused_uploads_expire() {
             expiry: Duration::from_millis(200),
             ..UploadLimits::default()
         },
-        ..HubConfig::default()
+        ..no_calls()
     };
     let hub = Harness::with_config(&["1"], config);
     let mut client = hub.client().await;
@@ -574,7 +574,7 @@ async fn startup_empties_the_upload_folder() {
     std::fs::create_dir_all(uploads.join("3")).unwrap();
     std::fs::write(uploads.join("3/left.bin"), b"fixture-left").unwrap();
 
-    let hub = Harness::over(root, &["1"], HubConfig::default());
+    let hub = Harness::over(root, &["1"], no_calls());
     assert_eq!(
         std::fs::read_dir(hub.data.uploads_dir()).unwrap().count(),
         0

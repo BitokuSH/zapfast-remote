@@ -80,10 +80,19 @@ struct Harness {
     _root: tempfile::TempDir,
 }
 
+/// The usual hub, whose workers hear of no desktop: that is their first
+/// word otherwise, and only the tests of calls are about it.
+fn no_calls() -> HubConfig {
+    HubConfig {
+        calls: false,
+        ..HubConfig::default()
+    }
+}
+
 impl Harness {
     /// A hub over a data directory holding `accounts`.
     fn new(accounts: &[&str]) -> Self {
-        Self::with_config(accounts, HubConfig::default())
+        Self::with_config(accounts, no_calls())
     }
 
     fn with_config(accounts: &[&str], config: HubConfig) -> Self {
@@ -208,7 +217,7 @@ impl Client {
             .expect("the connection is open")
         {
             Message::Frame { frame, .. } => frame,
-            Message::Blob(_) => panic!("a frame, not a blob chunk"),
+            other => panic!("a frame, not {other:?}"),
         }
     }
 
@@ -457,7 +466,7 @@ async fn a_slow_client_is_disconnected_and_the_others_keep_receiving() {
         &["1"],
         HubConfig {
             queue: 4,
-            ..HubConfig::default()
+            ..no_calls()
         },
     );
     let mut fast = hub.client().await;

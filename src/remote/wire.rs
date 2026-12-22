@@ -363,6 +363,25 @@ pub struct Notice {
     pub body: Broadcast,
 }
 
+/// A call the connection answered or placed wants its sound: the server's
+/// engine is ready for the desktop's microphone and speaker. The desktop
+/// connects over QUIC to the UDP port with the number it reached the server
+/// at and shows `token`, or, where that does not work soon, sends its
+/// packets on this connection under `stream` (`media`). Only the connection
+/// the call belongs to hears this.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallMedia {
+    pub account: RemoteAccountId,
+    pub call: CallName,
+    /// Numbers the call's sound on this connection.
+    pub stream: u32,
+    /// Lets one QUIC connection of this device bring this call's sound, once
+    /// and soon.
+    pub token: Secret,
+    /// Whether the server listens for QUIC at all.
+    pub quic: bool,
+}
+
 /// Stops a request still running: a call being placed, a call link being
 /// joined, a file the worker is sending, a blob being fetched or uploaded.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -407,6 +426,8 @@ pub enum Frame {
     Error(FrameError),
     /// The newest change an account's server logged (ADR-007).
     Changed(Changed),
+    /// Where the sound of a call of this connection's goes (ADR-010).
+    CallMedia(CallMedia),
 }
 
 #[cfg(test)]

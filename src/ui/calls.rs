@@ -378,13 +378,15 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
     let group_chat = crate::model::ChatKind::from_id(&message.chat)
         == crate::model::ChatKind::Group
         && crate::calls::group_calls_enabled();
+    // Where there are no video calls, one is called back with sound alone.
+    let video = entry.video && app.video_calls_here();
     if app.calls_here() && !link && (!entry.group || group_chat) {
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(button_rect)
                 .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
         );
-        let (icon, tooltip) = if entry.video {
+        let (icon, tooltip) = if video {
             (Icon::Video, gettext(locale, "Video call"))
         } else {
             (Icon::Phone, gettext(locale, "Voice call"))
@@ -399,7 +401,7 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
         )
         .clicked()
         {
-            actions.push(if entry.video {
+            actions.push(if video {
                 Action::StartVideoCall(message.chat.clone())
             } else {
                 Action::StartCall(message.chat.clone())
@@ -686,19 +688,22 @@ fn person(app: &mut App, ui: &mut egui::Ui, id: &str, actions: &mut Vec<Action>)
             .layout(Layout::right_to_left(Align::Center)),
     );
     let video = gettext(locale, "Video call {name}").replace("{name}", &name);
-    if theme::icon_button(
-        &mut child,
-        Icon::Video,
-        18.0,
-        palette.secondary,
-        palette.text,
-        &video,
-    )
-    .clicked()
+    if app.video_calls_here()
+        && theme::icon_button(
+            &mut child,
+            Icon::Video,
+            18.0,
+            palette.secondary,
+            palette.text,
+            &video,
+        )
+        .clicked()
     {
         actions.push(Action::StartVideoCall(id.to_owned()));
     }
-    child.add_space(4.0);
+    if app.video_calls_here() {
+        child.add_space(4.0);
+    }
     let voice = gettext(locale, "Voice call {name}").replace("{name}", &name);
     if theme::icon_button(
         &mut child,

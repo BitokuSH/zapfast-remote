@@ -41,7 +41,10 @@
 //! connection, the first to answer has the call, and only the connection a
 //! call belongs to hears of it and acts on it after that; when it goes away
 //! the call is hung up. The workers are told whether any desktop is there
-//! to take a call; with none, one rings on the phone alone.
+//! to take a call; with none, one rings on the phone alone. A call that is
+//! answered or placed gets its sound from the desktop it belongs to
+//! ([`media`]), on a task of its own; when that desktop's sound is gone for
+//! good the call is hung up.
 //!
 //! Files (ADR-008): a blob a client fetches streams from a task of its own
 //! into the connection's blob queue, which its task sends only when no
@@ -69,6 +72,7 @@ use super::calls::{self, Calls, Hears};
 use super::data::DataDir;
 use super::engine::Engine;
 use super::files::Published;
+use super::media::{self, Ending, MediaDesk};
 use super::presence::Presence;
 use super::receipts::ReceiptWatches;
 use super::routes::{Route, Routed, Routes};
@@ -83,11 +87,13 @@ use crate::remote::codec::{Channel, Message};
 use crate::remote::convert::{
     BlobResolver, ConvertError, Outbound, ServerFiles, Wiring, command_for, outbound,
 };
+use crate::remote::media::LOST_AFTER;
+use crate::remote::media::queue::MediaQueue;
 use crate::remote::transport::Transport;
 use crate::remote::wire::{
-    AccountSummary, Action, BlobRef, BlobRequest, Broadcast, CallName, CallState, ChangeSeq,
-    DeviceId, Frame, FrameError, LinkState, Notice, Pong, RemoteAccountId, Reply, ReplyBody,
-    Request, RequestBody, RequestFailure, Unrequested,
+    AccountSummary, Action, BlobRef, BlobRequest, Broadcast, CallMedia, CallName, CallState,
+    ChangeSeq, DeviceId, Frame, FrameError, LinkState, Notice, Pong, RemoteAccountId, Reply,
+    ReplyBody, Request, RequestBody, RequestFailure, Unrequested,
 };
 
 mod replication;
@@ -123,6 +129,8 @@ pub struct HubConfig {
     /// Whether the desktops may take calls ([`calls`]); off,
     /// every call rings on the phone alone.
     pub calls: bool,
+    /// Whether those calls may have video.
+    pub video_calls: bool,
 }
 
 impl Default for HubConfig {
@@ -132,6 +140,7 @@ impl Default for HubConfig {
             uploads: UploadLimits::default(),
             blob_stall: BLOB_STALL,
             calls: crate::calls::remote_calls_enabled(),
+            video_calls: crate::calls::remote_video_calls_enabled(),
         }
     }
 }
@@ -159,6 +168,7 @@ enum Input {
         device: DeviceId,
         queue: mpsc::Sender<Message>,
         blobs: mpsc::Sender<Message>,
+        media: Arc<MediaQueue>,
         task: AbortHandle,
         start: oneshot::Sender<()>,
         registered: oneshot::Sender<()>,
@@ -178,6 +188,11 @@ enum Input {
     Removed {
         account: AccountId,
         result: Result<(), RemoveFailure>,
+    },
+    /// A call's desktop is there no more to be heard or to hear.
+    SoundLost {
+        account: AccountId,
+        generation: u64,
     },
     /// A replica's request was answered off the hub's task.
     Replica(replication::Done),
@@ -200,9 +215,15 @@ pub struct HubHandle {
     next_connection: Arc<AtomicU64>,
     queue: usize,
     uploads: Arc<UploadStore>,
+    media: Arc<MediaDesk>,
 }
 
 impl HubHandle {
+    /// The calls whose sound the listener's UDP port may bring.
+    pub(super) fn media(&self) -> Arc<MediaDesk> {
+        self.media.clone()
+    }
+
     /// Hands the hub an authenticated connection from `device`. The hub
     /// sends it each account's link state, then what follows. Returns once
     /// the hub has it, so nothing broadcast after this is missed; `None`
@@ -214,14 +235,17 @@ impl HubHandle {
         let connection = ConnectionId(self.next_connection.fetch_add(1, Ordering::Relaxed));
         let (queue, outgoing) = mpsc::channel(self.queue.max(1));
         let (blobs, chunks) = mpsc::channel(BLOB_QUEUE);
+        let media = Arc::new(MediaQueue::default());
         let (start, started) = oneshot::channel();
         let (registered, known) = oneshot::channel();
         let link = Link {
             connection,
             outgoing,
             chunks,
+            media: media.clone(),
             inputs: self.inputs.clone(),
             uploads: self.uploads.clone(),
+            desk: self.media.clone(),
         };
         let task = tokio::spawn(serve(link, transport, started));
         let attached = Input::Attached {
@@ -229,6 +253,7 @@ impl HubHandle {
             device,
             queue,
             blobs,
+            media,
             task: task.abort_handle(),
             start,
             registered,
@@ -277,8 +302,12 @@ struct Link {
     outgoing: mpsc::Receiver<Message>,
     /// Chunks of the blobs the connection fetches.
     chunks: mpsc::Receiver<Message>,
+    /// A call's sound, when QUIC does not carry it. The oldest goes when
+    /// the connection is behind.
+    media: Arc<MediaQueue>,
     inputs: mpsc::Sender<Input>,
     uploads: Arc<UploadStore>,
+    desk: Arc<MediaDesk>,
 }
 
 /// One connection's own task: its frames into the hub and its uploads into
@@ -297,6 +326,11 @@ async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot:
                     }
                     None => break,
                 },
+                packet = link.media.next() => {
+                    if transport.send(Message::Media(packet)).await.is_err() {
+                        break;
+                    }
+                }
                 chunk = link.chunks.recv() => {
                     // Frames already waiting overtake the chunk.
                     while let Ok(message) = link.outgoing.try_recv() {
@@ -319,6 +353,7 @@ async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot:
                             break;
                         }
                     }
+                    Ok(Message::Media(packet)) => link.desk.packet(connection, packet),
                     Ok(Message::Blob(chunk)) => match link.uploads.write(connection, chunk).await {
                         Written::More => {}
                         Written::Unknown => {
@@ -345,6 +380,8 @@ struct Connection {
     queue: mpsc::Sender<Message>,
     /// Its downloads' chunks, which the download tasks wait to queue.
     blobs: mpsc::Sender<Message>,
+    /// Its calls' sound, when QUIC does not carry it.
+    media: Arc<MediaQueue>,
     task: AbortHandle,
 }
 
@@ -451,6 +488,9 @@ pub struct Hub {
     /// Where the workers' calls ask for a desktop's devices; `None` while the
     /// desktops take no calls.
     desks: Option<async_channel::Sender<DeskCall>>,
+    /// The calls whose sound comes from a desktop.
+    media: Arc<MediaDesk>,
+    video_calls: bool,
 }
 
 /// Starts the hub on the current tokio runtime with every account found in
@@ -468,6 +508,7 @@ pub fn start(
     let notify = Arc::new(Notify::new());
     let (inputs, received) = mpsc::channel(INPUT_QUEUE);
     let (desks, asking) = async_channel::unbounded();
+    let media = Arc::new(MediaDesk::default());
     let mut hub = Hub {
         data,
         engine,
@@ -482,6 +523,8 @@ pub fn start(
         inputs: inputs.clone(),
         replication,
         desks: config.calls.then_some(desks),
+        media: media.clone(),
+        video_calls: config.video_calls,
     };
     for id in ids {
         hub.open(id);
@@ -493,6 +536,7 @@ pub fn start(
         next_connection: Arc::new(AtomicU64::new(1)),
         queue: config.queue,
         uploads,
+        media,
     };
     let task = tokio::spawn(hub.run(received, asking));
     Ok((handle, task))
@@ -615,6 +659,7 @@ impl Hub {
                 device,
                 queue,
                 blobs,
+                media,
                 task,
                 start,
                 registered,
@@ -626,6 +671,7 @@ impl Hub {
                         device,
                         queue,
                         blobs,
+                        media,
                         task,
                     },
                 );
@@ -682,6 +728,20 @@ impl Hub {
                     Err(failure) => {
                         log::warn!("account {account} removed, but not all of it: {failure:?}");
                     }
+                }
+            }
+            Input::SoundLost {
+                account,
+                generation,
+            } => {
+                if let Some(slot) = self.accounts.get(&account)
+                    && slot.calls.owner(generation).is_some()
+                {
+                    log::info!("a call was hung up: its desktop's sound is gone");
+                    slot.backend.send(Command::OnCall {
+                        generation,
+                        request: CallRequest::Hangup,
+                    });
                 }
             }
             Input::Replica(done) => self.replica_done(done),
@@ -750,6 +810,7 @@ impl Hub {
                 link.device.0
             );
         }
+        self.media.forget(connection);
         self.routes.forget_connection(connection);
         let gone: Vec<Route> = self
             .cancels
@@ -800,21 +861,45 @@ impl Hub {
         }
     }
 
-    /// A worker's call asks for the devices of the desktop it belongs to.
-    /// The channel its media would take does not exist yet (step 6.3), so
-    /// the desktop's end is let go here and the call fails at once rather
-    /// than run without sound.
-    fn desk_call(&self, call: DeskCall) {
-        let owner = self
-            .accounts
-            .values()
-            .find_map(|slot| slot.calls.owner(call.generation));
-        match owner {
-            Some(connection) => {
-                log::warn!("connection {connection} has no channel for its call's media");
+    /// A worker's call asks for the devices of the desktop it belongs to:
+    /// that desktop is told where to bring its sound, and a task carries it.
+    /// The call of a desktop that is gone finds no devices and fails.
+    fn desk_call(&mut self, call: DeskCall) {
+        let DeskCall { generation, end } = call;
+        let owned = self.accounts.values().find_map(|slot| {
+            let (connection, name) = slot.calls.owner_name(generation)?;
+            Some((slot.id.clone(), slot.remote.clone(), connection, name))
+        });
+        let Some((account, remote, connection, name)) = owned else {
+            log::debug!("a call asked for devices after its desktop went");
+            return;
+        };
+        let Some(link) = self.connections.get(&connection) else {
+            return;
+        };
+        let queue = link.media.clone();
+        let Some(place) = self.media.seat(connection, link.device.clone()) else {
+            log::warn!("no token for a call's sound: the system has no randomness");
+            return;
+        };
+        let frame = Frame::CallMedia(CallMedia {
+            account: remote,
+            call: name,
+            stream: place.stream,
+            token: place.token.clone(),
+            quic: place.quic,
+        });
+        let inputs = self.inputs.clone();
+        tokio::spawn(async move {
+            if media::carry(end, place, queue, LOST_AFTER).await == Ending::Lost {
+                let lost = Input::SoundLost {
+                    account,
+                    generation,
+                };
+                let _ = inputs.send(lost).await;
             }
-            None => log::debug!("a call asked for devices after its desktop went"),
-        }
+        });
+        self.deliver(connection, frame);
     }
 
     /// A request about a call: whose the call is decides, before the worker
@@ -913,6 +998,7 @@ impl Hub {
             | Frame::Unrequested(_)
             | Frame::Notice(_)
             | Frame::Changed(_)
+            | Frame::CallMedia(_)
             | Frame::Error(_) => {
                 log::warn!("connection {connection} sent an unexpected frame");
                 self.deliver(connection, Frame::Error(FrameError::Unexpected));
@@ -975,6 +1061,10 @@ impl Hub {
         }
         if let RequestBody::Action(action) = &request.body {
             if let Some((name, asked)) = calls::request_of(action) {
+                if asked == CallRequest::Camera(true) && !self.video_calls {
+                    self.reply(route, ReplyBody::Failed(RequestFailure::Unsupported));
+                    return;
+                }
                 self.call_request(route, &id, name, asked);
                 return;
             }
@@ -982,7 +1072,11 @@ impl Hub {
                 action,
                 Action::StartCall { .. } | Action::JoinCallLink { .. }
             );
-            if places && self.desks.is_none() {
+            let video = matches!(
+                action,
+                Action::StartCall { video: true, .. } | Action::JoinCallLink { video: true, .. }
+            );
+            if places && (self.desks.is_none() || video && !self.video_calls) {
                 self.reply(route, ReplyBody::Failed(RequestFailure::Unsupported));
                 return;
             }

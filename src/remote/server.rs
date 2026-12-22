@@ -18,6 +18,7 @@ pub mod files;
 pub mod hub;
 pub mod identity;
 pub mod listener;
+pub mod media;
 pub mod presence;
 pub mod rate_limit;
 pub mod receipts;

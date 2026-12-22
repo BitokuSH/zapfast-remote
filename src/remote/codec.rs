@@ -3,7 +3,9 @@
 //! One binary WebSocket message carries one frame: a channel tag byte, then
 //! MessagePack with named fields. The control and replication channels carry
 //! a [`wire::Frame`](crate::remote::wire::Frame); the blob channel carries a
-//! [`BlobChunk`] of a file being uploaded or fetched. Call media is QUIC (ADR-010) and has no tag here.
+//! [`BlobChunk`] of a file being uploaded or fetched. A call's sound is QUIC
+//! (ADR-010); where that does not get through, the media channel carries its
+//! packets as they are, a [`MediaPacket`] each, not MessagePack.
 //!
 //! Limits are checked on the length alone before anything is parsed:
 //! [`MAX_FRAME`] for a frame, [`BLOB_CHUNK`] of bytes for a chunk. [`encode`]
@@ -39,6 +41,9 @@ const BLOB_OVERHEAD: usize = 256;
 /// The largest encoded blob message, tag included.
 pub const MAX_BLOB_MESSAGE: usize = BLOB_CHUNK + BLOB_OVERHEAD;
 
+/// The largest encoded media message, tag included.
+pub const MAX_MEDIA_MESSAGE: usize = 1 + 4 + super::media::packet::MAX_PACKET;
+
 /// How deeply nested a value may be; the model's rows are shallow.
 const MAX_DEPTH: usize = 64;
 
@@ -52,6 +57,8 @@ pub enum Channel {
     Replication = 1,
     /// Chunks of uploads and downloads (ADR-008).
     Blob = 2,
+    /// Packets of a call's sound, without QUIC (ADR-010).
+    Media = 3,
 }
 
 impl Channel {
@@ -60,6 +67,7 @@ impl Channel {
             0 => Some(Self::Control),
             1 => Some(Self::Replication),
             2 => Some(Self::Blob),
+            3 => Some(Self::Media),
             _ => None,
         }
     }
@@ -77,7 +85,27 @@ impl Channel {
         match self {
             Self::Control | Self::Replication => MAX_FRAME,
             Self::Blob => MAX_BLOB_MESSAGE,
+            Self::Media => MAX_MEDIA_MESSAGE,
         }
+    }
+}
+
+/// One packet of a call's sound on this connection. Encoded as the stream's
+/// number, big endian, then the packet as it is.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MediaPacket {
+    /// The call, as [`CallMedia`](super::wire::CallMedia) numbered it.
+    pub stream: u32,
+    pub packet: Vec<u8>,
+}
+
+impl fmt::Debug for MediaPacket {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MediaPacket")
+            .field("stream", &self.stream)
+            .field("len", &self.packet.len())
+            .finish()
     }
 }
 
@@ -132,6 +160,7 @@ impl fmt::Debug for BlobChunk {
 pub enum Message {
     Frame { channel: Channel, frame: Frame },
     Blob(BlobChunk),
+    Media(MediaPacket),
 }
 
 /// Why a message was not encoded or decoded. Carries no payload.
@@ -195,11 +224,18 @@ pub fn encode(message: &Message) -> Result<Vec<u8>, CodecError> {
     match message {
         Message::Frame { channel, frame } => encode_on(*channel, frame),
         Message::Blob(chunk) => encode_blob(chunk),
+        Message::Media(media) => {
+            let mut out = Vec::with_capacity(5 + media.packet.len());
+            out.push(Channel::Media as u8);
+            out.extend_from_slice(&media.stream.to_be_bytes());
+            out.extend_from_slice(&media.packet);
+            within(Channel::Media, out)
+        }
     }
 }
 
 fn encode_on(channel: Channel, frame: &Frame) -> Result<Vec<u8>, CodecError> {
-    if channel == Channel::Blob {
+    if matches!(channel, Channel::Blob | Channel::Media) {
         return Err(CodecError::WrongChannel);
     }
     finish(channel, frame)
@@ -211,6 +247,11 @@ fn finish<T: Serialize>(channel: Channel, value: &T) -> Result<Vec<u8>, CodecErr
     value
         .serialize(&mut serializer)
         .map_err(|_| CodecError::Unencodable)?;
+    within(channel, out)
+}
+
+/// `out`, unless it is longer than `channel` allows.
+fn within(channel: Channel, out: Vec<u8>) -> Result<Vec<u8>, CodecError> {
     if out.len() > channel.limit() {
         return Err(CodecError::TooLarge {
             len: out.len(),
@@ -241,6 +282,13 @@ pub fn decode(input: &[u8]) -> Result<Message, CodecError> {
             }
             Ok(Message::Blob(chunk))
         }
+        Channel::Media => {
+            let (stream, packet) = body.split_first_chunk::<4>().ok_or(CodecError::Truncated)?;
+            Ok(Message::Media(MediaPacket {
+                stream: u32::from_be_bytes(*stream),
+                packet: packet.to_vec(),
+            }))
+        }
         channel => Ok(Message::Frame {
             channel,
             frame: parse(body)?,
@@ -252,7 +300,7 @@ pub fn decode(input: &[u8]) -> Result<Message, CodecError> {
 pub fn decode_frame(input: &[u8]) -> Result<(Channel, Frame), CodecError> {
     match decode(input)? {
         Message::Frame { channel, frame } => Ok((channel, frame)),
-        Message::Blob(_) => Err(CodecError::WrongChannel),
+        Message::Blob(_) | Message::Media(_) => Err(CodecError::WrongChannel),
     }
 }
 

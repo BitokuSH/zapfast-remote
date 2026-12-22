@@ -280,14 +280,21 @@ impl Calls {
 
     /// The connection the call `number` belongs to, which its media goes to.
     pub fn owner(&self, number: u64) -> Option<ConnectionId> {
-        if let Some(placing) = self.placing.get(&number) {
-            return Some(placing.owner.connection);
-        }
-        self.current
-            .as_ref()
-            .filter(|current| current.number == number)
-            .and_then(|current| current.owner)
-            .map(|owner| owner.connection)
+        self.owner_name(number).map(|(connection, _)| connection)
+    }
+
+    /// The connection the call `number` belongs to, and the name the call
+    /// has there.
+    pub fn owner_name(&self, number: u64) -> Option<(ConnectionId, CallName)> {
+        let owner = match self.placing.get(&number) {
+            Some(placing) => placing.owner,
+            None => self
+                .current
+                .as_ref()
+                .filter(|current| current.number == number)
+                .and_then(|current| current.owner)?,
+        };
+        Some((owner.connection, owner.name(number)))
     }
 }
 

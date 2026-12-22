@@ -8,8 +8,8 @@ list. The section between the markers below is generated from the code by
 - **End to end**: the Action is named in a test that drives
   `Backend::remote` over a link to the Phase 2 hub, whose worker is a
   recording or sample engine: `src/remote/client/tests.rs`,
-  `src/remote/client/tests/calls.rs` (calls, which a build keeps switched
-  off until their media has a channel, `calls::REMOTE_CALLS_ENABLED`),
+  `src/remote/client/tests/calls.rs` (calls, whose video a build keeps
+  switched off until it has a channel, `calls::REMOTE_VIDEO_CALLS_ENABLED`),
   `src/remote/client/tests/desktops.rs` (two desktops on one server) or the
   demo's server account (`src/demo/remote.rs`). The column names the files.
 - **Round trip only**: the Action is converted from the window's `Command`
@@ -156,12 +156,6 @@ ZAPFAST_BLESS_COVERAGE=1 cargo test --release --locked --lib remote::coverage
 | `FetchLinkPreview` | Passed over without a word. |
 | `SearchGifs` | Answered with "This isn't available yet for accounts on a server." |
 | `FetchGifAnimation` | Passed over without a word. |
-| `SetCallSpeakerMuted` | Passed over without a word. |
-| `SetCallMicrophone` | Passed over without a word. |
-| `SetCallSpeaker` | Passed over without a word. |
-| `SetCallCameraDevice` | Passed over without a word. |
-| `RefreshCallDevices` | Passed over without a word. |
-| `SetPreferredDevices` | Passed over without a word. |
 | `SetChatSound` | Answered with "This isn't available yet for accounts on a server." |
 | `SetDownloadFolder` | Passed over without a word. |
 | `StartOverArchive` | Passed over without a word. |

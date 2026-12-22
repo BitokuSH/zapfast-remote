@@ -76,6 +76,14 @@ impl DeviceVerifier for Fixture {
     }
 }
 
+/// The tests here are about connections; a call has its own.
+fn config_without_calls() -> HubConfig {
+    HubConfig {
+        calls: false,
+        ..HubConfig::default()
+    }
+}
+
 struct Server {
     data: DataDir,
     hub: HubHandle,
@@ -102,7 +110,7 @@ impl Server {
         data.account(&AccountId("1".into())).ensure().unwrap();
         let engine = Arc::new(Silent::default());
         let (hub, _task) =
-            crate::remote::server::start(data.clone(), engine.clone(), HubConfig::default())
+            crate::remote::server::start(data.clone(), engine.clone(), config_without_calls())
                 .unwrap();
         let (identity, _) = Identity::load_or_create(&data.identity_dir()).unwrap();
         let listening = listen("127.0.0.1:0", &identity, hub.clone(), verifier, config)
@@ -160,7 +168,7 @@ async fn next_frame(link: &mut Connection) -> Frame {
         .expect("the connection is open")
     {
         Message::Frame { frame, .. } => frame,
-        Message::Blob(_) => panic!("a frame, not a blob chunk"),
+        other => panic!("a frame, not {other:?}"),
     }
 }
 

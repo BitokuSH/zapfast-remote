@@ -1675,42 +1675,59 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Whether calls run on a remote account: the server has the call, a desktop its devices. Off
-/// until the channel for a call's media exists (Phase 6 step 6.3), since a call without it would
-/// look answered and carry no sound. Off, a server leaves every offer to the phone and refuses to
-/// place a call, and the window shows no call button on a server account and says to answer on the
-/// phone. Read it through [`remote_calls_enabled`].
-pub const REMOTE_CALLS_ENABLED: bool = false;
+/// Whether voice calls run on a remote account: the server has the call, a desktop its devices.
+/// Off, a server leaves every offer to the phone and refuses to place a call, and the window shows
+/// no call button on a server account and says to answer on the phone. Read it through
+/// [`remote_calls_enabled`].
+pub const REMOTE_VOICE_CALLS_ENABLED: bool = true;
+
+/// Whether those calls may have video too. Off until video has a way to the desktop (Phase 6 step
+/// 6.4): an offer of a video call rings on the phone only, since answering it with sound alone
+/// would show the caller a call without the picture they asked for, and the window offers no
+/// camera on a server account. Read it through [`remote_video_calls_enabled`].
+pub const REMOTE_VIDEO_CALLS_ENABLED: bool = false;
 
 #[cfg(test)]
 thread_local! {
-    /// A test's own setting of [`REMOTE_CALLS_ENABLED`], for this thread only.
-    static REMOTE_CALLS_OVERRIDE: std::cell::Cell<Option<bool>> =
+    /// A test's own setting of [`REMOTE_VOICE_CALLS_ENABLED`] and [`REMOTE_VIDEO_CALLS_ENABLED`],
+    /// for this thread only.
+    static REMOTE_CALLS_OVERRIDE: std::cell::Cell<Option<(bool, bool)>> =
         const { std::cell::Cell::new(None) };
 }
 
-/// Whether remote calls are on: [`REMOTE_CALLS_ENABLED`], or in a test what
+/// Whether remote calls are on: [`REMOTE_VOICE_CALLS_ENABLED`], or in a test what
 /// `override_remote_calls` set.
 pub fn remote_calls_enabled() -> bool {
     #[cfg(test)]
-    if let Some(enabled) = REMOTE_CALLS_OVERRIDE.with(std::cell::Cell::get) {
-        return enabled;
+    if let Some((voice, _)) = REMOTE_CALLS_OVERRIDE.with(std::cell::Cell::get) {
+        return voice;
     }
-    REMOTE_CALLS_ENABLED
+    REMOTE_VOICE_CALLS_ENABLED
 }
 
-/// Sets remote calls on or off on this thread until the guard it returns is dropped.
-#[cfg(all(test, feature = "gui"))]
+/// Whether remote calls may have video: [`REMOTE_VIDEO_CALLS_ENABLED`], or in a test what
+/// `override_remote_calls` set.
+pub fn remote_video_calls_enabled() -> bool {
+    #[cfg(test)]
+    if let Some((_, video)) = REMOTE_CALLS_OVERRIDE.with(std::cell::Cell::get) {
+        return video;
+    }
+    REMOTE_VIDEO_CALLS_ENABLED
+}
+
+/// Sets remote voice and video calls on or off on this thread until the guard it returns is
+/// dropped.
+#[cfg(test)]
 #[must_use]
-pub fn override_remote_calls(enabled: bool) -> RemoteCallsOverride {
-    RemoteCallsOverride(REMOTE_CALLS_OVERRIDE.with(|cell| cell.replace(Some(enabled))))
+pub fn override_remote_calls(voice: bool, video: bool) -> RemoteCallsOverride {
+    RemoteCallsOverride(REMOTE_CALLS_OVERRIDE.with(|cell| cell.replace(Some((voice, video)))))
 }
 
 /// Puts back the setting [`override_remote_calls`] replaced.
-#[cfg(all(test, feature = "gui"))]
-pub struct RemoteCallsOverride(Option<bool>);
+#[cfg(test)]
+pub struct RemoteCallsOverride(Option<(bool, bool)>);
 
-#[cfg(all(test, feature = "gui"))]
+#[cfg(test)]
 impl Drop for RemoteCallsOverride {
     fn drop(&mut self) {
         REMOTE_CALLS_OVERRIDE.with(|cell| cell.set(self.0));

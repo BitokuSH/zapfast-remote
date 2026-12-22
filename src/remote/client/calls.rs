@@ -40,6 +40,9 @@ struct AccountCalls {
     shown: Option<(CallName, CallState)>,
     /// The request that placed it, until the server says a word about it.
     placed_by: Option<RequestId>,
+    /// The call this desktop ended by itself, of which the window hears no
+    /// more.
+    cut: Option<CallName>,
 }
 
 /// The call a request asks for, not placed: the window's answer when the
@@ -91,13 +94,14 @@ fn cut_off(mut state: CallState) -> CallState {
 
 impl Calls {
     /// The server says where a call is; `phone_only` for one that rings on
-    /// the phone alone. Gives it this desktop's number.
+    /// the phone alone. Gives it this desktop's number. `false` when the
+    /// window is not to hear it: the call ended here already.
     pub(super) fn heard(
         &mut self,
         account: &RemoteAccountId,
         state: &mut CallState,
         phone_only: bool,
-    ) {
+    ) -> bool {
         let calls = self.accounts.entry(account.clone()).or_default();
         let name = state.call;
         let live = state.phase.is_live();
@@ -115,7 +119,10 @@ impl Calls {
             state.call = CallName::Desktop(here);
         }
         if phone_only {
-            return;
+            return true;
+        }
+        if calls.cut == Some(name) {
+            return false;
         }
         if live {
             calls.shown = Some((name, state.clone()));
@@ -128,6 +135,23 @@ impl Calls {
             calls.shown = None;
             calls.placed_by = None;
         }
+        true
+    }
+
+    /// The server's name for the call the window shows.
+    pub(super) fn shown(&self, account: &RemoteAccountId) -> Option<CallName> {
+        let (name, _) = self.accounts.get(account)?.shown.as_ref()?;
+        Some(*name)
+    }
+
+    /// Ends the call the window shows here, since the server cannot be heard
+    /// on it: its end, for the window.
+    pub(super) fn cut(&mut self, account: &RemoteAccountId) -> Option<CallState> {
+        let calls = self.accounts.get_mut(account)?;
+        let (name, state) = calls.shown.take()?;
+        calls.placed_by = None;
+        calls.cut = Some(name);
+        Some(cut_off(state))
     }
 
     /// A request goes out as `id`: one about a call is given the name of the
