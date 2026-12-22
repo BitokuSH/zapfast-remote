@@ -26,7 +26,9 @@
 //! lets them go anyway; if it made no progress at all meanwhile it is
 //! stuck, and it takes a snapshot. While there is no replica to wait for
 //! (none yet, a snapshot under way, no key, or a server that keeps no log)
-//! notices pass at once.
+//! notices pass at once. A call's state never waits, and passes the notices
+//! that do: it rings, is answered and ends at once. Its entry in the
+//! history (`CallLog`) waits like any other notice.
 //!
 //! Queries (step 5.5) go to the replica's thread once it is ready
 //! ([`Replication::answers`]): installed, and its server having confirmed
@@ -394,6 +396,18 @@ impl Replication {
             return vec![Step::Deliver(account, body)];
         }
         let tag = after.map_or(0, |seq| seq.0);
+        // A call rings, is answered and ends when it does, not when the
+        // replica gets there. Calls stay in order among themselves, since
+        // none is ever held; the replica is still sent after the change.
+        if matches!(body, Broadcast::Call(_) | Broadcast::PhoneOnlyCall(_)) {
+            if tag > follower.applied() {
+                follower.want_pull = true;
+                follower.server_last = follower.server_last.max(tag);
+            }
+            let mut steps = vec![Step::Deliver(account.clone(), body)];
+            steps.extend(self.kick(&account, next_request));
+            return steps;
+        }
         if !follower.held.is_empty() {
             follower.held.push_back((tag, body));
             return Vec::new();
@@ -885,6 +899,7 @@ impl Replication {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::calls::CallPhase;
     use crate::remote::wire::{ChangePiece, SnapshotReady};
 
     const EPOCH: &str = "epoch-fixture";
@@ -1100,6 +1115,54 @@ mod tests {
         assert!(!harness.replication.is_waiting());
         // "At least": a tag older than the replica passes.
         assert_eq!(delivered(&harness.notice(6, "late")), ["late"]);
+    }
+
+    /// Ringing and hanging up are for now, whatever the replica lacks; the
+    /// other notices keep their order and their wait.
+    #[test]
+    fn a_calls_state_never_waits_for_the_replica() {
+        let calls = |steps: &[Step]| -> Vec<CallPhase> {
+            steps
+                .iter()
+                .filter_map(|step| match step {
+                    Step::Deliver(_, Broadcast::Call(state) | Broadcast::PhoneOnlyCall(state)) => {
+                        Some(state.phase)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let state = |phase: CallPhase| {
+            let mut state = super::super::calls::not_placed("chat".into(), false, 3, false);
+            state.phase = phase;
+            Box::new(state)
+        };
+        let (mut harness, steps) = Harness::new(Duration::from_secs(60), Some(5));
+        let pull = pulls_after(&steps, 5);
+        harness.reply(pull, batch(Vec::new(), 5, false));
+        // A call that names a change the replica lacks is on at once, and
+        // the replica goes after the change.
+        let say = |harness: &mut Harness, tag, body| {
+            harness
+                .replication
+                .notice(account(), Some(ChangeSeq(tag)), body, &mut harness.next)
+        };
+        let ringing = Broadcast::Call(state(CallPhase::Incoming));
+        let steps = say(&mut harness, 7, ringing);
+        assert_eq!(calls(&steps), [CallPhase::Incoming]);
+        let pull = pulls_after(&steps, 5);
+        // It passes a notice that waits, which goes on waiting.
+        assert!(harness.notice(7, "message").is_empty());
+        let ended = Broadcast::Call(state(CallPhase::Ended));
+        assert_eq!(calls(&say(&mut harness, 8, ended)), [CallPhase::Ended]);
+        let phone = Broadcast::PhoneOnlyCall(state(CallPhase::Incoming));
+        assert_eq!(calls(&say(&mut harness, 8, phone)), [CallPhase::Incoming]);
+        harness.reply(
+            pull,
+            batch(vec![piece(6, Some(3)), piece(7, Some(4))], 7, false),
+        );
+        let steps = harness.done(Done::Applied(position(7)));
+        assert_eq!(delivered(&steps), ["message"]);
     }
 
     #[test]
