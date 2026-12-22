@@ -361,6 +361,9 @@ classify! {
     Command::FavoritePushed { .. } => Internal, "Result of a favorite sticker sync.";
     Command::FavoritesPushed => Internal, "Result of a favorite sticker sync.";
     Command::FavoritesRecovered { .. } => Internal, "Result of a one-time replay.";
+    #[cfg(feature = "engine")]
+    Command::CallDesk(..) => Internal, "The hub says which desktops can take a call.";
+    Command::OnCall { .. } => Internal, "The hub hands on a desktop's word about a call.";
     Command::FirstNamesRecovered { .. } => Internal, "Result of a one-time replay.";
     Command::BotNames { .. } => Internal, "Result of a profile query.";
     Command::StarsRecovered { .. } => Internal, "Result of a one-time replay.";

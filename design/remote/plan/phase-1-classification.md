@@ -46,8 +46,8 @@ How the classes were decided:
 | Command Action | 91 |
 | Command Query | 10 |
 | Command Local | 52 |
-| Command Internal | 79 |
-| Commands | 232 |
+| Command Internal | 81 |
+| Commands | 234 |
 | Event Broadcast | 43 |
 | Event Reply | 33 |
 | Event Local | 25 |
@@ -237,6 +237,8 @@ How the classes were decided:
 | `FavoritePushed` | Internal | Result of a favorite sticker sync. |  |
 | `FavoritesPushed` | Internal | Result of a favorite sticker sync. |  |
 | `FavoritesRecovered` | Internal | Result of a one-time replay. |  |
+| `CallDesk` | Internal | The hub says which desktops can take a call. |  |
+| `OnCall` | Internal | The hub hands on a desktop's word about a call. |  |
 | `FirstNamesRecovered` | Internal | Result of a one-time replay. |  |
 | `BotNames` | Internal | Result of a profile query. |  |
 | `StarsRecovered` | Internal | Result of a one-time replay. |  |

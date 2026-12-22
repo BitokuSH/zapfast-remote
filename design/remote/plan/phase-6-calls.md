@@ -16,6 +16,48 @@ is the one spike 0.5 chose.
 - Local accounts must behave exactly as before; the existing call tests are
   the guard.
 
+#### Step 6.1 outcome
+
+- Shape: `calls::Call` keeps the engine side (the voip session, signaling,
+  phases, roster, stats) and holds its devices as `Box<dyn CallMedia>`
+  (`src/calls/ports.rs`). `src/calls/local.rs` (`LocalMedia`) is this
+  computer's microphone, speaker, camera, encoder and decoder, moved out of
+  `Call` in the same order of operations. `src/calls/bridge.rs`
+  (`BridgeMedia`) stands on the engine side for devices on a desktop and
+  opens nothing; its other end, `DesktopEnd`, is what 6.3 and 6.4 connect to
+  a media channel.
+- The four ports of spike 0.5 are the library's own types: microphone PCM
+  and speaker PCM (`AudioPorts`), our camera's access units and the peer's
+  (`VideoPorts`). The bridge's queues have the local devices' sizes, the
+  microphone's lets its oldest frame go, and nothing waits on the desktop
+  but a request with an answer (open, start video, camera on), for ten
+  seconds at most and not at all once the desktop's end is gone.
+- Control from the engine crosses as `EngineSignal`: keyframe needed, the
+  peer's report (already read out of the RTCP event, with the round trip
+  worked out on the engine's clock), send drops, FEC bytes, became active,
+  heartbeat. From the devices, `VideoTick::Lost` asks the peer for a
+  keyframe as before, and the new `VideoTick::Seen` tells the call that a
+  desktop drew the peer's picture, which itself stays there.
+- `CallDesk` on the worker says where a call finds its devices: `Here`, or
+  `Desktops`, with or without one to take a call. It replaces the check of
+  `calls::media::AVAILABLE`, so a headless build starts without a desktop
+  and leaves every offer to the phone, as before.
+- With `Desktops` the worker looks for no device and lists none, and it
+  never speaks to WhatsApp about an offer by itself: a second offer while
+  a call is up, an answer whose desktop could not open its devices, and a
+  ring the server is stopped under are left to the phone, where a local
+  account refuses them.
+- Tests: the existing call tests run unchanged in the default and server
+  builds (two helpers build a call with the new field, and a call in a test
+  derefs to its `LocalMedia`, so the tests reach the devices they reached).
+  New: `calls::bridge::tests` (each port both ways, a desktop that refuses,
+  is silent or is gone, and a scripted peer whose events move a local and a
+  bridged call alike, with the same camera rate at the end), and
+  `backend::worker::calls::tests::on_a_server_a_call_rings_on_the_desktops_while_there_are_any`.
+- Deviation: the library offers no fake session, so answering and placing
+  through `BridgeMedia` with a live `CallHandle` is only compiled; what a
+  handle is not needed for is tested.
+
 ### 6.2 Signaling over the control channel
 
 - Call actions (`StartCall`, `AnswerCall`, `DeclineCall`, `HangupCall`,

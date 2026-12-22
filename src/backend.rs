@@ -860,6 +860,15 @@ pub enum Command {
         chat: ChatId,
         answer: GroupAnswer,
     },
+    /// Internal: a server's hub says which computers this account's calls have.
+    #[cfg(feature = "engine")]
+    CallDesk(crate::calls::bridge::CallDesk),
+    /// Internal: a server's hub hands on what a desktop asked of the call `generation`. Nothing
+    /// happens when another call has taken its place.
+    OnCall {
+        generation: u64,
+        request: crate::calls::CallRequest,
+    },
     /// Internal: WhatsApp answered a change to a group's name, photo or
     /// timer. `session` is the account session the change was sent under; a
     /// completion from a departed session is discarded.

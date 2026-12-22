@@ -142,13 +142,47 @@ impl Worker {
     /// private or not, so a call that arrived mid-recovery rings behind the right lock state rather
     /// than being dropped for the whole recovery.
     pub(super) fn replay_call(&mut self) {
-        let Some(runtime) = self.call.as_ref() else {
+        let Some(update) = self.call_now() else {
             return;
         };
-        let devices = self.call_devices.clone();
-        let update = runtime.last.clone();
-        self.publish_call_devices(devices);
+        if !self.call_desk.is_remote() {
+            let devices = self.call_devices.clone();
+            self.publish_call_devices(devices);
+        }
         self.emit_call(update);
+    }
+
+    /// The call as the window was last handed it.
+    pub(super) fn call_now(&self) -> Option<CallUpdate> {
+        self.call.as_ref().map(|runtime| runtime.last.clone())
+    }
+
+    /// The devices this machine has for a call. A desktop's are its own business, so for a call
+    /// on one there is nothing to look for, to name or to miss.
+    async fn machine_devices(&mut self) -> calls::DeviceList {
+        if self.call_desk.is_remote() {
+            return calls::DeviceList::default();
+        }
+        self.emit_call_devices().await
+    }
+
+    /// Does what a desktop asked of the call it sees, if that is still the call that is up.
+    pub(super) async fn on_call(&mut self, generation: u64, request: calls::CallRequest) {
+        if self
+            .call
+            .as_ref()
+            .is_none_or(|runtime| runtime.call.generation() != generation)
+        {
+            log::info!("[CALL] ignoring a request about a call that is over");
+            return;
+        }
+        match request {
+            calls::CallRequest::Answer => self.answer_call().await,
+            calls::CallRequest::Decline => self.decline_call().await,
+            calls::CallRequest::Hangup => self.hangup_call().await,
+            calls::CallRequest::Mute(muted) => self.set_call_muted(muted).await,
+            calls::CallRequest::Camera(on) => self.set_call_camera(on).await,
+        }
     }
 
     /// Publishes one call state, and lets the call go once it reaches a terminal phase.
@@ -231,8 +265,8 @@ impl Worker {
         generation: u64,
         cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) {
-        if !calls::media::AVAILABLE {
-            log::warn!("[CALL] refusing to start a call: this build has no call devices");
+        if !self.call_desk.takes_calls() {
+            log::warn!("[CALL] refusing to start a call: there are no call devices");
             self.emit_call(CallUpdate::placing(generation, chat.to_string(), video).not_placed());
             return;
         }
@@ -277,7 +311,7 @@ impl Worker {
         };
         // A call opens on the devices picked in Settings, else the system's defaults; the call
         // screen's pickers move it to others while it runs.
-        let devices = self.emit_call_devices().await;
+        let devices = self.machine_devices().await;
         let resolved = self.preferred_call_devices(&devices, video);
         let lost = resolved.lost_devices;
         let placed = Call::place(
@@ -288,6 +322,7 @@ impl Worker {
             resolved.microphone,
             resolved.speaker,
             resolved.camera,
+            self.call_desk.devices(generation),
             &cancel,
         )
         .await;
@@ -350,7 +385,7 @@ impl Worker {
             self.emit_call(placing.not_placed());
             return;
         };
-        let devices = self.emit_call_devices().await;
+        let devices = self.machine_devices().await;
         let resolved = self.preferred_call_devices(&devices, video);
         let (done, answers) = async_channel::bounded(1);
         let placed = Call::place_group(
@@ -359,6 +394,7 @@ impl Worker {
             chat.to_string(),
             video,
             resolved,
+            self.call_desk.devices(generation),
             &cancel,
             done,
         )
@@ -414,7 +450,7 @@ impl Worker {
             link: true,
             ..calls::GroupCall::default()
         });
-        if !calls::group_calls_enabled() || !calls::media::AVAILABLE {
+        if !calls::group_calls_enabled() || !self.call_desk.takes_calls() {
             log::warn!("[CALL] not joining a call link: group calls are off or no call devices");
             self.emit(Event::Error(calls::CALL_LINKS_OFF.to_owned()));
             self.emit_call(placing.not_placed());
@@ -433,11 +469,20 @@ impl Worker {
             self.emit_call(placing.not_placed());
             return;
         };
-        let devices = self.emit_call_devices().await;
+        let devices = self.machine_devices().await;
         let resolved = self.preferred_call_devices(&devices, video);
         let (done, answers) = async_channel::bounded(1);
-        let joined =
-            Call::join_link(&client, generation, token, video, resolved, &cancel, done).await;
+        let joined = Call::join_link(
+            &client,
+            generation,
+            token,
+            video,
+            resolved,
+            self.call_desk.devices(generation),
+            &cancel,
+            done,
+        )
+        .await;
         match joined {
             Ok((call, frames)) => {
                 let (tx, events) = async_channel::bounded(1);
@@ -484,14 +529,24 @@ impl Worker {
         let Some(client) = self.client.clone() else {
             return;
         };
+        let remote = self.call_desk.is_remote();
+        let found = if remote {
+            calls::DeviceList::default()
+        } else {
+            discover_devices().await
+        };
         let update = match self.call.as_mut() {
             Some(runtime) => {
+                if remote {
+                    let devices = self.call_desk.devices(runtime.call.generation());
+                    runtime.call.use_devices(devices);
+                }
                 // Whatever the user picked while the phone was ringing is what the media binds to,
                 // checked against the machine so one that vanished falls back rather than opening a
                 // stream that can never deliver.
                 let (microphone, speaker, camera) = runtime.call.selections();
                 let mut resolved = answered_devices(
-                    &discover_devices().await,
+                    &found,
                     (microphone, speaker, camera),
                     runtime.call.is_video(),
                 );
@@ -516,7 +571,8 @@ impl Worker {
                     }
                     Err(error) => {
                         log::error!("[CALL] could not answer the call: {error}");
-                        let update = runtime.call.abandon(&client).await;
+                        // A server never refuses a call on its own: its phone rings on.
+                        let update = runtime.call.abandon((!remote).then_some(&client)).await;
                         self.emit(Event::Error(
                             crate::i18n::gettext(
                                 self.locale,
@@ -736,6 +792,19 @@ impl Worker {
                     handle.request_peer_keyframe(KeyframeUrgency::Coalesced);
                 }
             }
+            VideoTick::Seen(sender) => {
+                let first = match (self.call.as_mut(), sender) {
+                    (Some(runtime), Some(sender)) => runtime
+                        .call
+                        .group_picture(&sender)
+                        .is_some_and(|(_, first)| first),
+                    (Some(runtime), None) => runtime.call.saw_remote_video(),
+                    (None, _) => false,
+                };
+                if first && let Some(runtime) = self.call.as_ref() {
+                    self.emit_call(runtime.call.update());
+                }
+            }
             VideoTick::Local(image) => {
                 self.emit(Event::CallVideo {
                     local: Some(image),
@@ -824,8 +893,17 @@ impl Worker {
         // WhatsApp, not even while another call is up here, since a refusal could stop the phone
         // ringing; the window only says who is calling and to answer there.
         let group = calls::offer_is_group(incoming);
-        // Without call devices (a server build) every call rings on the phone only, the same way.
-        if (group && !calls::group_calls_enabled()) || !calls::media::AVAILABLE {
+        // Without call devices (a server no desktop is connected to) every call rings on the phone
+        // only, the same way.
+        if (group && !calls::group_calls_enabled()) || !self.call_desk.takes_calls() {
+            self.ring_on_phone_only(incoming, group);
+            return;
+        }
+        // A server refuses nothing on its own either: a second offer rings on the phone, and one
+        // that cannot be called is only ignored.
+        if self.call_desk.is_remote()
+            && (self.call_busy() || !rings_in(&self.offer_chat(incoming, group), group))
+        {
             self.ring_on_phone_only(incoming, group);
             return;
         }
@@ -876,7 +954,7 @@ impl Worker {
         call.prefer_devices(&self.preferred_devices);
         let update = call.update();
         self.call = Some(CallRuntime::new(call, None));
-        self.emit_call_devices().await;
+        self.machine_devices().await;
         self.emit_call(update);
     }
 
@@ -892,7 +970,7 @@ impl Worker {
     }
 
     /// Keeps an offer that only the phone can answer (a group call while group calls are off, or
-    /// any call in a build without call devices), and tells the window, which says who is calling
+    /// any call no call devices can take), and tells the window, which says who is calling
     /// and to answer on the phone. The call is not this worker's call: it takes no devices, never
     /// rings here, and leaves the worker free for another. It is filed in its chat as it ends, as
     /// a call that rang here would be.
@@ -907,7 +985,7 @@ impl Worker {
         let call = Call::ringing(chat, Box::new(incoming.clone()), video);
         log::info!(
             "[CALL] a call rings on the phone only group={group} devices={} call_id={}",
-            calls::media::AVAILABLE,
+            self.call_desk.takes_calls(),
             call.call_id()
         );
         let update = self.canonical_call(call.update());
@@ -969,7 +1047,11 @@ impl Worker {
     /// Releases the call on the way out, so quitting leaves no child process or task behind.
     pub(super) async fn shutdown_call(&mut self) {
         if let Some(mut runtime) = self.call.take() {
-            let update = runtime.call.hangup(self.client.as_ref()).await;
+            // A server that stops leaves a call still ringing to the phone.
+            let left_ringing =
+                self.call_desk.is_remote() && runtime.call.phase() == calls::CallPhase::Incoming;
+            let client = self.client.as_ref().filter(|_| !left_ringing);
+            let update = runtime.call.hangup(client).await;
             let update = self.canonical_call(update);
             // The window lets the call go as it lets any other finished one.
             self.emit(Event::Call(Box::new(update.clone())));
@@ -1005,10 +1087,15 @@ impl Worker {
             runtime.call.budget_video_fec();
             runtime.call.log_media_stats();
         }
+        // On a server there is nothing to discover, and the stalled camera below is the desktop's.
         // Discovery opens every audio device and asks every camera to name itself, so it runs on a
         // blocking thread rather than on the worker's async loop: a slow device must not hold up
         // message handling or the call's own events.
-        let devices = discover_devices().await;
+        let devices = if self.call_desk.is_remote() {
+            calls::DeviceList::default()
+        } else {
+            discover_devices().await
+        };
         // Read before the fresh list replaces it: a device that just went away is still named in
         // here by the description the user saw.
         let known = self.call_devices.clone();
@@ -1920,6 +2007,100 @@ mod tests {
             event,
             Event::PhoneOnlyCall(update) if !update.phase.is_live()
         )));
+    }
+
+    fn offer(call_id: &str, from: &str) -> IncomingCall {
+        IncomingCall::builder()
+            .from(from.parse().unwrap())
+            .stanza_id("STANZA".to_owned())
+            .offline(false)
+            .action(whatsapp_rust::types::call::CallAction::Offer {
+                call_id: call_id.to_owned(),
+                call_creator: from.parse().unwrap(),
+                caller_pn: None,
+                caller_country_code: None,
+                device_class: None,
+                joinable: false,
+                is_video: false,
+                audio: Vec::new(),
+                group_jid: None,
+            })
+            .build()
+    }
+
+    /// On a server the desktops connected decide where an offer rings: with none it is the
+    /// phone's, with one it rings there, and a second offer meanwhile is the phone's again,
+    /// refused by nobody.
+    #[tokio::test]
+    async fn on_a_server_a_call_rings_on_the_desktops_while_there_are_any() {
+        use calls::bridge::CallDesk;
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        worker
+            .handle_command(Command::CallDesk(CallDesk::Desktops(None)))
+            .await;
+        worker
+            .call_signaling(&offer("A1", "15550002222@s.whatsapp.net"))
+            .await;
+        assert!(worker.call.is_none());
+        assert_eq!(worker.phone_only_calls.len(), 1);
+
+        let (desks, _taken) = async_channel::unbounded();
+        worker
+            .handle_command(Command::CallDesk(CallDesk::Desktops(Some(desks))))
+            .await;
+        let _ = events.try_iter().count();
+        worker
+            .call_signaling(&offer("B2", "15550003333@s.whatsapp.net"))
+            .await;
+        let told: Vec<Event> = events.try_iter().collect();
+        assert!(
+            !told
+                .iter()
+                .any(|event| matches!(event, Event::CallDevices(_))),
+            "a server lists no devices"
+        );
+        let ringing = told
+            .iter()
+            .find_map(|event| match event {
+                Event::Call(update) => Some(update.clone()),
+                _ => None,
+            })
+            .expect("it rings on the desktops");
+        assert_eq!(ringing.phase, calls::CallPhase::Incoming);
+
+        // A desktop that attaches meanwhile hears of it too.
+        worker.handle_command(Command::ReplayState).await;
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::StateReplay(replayed) if replayed.iter().any(
+                |event| matches!(event, Event::Call(update) if update.generation == ringing.generation)
+            )
+        )));
+
+        worker
+            .call_signaling(&offer("C3", "15550004444@s.whatsapp.net"))
+            .await;
+        assert_eq!(worker.phone_only_calls.len(), 2, "left to the phone");
+        assert!(worker.call.is_some());
+
+        // What is asked of a call that is gone does nothing to this one.
+        worker
+            .handle_command(Command::OnCall {
+                generation: ringing.generation - 1,
+                request: calls::CallRequest::Hangup,
+            })
+            .await;
+        assert!(worker.call.is_some());
+        worker
+            .handle_command(Command::OnCall {
+                generation: ringing.generation,
+                request: calls::CallRequest::Hangup,
+            })
+            .await;
+        assert!(worker.call.is_none());
+        let filed = worker.archive.call_log(10).unwrap();
+        assert_eq!(filed.len(), 1, "and it is filed");
+        assert_eq!(filed[0].chat, "15550003333@s.whatsapp.net");
     }
 
     /// Without call devices (a server build) a person's call rings on the phone only, nothing goes

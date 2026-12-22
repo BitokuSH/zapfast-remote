@@ -227,8 +227,11 @@ the product boundaries below where they differ, and only there.
   screen at once, any other end after `CALL_FAREWELL` (1.5 s).
   `src/call_tones.rs` synthesises the ETSI ringback (while `Ringing`) and
   the incoming ringtone (while the call's notification may sound) on the
-  default output, and only tracks them in tests and demos;
-  `src/call_audio.rs` bridges the engine's 16 kHz frames to a
+  default output, and only tracks them in tests and demos. A call's devices
+  lie behind `calls::ports::CallMedia`, and nothing else in `Call` may reach
+  one: `calls/local.rs` holds this computer's, `calls/bridge.rs` stands in
+  for a desktop's on a server, and `CallDesk` on the worker says which a call
+  takes. `src/call_audio.rs` bridges the engine's 16 kHz frames to a
   fastframe-audio microphone and a speaker output of the call's own behind
   stable channels, so a device change rebinds a stream instead of the call;
   its pickers list and open devices by the system's id (`DeviceId`).

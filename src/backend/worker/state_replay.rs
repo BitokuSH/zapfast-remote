@@ -7,8 +7,8 @@ use super::{Event, Worker};
 impl Worker {
     /// Emits what a window needs to draw the account from nothing: our
     /// profile, the link, link previews, contacts, the chat list with its
-    /// labels, communities and drafts, the history sync state and the
-    /// blocklist. They go through `emit` one by one, so content withheld
+    /// labels, communities and drafts, the history sync state, the
+    /// blocklist and the call that is up. They go through `emit` one by one, so content withheld
     /// during privacy recovery stays withheld, then out together.
     pub(super) fn replay_state(&mut self) {
         let (gathered, replayed) = std::sync::mpsc::channel();
@@ -22,6 +22,9 @@ impl Worker {
         self.emit_chats();
         self.emit(Event::Syncing(self.syncing));
         self.publish_blocklist(None);
+        if let Some(call) = self.call_now() {
+            self.emit(Event::Call(Box::new(call)));
+        }
         self.events = events;
         self.emit(Event::StateReplay(replayed.try_iter().collect()));
     }

@@ -35,11 +35,23 @@ use whatsapp_rust::types::call::{CallAction, IncomingCall};
 #[cfg(feature = "engine")]
 use whatsapp_rust::types::group_call::{GroupCallParticipant, GroupCallUpdate};
 #[cfg(feature = "engine")]
-use whatsapp_rust::voip::{
-    CallEvent, CallHandle, TimedVideoFrame, VideoFrame, VideoSink, VideoSource,
-};
+use whatsapp_rust::voip::{CallEvent, CallHandle, TimedVideoFrame, VideoFrame};
 
+#[cfg(feature = "engine")]
+pub mod bridge;
+#[cfg(feature = "engine")]
+pub mod local;
 pub mod media;
+#[cfg(feature = "engine")]
+pub mod ports;
+
+#[cfg(feature = "engine")]
+use local::LocalMedia;
+#[cfg(feature = "engine")]
+use ports::{
+    AudioPorts, CallMedia, EngineSignal, LocalVideoSource, MediaOpen, PeerReport, RemoteVideoSink,
+    VideoPorts,
+};
 
 #[cfg(feature = "engine")]
 /// The pixel budget one camera session encodes within: a landscape frame at most 1280 by 720, a
@@ -575,6 +587,9 @@ pub enum VideoTick {
     RemoteFrom { sender: Jid, image: Arc<Rgba> },
     /// The peer's picture could not be decoded: the peer is asked for a keyframe.
     Lost,
+    /// A desktop drew the peer's picture, or on a group call this member's. The picture stayed
+    /// there: only the call's state follows.
+    Seen(Option<Jid>),
 }
 
 #[cfg(feature = "engine")]
@@ -804,42 +819,6 @@ impl FrameLine {
 }
 
 #[cfg(feature = "engine")]
-/// The `VideoSource` the engine pulls access units from.
-struct LocalVideoSource {
-    timed: async_channel::Receiver<TimedVideoFrame>,
-    /// Never fed: the engine uses the timestamped channel above.
-    empty: async_channel::Receiver<Vec<u8>>,
-}
-
-#[cfg(feature = "engine")]
-impl VideoSource for LocalVideoSource {
-    fn frames(&self) -> async_channel::Receiver<Vec<u8>> {
-        self.empty.clone()
-    }
-
-    fn timed_frames(&self) -> Option<async_channel::Receiver<TimedVideoFrame>> {
-        Some(self.timed.clone())
-    }
-
-    fn rtp_timestamp_stride(&self) -> u32 {
-        VIDEO_TS_STRIDE
-    }
-}
-
-#[cfg(feature = "engine")]
-/// The `VideoSink` the engine hands the peer's access units to.
-struct RemoteVideoSink {
-    tx: async_channel::Sender<VideoFrame>,
-}
-
-#[cfg(feature = "engine")]
-impl VideoSink for RemoteVideoSink {
-    fn playout(&self) -> async_channel::Sender<VideoFrame> {
-        self.tx.clone()
-    }
-}
-
-#[cfg(feature = "engine")]
 /// Everything the video direction owns, plus what a device change or camera toggle needs.
 pub struct VideoPipeline {
     ticks: async_channel::Sender<VideoTick>,
@@ -971,18 +950,7 @@ impl VideoPipeline {
     }
 
     fn source(&self) -> LocalVideoSource {
-        let (empty_tx, empty) = async_channel::bounded::<Vec<u8>>(1);
-        drop(empty_tx);
-        let timed = match &self.camera {
-            Some(_) => self.line.rx.clone(),
-            // No camera running: a closed timestamped channel, so the feed simply sees no frames.
-            None => {
-                let (unused, closed) = async_channel::bounded::<TimedVideoFrame>(1);
-                drop(unused);
-                closed
-            }
-        };
-        LocalVideoSource { timed, empty }
+        LocalVideoSource::new(self.camera.as_ref().map(|_| self.line.rx.clone()))
     }
 
     fn sink(&self) -> RemoteVideoSink {
@@ -1781,6 +1749,16 @@ impl GroupRefusal {
     }
 }
 
+/// What a person asks of the call they see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallRequest {
+    Answer,
+    Decline,
+    Hangup,
+    Mute(bool),
+    Camera(bool),
+}
+
 /// Counter behind [`CallUpdate::generation`].
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -1812,9 +1790,8 @@ pub struct Call {
     /// relay is allocated as soon as our offer is acked, long before anyone answers: a call is
     /// Active only once the peer has answered *and* there is a media path to talk over.
     media_ready: bool,
-    mic: Option<AudioInput>,
-    speaker: Option<AudioOutput>,
-    video_pipe: Option<VideoPipeline>,
+    /// The microphone, speaker, camera and codecs, on this machine or on a desktop.
+    devices: Box<dyn CallMedia>,
     remote_video: bool,
     microphone: Option<String>,
     speaker_device: Option<String>,
@@ -2065,43 +2042,36 @@ impl Call {
         microphone: Option<String>,
         speaker: Option<String>,
         camera: Option<String>,
+        mut devices: Box<dyn CallMedia>,
         cancel: &AtomicBool,
     ) -> Result<(Self, Option<async_channel::Receiver<VideoTick>>)> {
         let peer: Jid = chat
             .parse()
             .map_err(|error| anyhow!("not a WhatsApp JID: {error}"))?;
-        if let Some(missing) =
-            missing_audio_device_off_thread(microphone.clone(), speaker.clone()).await
-        {
-            return Err(anyhow!("no {missing} is available; a call needs one"));
-        }
-        // Video first: a camera or encoder that will not start refuses the call before any stream
-        // exists and before the peer is rung, because a video call must not silently become voice.
-        let mut pipe = None;
-        if video {
-            match VideoPipeline::start(camera.clone(), "").await {
-                Ok((pipeline, frames)) => pipe = Some((pipeline, frames)),
-                Err(error) => log::warn!("[CALL] video pipeline could not start: {error}"),
-            }
-        }
-        require_video(video, pipe.is_some())?;
+        // The devices first: a camera or encoder that will not start refuses the call before
+        // the peer is rung.
+        let frames = devices
+            .prepare(MediaOpen {
+                call_id: String::new(),
+                video,
+                microphone: microphone.clone(),
+                speaker: speaker.clone(),
+                camera: camera.clone(),
+            })
+            .await?;
         if cancel.load(Ordering::Relaxed) {
-            // The camera, if one started, is released as the pipeline drops.
+            // The camera, if one started, is released as the devices drop.
             return Err(Cancelled.into());
         }
-        let far_end = media::FarEnd::new();
-        let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);
-        let (output, output_tx) = AudioOutput::spawn(speaker.clone(), &far_end);
+        let AudioPorts {
+            microphone: mic_rx,
+            speaker: output_tx,
+        } = devices.open_audio(microphone.clone(), speaker.clone());
 
         let voip = client.voip();
         let builder = voip.call(&peer).audio(mic_rx, output_tx);
-        let placed = match &pipe {
-            Some((pipeline, _)) => {
-                builder
-                    .video(pipeline.source(), pipeline.sink())
-                    .start()
-                    .await
-            }
+        let placed = match devices.video_ports() {
+            Some(VideoPorts { source, sink }) => builder.video(source, sink).start().await,
             None => builder.start().await,
         };
         let handle = match placed {
@@ -2113,20 +2083,16 @@ impl Call {
         log::info!(
             "[CALL] outgoing created call_id={} video={}",
             handle.call_id(),
-            pipe.is_some()
+            devices.has_video()
         );
 
-        let (video_pipe, frames) = match pipe {
-            Some((pipeline, frames)) => (Some(pipeline), Some(frames)),
-            None => (None, None),
-        };
         Ok((
             Self {
                 generation,
                 call_id: handle.call_id().to_owned(),
                 chat,
                 direction: CallDirection::Outgoing,
-                video: video_pipe.is_some(),
+                video: devices.has_video(),
                 phase: CallPhase::Dialing,
                 started: None,
                 outcome: None,
@@ -2134,15 +2100,11 @@ impl Call {
                 incoming: None,
                 handle: Some(handle),
                 media_ready: false,
-                mic: Some(mic),
-                speaker: Some(output),
-                camera_wanted: video_pipe
-                    .as_ref()
-                    .is_some_and(VideoPipeline::camera_running),
+                camera_wanted: devices.camera_running(),
                 peer_video_request: None,
                 began: crate::util::now(),
                 rang: std::time::Instant::now(),
-                video_pipe,
+                devices,
                 remote_video: false,
                 microphone,
                 speaker_device: speaker,
@@ -2179,9 +2141,7 @@ impl Call {
             incoming: Some(incoming),
             handle: None,
             media_ready: false,
-            mic: None,
-            speaker: None,
-            video_pipe: None,
+            devices: Box::new(LocalMedia::default()),
             remote_video: false,
             microphone: None,
             speaker_device: None,
@@ -2206,7 +2166,8 @@ impl Call {
         generation: u64,
         token: String,
         video: bool,
-        devices: ResolvedDevices,
+        resolved: ResolvedDevices,
+        mut devices: Box<dyn CallMedia>,
         cancel: &AtomicBool,
         done: async_channel::Sender<std::result::Result<CallHandle, String>>,
     ) -> Result<(Self, Option<async_channel::Receiver<VideoTick>>)> {
@@ -2215,31 +2176,26 @@ impl Call {
             speaker,
             camera,
             lost_devices,
-        } = devices;
-        if let Some(missing) =
-            missing_audio_device_off_thread(microphone.clone(), speaker.clone()).await
-        {
-            return Err(anyhow!("no {missing} is available; a call needs one"));
-        }
-        let mut pipe = None;
-        if video {
-            match VideoPipeline::start(camera.clone(), "").await {
-                Ok((pipeline, frames)) => pipe = Some((pipeline, frames)),
-                Err(error) => log::warn!("[CALL] video pipeline could not start: {error}"),
-            }
-        }
+        } = resolved;
         // A video link's call takes only a video call's media, so one with no video path cannot
         // join it at all.
-        require_video(video, pipe.is_some())?;
+        let frames = devices
+            .prepare(MediaOpen {
+                call_id: String::new(),
+                video,
+                microphone: microphone.clone(),
+                speaker: speaker.clone(),
+                camera: camera.clone(),
+            })
+            .await?;
         if cancel.load(Ordering::Relaxed) {
             return Err(Cancelled.into());
         }
-        let far_end = media::FarEnd::new();
-        let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);
-        let (output, output_tx) = AudioOutput::spawn(speaker.clone(), &far_end);
-        let endpoints = pipe
-            .as_ref()
-            .map(|(pipeline, _)| (pipeline.source(), pipeline.sink()));
+        let AudioPorts {
+            microphone: mic_rx,
+            speaker: output_tx,
+        } = devices.open_audio(microphone.clone(), speaker.clone());
+        let endpoints = devices.video_ports();
         let client = Arc::clone(client);
         let task = tokio::spawn(async move {
             let media = if video {
@@ -2250,23 +2206,19 @@ impl Call {
             let voip = client.voip();
             let builder = voip.call_link(&token, media).audio(mic_rx, output_tx);
             let joined = match endpoints {
-                Some((source, sink)) => builder.video(source, sink).start().await,
+                Some(VideoPorts { source, sink }) => builder.video(source, sink).start().await,
                 None => builder.start().await,
             };
             let _ = done.send(joined.map_err(|error| error.to_string())).await;
         });
         log::info!("[CALL] joining a call link video={video}");
-        let (video_pipe, frames) = match pipe {
-            Some((pipeline, frames)) => (Some(pipeline), Some(frames)),
-            None => (None, None),
-        };
         Ok((
             Self {
                 generation,
                 call_id: String::new(),
                 chat: String::new(),
                 direction: CallDirection::Outgoing,
-                video: video_pipe.is_some(),
+                video: devices.has_video(),
                 phase: CallPhase::Connecting,
                 started: None,
                 outcome: None,
@@ -2274,15 +2226,11 @@ impl Call {
                 incoming: None,
                 handle: None,
                 media_ready: false,
-                mic: Some(mic),
-                speaker: Some(output),
-                camera_wanted: video_pipe
-                    .as_ref()
-                    .is_some_and(VideoPipeline::camera_running),
+                camera_wanted: devices.camera_running(),
                 peer_video_request: None,
                 began: crate::util::now(),
                 rang: std::time::Instant::now(),
-                video_pipe,
+                devices,
                 remote_video: false,
                 microphone,
                 speaker_device: speaker,
@@ -2310,7 +2258,8 @@ impl Call {
         generation: u64,
         chat: String,
         video: bool,
-        devices: ResolvedDevices,
+        resolved: ResolvedDevices,
+        mut devices: Box<dyn CallMedia>,
         cancel: &AtomicBool,
         done: async_channel::Sender<std::result::Result<CallHandle, GroupRefusal>>,
     ) -> Result<(Self, Option<async_channel::Receiver<VideoTick>>)> {
@@ -2322,29 +2271,24 @@ impl Call {
             speaker,
             camera,
             lost_devices,
-        } = devices;
-        if let Some(missing) =
-            missing_audio_device_off_thread(microphone.clone(), speaker.clone()).await
-        {
-            return Err(anyhow!("no {missing} is available; a call needs one"));
-        }
-        let mut pipe = None;
-        if video {
-            match VideoPipeline::start(camera.clone(), "").await {
-                Ok((pipeline, frames)) => pipe = Some((pipeline, frames)),
-                Err(error) => log::warn!("[CALL] video pipeline could not start: {error}"),
-            }
-        }
-        require_video(video, pipe.is_some())?;
+        } = resolved;
+        let frames = devices
+            .prepare(MediaOpen {
+                call_id: String::new(),
+                video,
+                microphone: microphone.clone(),
+                speaker: speaker.clone(),
+                camera: camera.clone(),
+            })
+            .await?;
         if cancel.load(Ordering::Relaxed) {
             return Err(Cancelled.into());
         }
-        let far_end = media::FarEnd::new();
-        let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);
-        let (output, output_tx) = AudioOutput::spawn(speaker.clone(), &far_end);
-        let endpoints = pipe
-            .as_ref()
-            .map(|(pipeline, _)| (pipeline.source(), pipeline.sink()));
+        let AudioPorts {
+            microphone: mic_rx,
+            speaker: output_tx,
+        } = devices.open_audio(microphone.clone(), speaker.clone());
+        let endpoints = devices.video_ports();
         let own = [client.lid(), client.pn()]
             .into_iter()
             .flatten()
@@ -2364,7 +2308,7 @@ impl Call {
             let voip = client.voip();
             let builder = voip.group_call_by_id(&group).audio(mic_rx, output_tx);
             let started = match endpoints {
-                Some((source, sink)) => builder.video(source, sink).start().await,
+                Some(VideoPorts { source, sink }) => builder.video(source, sink).start().await,
                 None => builder.start().await,
             };
             let started = started.map_err(|error| {
@@ -2378,17 +2322,13 @@ impl Call {
             });
             let _ = done.send(started).await;
         });
-        let (video_pipe, frames) = match pipe {
-            Some((pipeline, frames)) => (Some(pipeline), Some(frames)),
-            None => (None, None),
-        };
         Ok((
             Self {
                 generation,
                 call_id: String::new(),
                 chat,
                 direction: CallDirection::Outgoing,
-                video: video_pipe.is_some(),
+                video: devices.has_video(),
                 phase: CallPhase::Dialing,
                 started: None,
                 outcome: None,
@@ -2396,15 +2336,11 @@ impl Call {
                 incoming: None,
                 handle: None,
                 media_ready: false,
-                mic: Some(mic),
-                speaker: Some(output),
-                camera_wanted: video_pipe
-                    .as_ref()
-                    .is_some_and(VideoPipeline::camera_running),
+                camera_wanted: devices.camera_running(),
                 peer_video_request: None,
                 began: crate::util::now(),
                 rang: std::time::Instant::now(),
-                video_pipe,
+                devices,
                 remote_video: false,
                 microphone,
                 speaker_device: speaker,
@@ -2518,9 +2454,7 @@ impl Call {
             incoming: None,
             handle: None,
             media_ready: false,
-            mic: None,
-            speaker: None,
-            video_pipe: None,
+            devices: Box::new(LocalMedia::default()),
             remote_video: false,
             microphone: None,
             speaker_device: None,
@@ -2584,11 +2518,8 @@ impl Call {
             phase: self.phase,
             started: self.started,
             muted: self.handle.as_ref().is_some_and(|handle| handle.is_muted()),
-            camera_on: self
-                .video_pipe
-                .as_ref()
-                .is_some_and(VideoPipeline::camera_running),
-            speaker_muted: self.speaker.as_ref().is_some_and(AudioOutput::is_muted),
+            camera_on: self.devices.camera_running(),
+            speaker_muted: self.devices.speaker_muted(),
             remote_video: self.remote_video,
             video_requested: self.peer_video_request.is_some(),
             outcome: self.outcome,
@@ -2654,12 +2585,12 @@ impl Call {
     /// discovery notices it is gone; either way the call says what moved.
     pub fn take_stream_fallbacks(&mut self) -> Vec<(DeviceKind, String)> {
         let mut lost = Vec::new();
-        if self.mic.as_ref().is_some_and(AudioInput::fell_back)
+        if self.devices.microphone_fell_back()
             && let Some(device) = self.microphone.take()
         {
             lost.push((DeviceKind::Microphone, device));
         }
-        if self.speaker.as_ref().is_some_and(AudioOutput::fell_back)
+        if self.devices.speaker_fell_back()
             && let Some(device) = self.speaker_device.take()
         {
             lost.push((DeviceKind::Speaker, device));
@@ -2698,11 +2629,7 @@ impl Call {
         {
             self.camera = None;
             lost.push((DeviceKind::Camera, device));
-            if self
-                .video_pipe
-                .as_ref()
-                .is_some_and(VideoPipeline::camera_running)
-            {
+            if self.devices.camera_running() {
                 // The peer is being sent a stream with no source behind it: stop it properly
                 // rather than leaving the last frame frozen on their screen.
                 if let Err(error) = self.set_camera(false).await {
@@ -2722,17 +2649,15 @@ impl Call {
     pub fn camera_stalled(&self) -> bool {
         self.camera_wanted
             && self.handle.is_some()
-            && self
-                .video_pipe
-                .as_ref()
-                .is_some_and(|pipe| !pipe.camera_running())
+            && self.devices.has_video()
+            && !self.devices.camera_running()
     }
 
     /// Starts a ringing call's selections from the devices picked in Settings, so answering opens
     /// those, and turning video on in an answered voice call opens the picked camera. A call whose
     /// media is up keeps its own.
     pub fn prefer_devices(&mut self, preferred: &crate::settings::DevicePreferences) {
-        if self.mic.is_some() || self.speaker.is_some() || self.video_pipe.is_some() {
+        if self.devices.is_open() {
             return;
         }
         self.microphone.clone_from(&preferred.microphone);
@@ -2741,6 +2666,13 @@ impl Call {
         // the machine reports and keeps it, so turning video on later would open that one rather
         // than the camera picked in Settings.
         self.camera.clone_from(&preferred.camera);
+    }
+
+    /// Puts the call on `devices`: a ringing call of a server's account, on the desktop that
+    /// answers it.
+    pub fn use_devices(&mut self, devices: Box<dyn CallMedia>) {
+        self.devices.shutdown();
+        self.devices = devices;
     }
 
     /// The devices picked so far: what a call that has not started media yet should bind to, so a
@@ -2765,78 +2697,64 @@ impl Call {
         let Some(incoming) = self.incoming.clone() else {
             return Err(anyhow!("nothing is ringing"));
         };
-        // Answering opens the same streams a call places, so the same checks apply: an answered call
-        // without a microphone would be worse than a refused one.
-        if let Some(missing) =
-            missing_audio_device_off_thread(microphone.clone(), speaker.clone()).await
-        {
-            return Err(anyhow!("no {missing} is available; a call needs one"));
-        }
-        // The same rule as placing a call: a video offer that cannot start video is not accepted as
-        // something else behind the user's back. Nothing has been sent yet, so the call stays
-        // ringing and the user can still decline it.
-        let mut pipe = None;
-        if self.video {
-            match VideoPipeline::start(camera.clone(), &self.call_id).await {
-                Ok((pipeline, frames)) => pipe = Some((pipeline, frames)),
-                Err(error) => log::warn!("[CALL] video pipeline could not start: {error}"),
-            }
-        }
-        require_video(self.video, pipe.is_some())?;
-        let far_end = media::FarEnd::new();
-        let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);
-        let (output, output_tx) = AudioOutput::spawn(speaker.clone(), &far_end);
+        // Answering opens the same streams a call places, so the same checks apply: an answered
+        // call without a microphone would be worse than a refused one.
+        // The same rule as placing a call goes for video: a video offer that cannot start video is
+        // not accepted as something else behind the user's back. Nothing has been sent yet, so the
+        // call stays ringing and the user can still decline it.
+        let frames = self
+            .devices
+            .prepare(MediaOpen {
+                call_id: self.call_id.clone(),
+                video: self.video,
+                microphone: microphone.clone(),
+                speaker: speaker.clone(),
+                camera: camera.clone(),
+            })
+            .await?;
+        let AudioPorts {
+            microphone: mic_rx,
+            speaker: output_tx,
+        } = self.devices.open_audio(microphone.clone(), speaker.clone());
 
         let voip = client.voip();
         // From here the library owns the answer: if it fails, its own guard ends the call with the
         // peer, so there is no offer left for [`Call::abandon`] to refuse.
         self.incoming = None;
         let builder = voip.accept(&incoming).audio(mic_rx, output_tx);
-        let accepted = match &pipe {
-            Some((pipeline, _)) => {
-                builder
-                    .video(pipeline.source(), pipeline.sink())
-                    .start()
-                    .await
-            }
+        let accepted = match self.devices.video_ports() {
+            Some(VideoPorts { source, sink }) => builder.video(source, sink).start().await,
             None => builder.start().await,
         };
         let handle = match accepted {
             Ok(handle) => Arc::new(handle),
-            Err(error) => return Err(anyhow!("WhatsApp refused the answer: {error}")),
+            Err(error) => {
+                self.devices.shutdown();
+                return Err(anyhow!("WhatsApp refused the answer: {error}"));
+            }
         };
         log::info!("[CALL] accepted call_id={}", handle.call_id());
         self.call_id = handle.call_id().to_owned();
         self.handle = Some(handle);
-        self.mic = Some(mic);
-        self.speaker = Some(output);
         self.microphone = microphone;
         self.speaker_device = speaker;
         self.camera = camera;
-        self.video &= pipe.is_some();
-        self.camera_wanted = pipe
-            .as_ref()
-            .is_some_and(|(pipeline, _)| pipeline.camera_running());
+        self.video &= self.devices.has_video();
+        self.camera_wanted = self.devices.camera_running();
         // The user picked the phone up. The media plane is still coming up, so this is `Accepted`
         // rather than `Connecting`, which is what the peer's own `<accept>` means on an outgoing
         // call: neither phase claims the call is live yet.
         self.phase = CallPhase::Accepted;
         log::info!("[CALL] accepted locally call_id={}", self.call_id);
         self.became_active();
-        let frames = match pipe {
-            Some((pipeline, frames)) => {
-                self.video_pipe = Some(pipeline);
-                Some(frames)
-            }
-            None => None,
-        };
         Ok(frames)
     }
 
     /// Ends a call this side could not answer: the offer is refused when it is still ours to
     /// refuse, so the caller is not left ringing, and the call reads as one that never came up.
-    pub async fn abandon(&mut self, client: &Arc<Client>) -> CallUpdate {
-        if let Some(incoming) = self.incoming.take()
+    /// Without a `client` nothing is sent, and the phone goes on ringing.
+    pub async fn abandon(&mut self, client: Option<&Arc<Client>>) -> CallUpdate {
+        if let Some((client, incoming)) = client.zip(self.incoming.take())
             && let Err(error) = client.voip().reject(&incoming).await
         {
             log::warn!("[CALL] the offer could not be refused: {error}");
@@ -2907,15 +2825,7 @@ impl Call {
             // had begun with the call service.
             task.abort();
         }
-        if let Some(mut pipe) = self.video_pipe.take() {
-            pipe.shutdown();
-        }
-        if let Some(mut mic) = self.mic.take() {
-            mic.stop();
-        }
-        if let Some(mut speaker) = self.speaker.take() {
-            speaker.stop();
-        }
+        self.devices.shutdown();
         self.handle = None;
         self.incoming = None;
         log::info!("[CALL] cleanup complete call_id={}", self.call_id);
@@ -3120,9 +3030,8 @@ impl Call {
             // it were live.
             // Outbound video cannot go on the wire until a keyframe does.
             CallEvent::VideoKeyframeNeeded => {
-                if let Some(pipe) = &self.video_pipe {
-                    pipe.force_keyframe();
-                }
+                self.devices
+                    .signal(&self.call_id, EngineSignal::KeyframeNeeded);
                 None
             }
             CallEvent::PeerVideoStateChanged {
@@ -3158,77 +3067,12 @@ impl Call {
                 None
             }
             // The peer's reports on what it received, which is what the camera's rate follows.
-            CallEvent::RtcpReceived {
-                reports_audio,
-                reports_video,
-                report_blocks,
-                feedback,
-                ..
-            } => {
-                let pipe = self.video_pipe.as_mut()?;
-                for item in feedback {
-                    pipe.feedback.note(item.packet_type, item.fmt, &item.fci);
-                    // A PLI or a FIR: a picture the peer could not rebuild.
-                    if item.packet_type == 206 && matches!(item.fmt, 1 | 4) {
-                        pipe.rate.on_picture_lost(Instant::now());
-                    }
-                }
-                // The peer's native video report covers our video stream alone.
-                if *reports_video
-                    && !*reports_audio
-                    && let Some(block) = report_blocks.first()
-                    && !block.profile_extension.is_empty()
+            CallEvent::RtcpReceived { .. } => {
+                if self.devices.has_video()
+                    && let Some(report) = PeerReport::of(event)
                 {
-                    pipe.report_extension.clone_from(&block.profile_extension);
-                }
-                if *reports_video
-                    && !*reports_audio
-                    && let Some(block) = report_blocks.first()
-                {
-                    pipe.peer_jitter = Some(block.jitter);
-                }
-                // Every block answering one of our sender reports measures the same path, audio's
-                // as well as video's; the shortest is the one least held up on the way.
-                let now = crate::video_rate::ntp_middle(std::time::SystemTime::now());
-                let round_trip = report_blocks
-                    .iter()
-                    .filter_map(|block| {
-                        crate::video_rate::round_trip(
-                            block.last_sender_report,
-                            block.delay_since_last_sender_report,
-                            now,
-                        )
-                    })
-                    .min();
-                if let Some(round_trip) = round_trip
-                    && let Some(change) = pipe.rate.on_round_trip(round_trip, Instant::now())
-                {
-                    log_rate_change(&self.call_id, change);
-                }
-                let blocks: Vec<(u32, u8)> = report_blocks
-                    .iter()
-                    .map(|block| (block.ssrc, block.fraction_lost))
-                    .collect();
-                let estimates: Vec<u32> = feedback
-                    .iter()
-                    .filter(|item| item.packet_type == RTCP_PAYLOAD_SPECIFIC && item.fmt == 15)
-                    .filter_map(|item| crate::video_rate::remb_bitrate(&item.fci))
-                    .collect();
-                if let Some(change) =
-                    pipe.on_rtcp(*reports_audio, *reports_video, &blocks, &estimates)
-                {
-                    log_rate_change(&self.call_id, change);
-                }
-                // After the estimates, so that a path falling short is capped at what it carries
-                // even when the same packet's REMB says more.
-                if *reports_video
-                    && !*reports_audio
-                    && let Some(block) = report_blocks.first()
-                    && let Some(receiving) =
-                        crate::video_rate::peer_receiving(&block.profile_extension)
-                    && let Some(change) = pipe.on_peer_receiving(receiving)
-                {
-                    log_rate_change(&self.call_id, change);
+                    self.devices
+                        .signal(&self.call_id, EngineSignal::PeerReport(report));
                 }
                 None
             }
@@ -3236,9 +3080,7 @@ impl Call {
             CallEvent::OutboundMediaDropped {
                 video_access_units, ..
             } if *video_access_units > 0 => {
-                if let Some(change) = self.video_pipe.as_mut()?.on_send_drops() {
-                    log_rate_change(&self.call_id, change);
-                }
+                self.devices.signal(&self.call_id, EngineSignal::SendDrops);
                 None
             }
             _ => None,
@@ -3253,15 +3095,8 @@ impl Call {
     /// what overflows then says nothing about the path.
     pub fn check_video_queue(&mut self) {
         let active = self.phase == CallPhase::Active;
-        let Some(pipe) = self.video_pipe.as_mut() else {
-            return;
-        };
-        if pipe.rate_share.take_queue_drops() > 0
-            && active
-            && let Some(change) = pipe.on_capture_drops()
-        {
-            log_rate_change(&self.call_id, change);
-        }
+        self.devices
+            .signal(&self.call_id, EngineSignal::Heartbeat { active });
     }
 
     /// Takes the share of our video's wire the engine's FEC used since the last heartbeat out of
@@ -3271,10 +3106,9 @@ impl Call {
         let Some(handle) = self.handle.as_ref() else {
             return;
         };
-        let fec_bytes = handle.media_stats().video_fec_bytes_sent;
-        if let Some(pipe) = self.video_pipe.as_mut() {
-            pipe.on_fec_sent(fec_bytes);
-        }
+        let bytes = handle.media_stats().video_fec_bytes_sent;
+        self.devices
+            .signal(&self.call_id, EngineSignal::FecSent { bytes });
     }
 
     /// Reads the engine's media counters into the log, so a call that is up but not carrying audio
@@ -3304,48 +3138,12 @@ impl Call {
             self.call_id,
             marker,
         );
-        if let Some(pipe) = &self.video_pipe {
-            let rate = pipe.rate();
-            let feedback = pipe.feedback;
-            let (round_trip, floor) = pipe.rate.round_trips();
-            let counts = pipe.diag.counters.take();
-            let millis = |time: Option<std::time::Duration>| {
-                time.map_or_else(|| "none".to_owned(), |time| time.as_millis().to_string())
-            };
-            log::info!(
-                "[CALL] video send call_id={} at={} bitrate_kbps={} picture={} max_fps={} \
-                 peer_nacked_packets={} peer_plis={} peer_firs={} peer_estimates={} \
-                 peer_estimate_kbps={} rtt_ms={} rtt_floor_ms={} peer_jitter_ms={} \
-                 peer_report_extension={} encoded_frames={} keyframes={} largest_keyframe_kb={} \
-                 peer_frames_decoded={} peer_frames_undecodable={} encoder_kbps={} \
-                 fec_packets_total={} fec_kb_total={}",
-                self.call_id,
-                marker,
-                rate.bitrate / 1000,
-                rate.tier().name,
-                rate.tier().fps,
-                feedback.nacked_packets,
-                feedback.picture_loss,
-                feedback.full_intra,
-                feedback.estimates,
-                feedback
-                    .last_estimate
-                    .map_or_else(|| "none".to_owned(), |bps| (bps / 1000).to_string()),
-                millis(round_trip),
-                millis(floor),
-                pipe.peer_jitter
-                    .map_or_else(|| "none".to_owned(), |ticks| (ticks / 90).to_string()),
-                crate::settings::hex(&pipe.report_extension),
-                counts.sent_frames,
-                counts.sent_keyframes,
-                counts.largest_keyframe / 1024,
-                counts.decoded,
-                counts.undecodable,
-                pipe.rate_share.encoder_bitrate(rate) / 1000,
-                stats.video_fec_sent,
-                stats.video_fec_bytes_sent / 1024,
-            );
-        }
+        self.devices.log_video(
+            &self.call_id,
+            marker,
+            stats.video_fec_sent,
+            stats.video_fec_bytes_sent,
+        );
         self.log_audio_path(marker);
     }
 
@@ -3357,14 +3155,15 @@ impl Call {
     /// whose sink was reopened: a reader or writer open that keeps climbing during a call is a
     /// stream being restarted rather than rebound.
     pub fn log_audio_path(&self, marker: &str) {
+        let path = self.devices.audio_path();
         log::info!(
             "[CALL] audio path call_id={} at={} mic_opens={} speaker_opens={} speaker_stalls={} speaker_restarts={} live={}",
             self.call_id,
             marker,
-            self.mic.as_ref().map_or(0, AudioInput::opens),
-            self.speaker.as_ref().map_or(0, AudioOutput::opens),
-            self.speaker.as_ref().map_or(0, AudioOutput::stalls),
-            self.speaker.as_ref().map_or(0, AudioOutput::restarts),
+            path.mic_opens,
+            path.speaker_opens,
+            path.speaker_stalls,
+            path.speaker_restarts,
             self.phase.is_live(),
         );
     }
@@ -3464,9 +3263,8 @@ impl Call {
         self.phase = CallPhase::Active;
         // Frames the camera could not hand over while the peer's phone rang say nothing about the
         // path, and the first heartbeat would otherwise read them as congestion and cut the rate.
-        if let Some(pipe) = &self.video_pipe {
-            pipe.rate_share.take_queue_drops();
-        }
+        self.devices
+            .signal(&self.call_id, EngineSignal::BecameActive);
         // The timer starts here, when there is really a call, never at the button press.
         self.started = Some(Instant::now());
         log::info!(
@@ -3540,9 +3338,7 @@ impl Call {
     /// the graph is not read as a device that died and is not recovered from by throwing the peer's
     /// audio away.
     fn media_stream_changed(&self) {
-        if let Some(speaker) = &self.speaker {
-            speaker.relink();
-        }
+        self.devices.stream_changed();
     }
 
     /// The engine's counters and this side's audio path, for one transition of a call.
@@ -3568,23 +3364,21 @@ impl Call {
             "camera off requested"
         });
         if on {
-            let Some(pipe) = self.video_pipe.as_mut() else {
+            if !self.devices.has_video() {
                 return Err(anyhow!("this call has no video"));
-            };
+            }
             // The local capture comes up before the engine is asked to carry it. If the engine
             // refuses, the capture that was just started is rolled back: leaving it running would
             // be a camera holding the device and frames going to nobody, while the screen still
             // reads the call as video-off.
-            pipe.resume_camera(self.camera.clone()).await?;
-            let (source, sink) = (pipe.source(), pipe.sink());
+            self.devices.resume_camera(self.camera.clone()).await?;
+            let Some(VideoPorts { source, sink }) = self.devices.video_ports() else {
+                return Err(anyhow!("this call has no video"));
+            };
             // The camera stream exists now, so the graph has relinked around it.
-            if let Some(speaker) = &self.speaker {
-                speaker.relink();
-            }
+            self.media_stream_changed();
             if let Err(error) = handle.resume_video(source, sink).await {
-                if let Some(pipe) = self.video_pipe.as_mut() {
-                    pipe.pause_camera();
-                }
+                self.devices.pause_camera();
                 self.camera_wanted = false;
                 self.media_stream_changed();
                 self.note_transition("camera on rolled back");
@@ -3596,9 +3390,7 @@ impl Call {
             // engine says. A failure to tell the peer is still surfaced, but it cannot be allowed
             // to leave the camera capturing and sending: the request was to turn it off.
             let notified = handle.stop_video().await;
-            if let Some(pipe) = self.video_pipe.as_mut() {
-                pipe.pause_camera();
-            }
+            self.devices.pause_camera();
             self.camera_wanted = false;
             self.media_stream_changed();
             if let Err(error) = notified {
@@ -3635,17 +3427,19 @@ impl Call {
             return Err(anyhow!("the call is not up"));
         };
         self.note_transition("video requested");
-        if self.video_pipe.is_none() {
+        if !self.devices.has_video() {
             let request = self.peer_video_request.take();
-            let (pipe, frames) = VideoPipeline::start(camera.clone(), &self.call_id).await?;
+            let frames = self
+                .devices
+                .start_video(camera.clone(), &self.call_id)
+                .await?;
             self.media_stream_changed();
-            self.camera_wanted = pipe.camera_running();
-            self.video_pipe = Some(pipe);
+            self.camera_wanted = self.devices.camera_running();
             self.camera = camera.clone();
             self.video = true;
-            let (source, sink) = {
-                let pipe = self.video_pipe.as_ref().expect("just installed");
-                (pipe.source(), pipe.sink())
+            let Some(VideoPorts { source, sink }) = self.devices.video_ports() else {
+                self.abandon_video();
+                return Err(anyhow!("this call has no video"));
             };
             // A peer who asked for video is answered; otherwise the peer is asked.
             let started = match request {
@@ -3672,9 +3466,7 @@ impl Call {
     /// dropped, and the selection is cleared so the next press starts from the machine rather than
     /// from a device this attempt had already taken.
     fn abandon_video(&mut self) {
-        if let Some(mut pipe) = self.video_pipe.take() {
-            pipe.shutdown();
-        }
+        self.devices.stop_video();
         self.video = false;
         self.camera = None;
         self.camera_wanted = false;
@@ -3686,9 +3478,7 @@ impl Call {
     pub fn set_microphone(&mut self, device: Option<String>) -> CallUpdate {
         self.microphone = device.clone();
         self.lost_devices.clear();
-        if let Some(mic) = &self.mic {
-            mic.bind(device);
-        }
+        self.devices.bind_microphone(device);
         log::info!("[CALL] microphone device {:?}", self.microphone);
         self.update()
     }
@@ -3696,9 +3486,7 @@ impl Call {
     /// Silences the speaker here, or lets it play again. The peer is not told: this is not the
     /// call's mute, which is the microphone's, only what this computer plays.
     pub fn set_speaker_muted(&mut self, muted: bool) -> CallUpdate {
-        if let Some(speaker) = &self.speaker {
-            speaker.set_muted(muted);
-        }
+        self.devices.set_speaker_muted(muted);
         log::info!("[CALL] speaker muted={muted}");
         self.update()
     }
@@ -3707,9 +3495,7 @@ impl Call {
     pub fn set_speaker(&mut self, device: Option<String>) -> CallUpdate {
         self.speaker_device = device.clone();
         self.lost_devices.clear();
-        if let Some(speaker) = &self.speaker {
-            speaker.bind(device);
-        }
+        self.devices.bind_speaker(device);
         log::info!("[CALL] speaker device {:?}", self.speaker_device);
         self.update()
     }
@@ -3726,17 +3512,9 @@ impl Call {
         // Said before the switch is attempted, because the stream is going either way: the old
         // camera is already released by the time a new one is opened, so the graph relinks whether
         // or not the new node turns out to be usable.
-        if self
-            .video_pipe
-            .as_ref()
-            .is_some_and(VideoPipeline::camera_running)
-        {
+        if self.devices.camera_running() {
             self.media_stream_changed();
-        }
-        if let Some(pipe) = self.video_pipe.as_mut()
-            && pipe.camera_running()
-        {
-            pipe.resume_camera(device).await?;
+            self.devices.resume_camera(device).await?;
         }
         log::info!("[CALL] camera device {:?}", self.camera);
         Ok(self.update())
@@ -3787,6 +3565,25 @@ impl Call {
         self.remote_video = false;
         log::info!("[CALL] remote video stopped call_id={}", self.call_id);
         true
+    }
+}
+
+/// A test's call holds this machine's devices, and its tests reach into them.
+#[cfg(all(test, feature = "engine"))]
+impl std::ops::Deref for Call {
+    type Target = LocalMedia;
+
+    fn deref(&self) -> &LocalMedia {
+        let devices: &dyn std::any::Any = &*self.devices;
+        devices.downcast_ref().expect("a call on local devices")
+    }
+}
+
+#[cfg(all(test, feature = "engine"))]
+impl std::ops::DerefMut for Call {
+    fn deref_mut(&mut self) -> &mut LocalMedia {
+        let devices: &mut dyn std::any::Any = &mut *self.devices;
+        devices.downcast_mut().expect("a call on local devices")
     }
 }
 
@@ -3856,6 +3653,7 @@ fn silence_reason(reason: whatsapp_rust::voip_control::MediaSilenceReason) -> Si
 #[cfg(all(test, feature = "engine"))]
 mod tests {
     use super::*;
+    use whatsapp_rust::voip::VideoSource as _;
 
     /// A machine with one of each, named the way a picker would show them.
     fn machine() -> DeviceList {
@@ -3951,7 +3749,7 @@ mod tests {
     ///
     /// Enough to drive the paths that only ask whether a camera is capturing, which is what a
     /// machine with no camera cannot exercise otherwise.
-    fn pipeline_with_a_running_camera() -> VideoPipeline {
+    pub(super) fn pipeline_with_a_running_camera() -> VideoPipeline {
         let (ticks, _ticks_rx) = async_channel::bounded::<VideoTick>(2);
         let (remote_tx, _remote_rx) = async_channel::bounded::<VideoFrame>(8);
         // No thread behind it.
@@ -5040,7 +4838,7 @@ mod tests {
     const PEER: &str = "15551234567@s.whatsapp.net";
 
     /// An outgoing call as it looks right after the offer went out, with no engine attached.
-    fn dialing() -> Call {
+    pub(super) fn dialing() -> Call {
         Call {
             generation: 1,
             call_id: CALL_ID.to_owned(),
@@ -5054,9 +4852,7 @@ mod tests {
             incoming: None,
             handle: None,
             media_ready: false,
-            mic: None,
-            speaker: None,
-            video_pipe: None,
+            devices: Box::new(LocalMedia::default()),
             remote_video: false,
             microphone: None,
             speaker_device: None,
@@ -5083,7 +4879,7 @@ mod tests {
         }
     }
 
-    fn accept() -> CallAction {
+    pub(super) fn accept() -> CallAction {
         CallAction::Accept {
             call_id: CALL_ID.to_owned(),
             call_creator: creator(),
@@ -5091,7 +4887,7 @@ mod tests {
         }
     }
 
-    fn terminate(reason: Option<&str>) -> CallAction {
+    pub(super) fn terminate(reason: Option<&str>) -> CallAction {
         CallAction::Terminate {
             call_id: CALL_ID.to_owned(),
             call_creator: creator(),

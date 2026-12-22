@@ -1031,6 +1031,14 @@ fn newest_device_preferences(
     })
 }
 
+/// Where the calls' devices are, as said last among commands queued before the worker existed.
+fn newest_call_desk(queued: &VecDeque<Command>) -> Option<crate::calls::bridge::CallDesk> {
+    queued.iter().rev().find_map(|command| match command {
+        Command::CallDesk(desk) => Some(desk.clone()),
+        _ => None,
+    })
+}
+
 /// The next command: those queued before the link started come first, in their order.
 async fn next_command(
     early: &mut VecDeque<Command>,
@@ -1058,6 +1066,7 @@ pub async fn run(
     // kept for the worker built once it opens, since the window sends it only at start and on a
     // change.
     let mut preferred_devices = crate::settings::DevicePreferences::default();
+    let mut call_desk = crate::calls::bridge::CallDesk::default();
     let archive = loop {
         let path = dirs.archive_db();
         let opened = tokio::task::spawn_blocking(move || Archive::open(&path)).await;
@@ -1103,6 +1112,7 @@ pub async fn run(
                         // No worker exists yet to keep it.
                         Some(Command::SetLocale(told)) => locale = told,
                         Some(Command::SetPreferredDevices(devices)) => preferred_devices = devices,
+                        Some(Command::CallDesk(desk)) => call_desk = desk,
                         _ => {}
                     }
                 }
@@ -1115,6 +1125,9 @@ pub async fn run(
     let mut early: VecDeque<Command> = std::iter::from_fn(|| inbox.try_recv().ok()).collect();
     if let Some(devices) = newest_device_preferences(&early) {
         preferred_devices = devices;
+    }
+    if let Some(desk) = newest_call_desk(&early) {
+        call_desk = desk;
     }
     let (wa_sender, wa_events) = mpsc::unbounded_channel();
     let privacy_confirmed = archive
@@ -1216,6 +1229,7 @@ pub async fn run(
         phone_only_calls: Vec::new(),
         call_devices: crate::calls::DeviceList::default(),
         preferred_devices,
+        call_desk,
         wa_sender,
         me_pn: None,
         me_lid: None,
@@ -1976,6 +1990,8 @@ struct Worker {
     call_devices: crate::calls::DeviceList,
     /// The microphone, speaker and camera picked in Settings, which every call starts on.
     preferred_devices: crate::settings::DevicePreferences,
+    /// Where calls find their devices: here, or for a server's account on a desktop.
+    call_desk: crate::calls::bridge::CallDesk,
 }
 
 /// A queued forward: where it goes, the protobuf, and its disappearing timer.
@@ -8443,6 +8459,11 @@ impl Worker {
                 }
             }
             Command::SetPreferredDevices(devices) => self.preferred_devices = devices,
+            Command::CallDesk(desk) => self.call_desk = desk,
+            Command::OnCall {
+                generation,
+                request,
+            } => self.on_call(generation, request).await,
             Command::SetDownloadFolder(folder) => {
                 // Interrupted downloads leave hidden staging files behind.
                 if let Some(folder) = &folder
@@ -22440,6 +22461,7 @@ mod receipt_tests {
             phone_only_calls: Vec::new(),
             call_devices: crate::calls::DeviceList::default(),
             preferred_devices: crate::settings::DevicePreferences::default(),
+            call_desk: crate::calls::bridge::CallDesk::default(),
             wa_sender,
             me_pn: Some(ME.to_owned()),
             me_lid: None,

@@ -2030,6 +2030,13 @@ fn local_and_internal_commands(demo: &Demo) -> Vec<Command> {
         },
         Command::FavoritesPushed,
         Command::FavoritesRecovered { complete: true },
+        Command::WatchReceiptsOf(vec![(chat.clone(), "M".into())]),
+        #[cfg(feature = "engine")]
+        Command::CallDesk(Default::default()),
+        Command::OnCall {
+            generation: 1,
+            request: crate::calls::CallRequest::Answer,
+        },
         Command::FirstNamesRecovered { complete: true },
         Command::BotNames {
             generation: 1,
