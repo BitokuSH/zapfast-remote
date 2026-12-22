@@ -13,7 +13,9 @@
 #
 # `pair` prints a secret for one new desktop, valid for ten minutes and one
 # use; paste it into ZapFast on the desktop. `--address` is where desktops
-# reach this server (host or host:port, port 47130 by default). `devices
+# reach this server (host or host:port, port 47130 by default). Open that
+# port for both TCP and UDP: calls send their sound over UDP, and fall back
+# to the TCP connection where it does not get through. `devices
 # revoke <id>` drops a desktop within a few seconds.
 #
 # The archive keys. Adding an account writes its key into the file
@@ -39,7 +41,9 @@ services:
     image: zapfast-server
     restart: unless-stopped
     ports:
-      - "47130:47130"
+      - "47130:47130/tcp"
+      # The sound of calls.
+      - "47130:47130/udp"
     volumes:
       - data:/data
       - keys:/run/zapfast

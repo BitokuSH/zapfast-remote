@@ -45,7 +45,7 @@ USER zapfast
 ENV ZAPFAST_DATA_DIR=/data \
     ZAPFAST_KEY_FILE=/run/zapfast/archive-keys
 VOLUME /data
-EXPOSE 47130
+EXPOSE 47130/tcp 47130/udp
 
 # `pair`, `devices` and `status` run in the same image against the same
 # volume: `docker compose exec zapfast-server zapfast-server pair ...`.

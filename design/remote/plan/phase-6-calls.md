@@ -106,8 +106,8 @@ is the one spike 0.5 chose.
   the call, only to a connection it concerns. A placed call whose request is
   refused, or made while the server is out of reach, fails in the window
   instead of staying at "Connecting…".
-- Interim behaviour: `calls::REMOTE_CALLS_ENABLED` is `false` until 6.3. Off,
-  the hub never tells a worker of a desktop, so every offer rings on the
+- Interim behaviour (replaced in 6.3): `calls::REMOTE_CALLS_ENABLED` is
+  `false` until 6.3. Off, the hub never tells a worker of a desktop, so every offer rings on the
   phone only and each desktop's notification says to answer there; it
   refuses to place or join a call; the window hides the call buttons, New
   call and calling back on a server account, and a call link or anything
@@ -149,6 +149,99 @@ Open points:
 - Server: decode to the engine's frames and feed the existing queues with the
   same "let the oldest go" rule.
 - Tones (ringback, ringtone) are synthesised on the client from call state.
+
+#### Step 6.3 outcome
+
+- Shared by both ends, `src/remote/media/`: a packet is a 9-byte header (kind,
+  sequence number, capture time in milliseconds) and 20 ms of Opus, at most
+  1,100 bytes. Opus runs at 16 kHz mono, 32 kbit/s, with in-band FEC prepared
+  for 10% loss. Besides sound there are a keepalive every 500 ms of silence
+  and an end. The spike's 12-byte header had a stream number, which QUIC does
+  not need and the WebSocket frame carries itself.
+- QUIC (`media/quic.rs`, quinn with the ring provider already in use) on the
+  server's port over UDP, with the server's certificate and the pinned
+  fingerprint. One connection per call, BBR, and 1 KiB of datagrams waiting to
+  go at most. If UDP cannot be bound the server says so in its log and offers
+  no QUIC.
+- Admission (`server/media.rs`): the call's owner alone gets
+  `Frame::CallMedia` on its control connection, with a stream number and a
+  token of 32 random bytes, of which the server keeps the SHA-256. It is good
+  for one use within 10 seconds, for that call and that device's id; whoever
+  shows it first uses it up. The UDP port answers nobody while no call waits;
+  otherwise an address must first pass a QUIC retry, at most 16 handshakes of
+  5 seconds wait, and an address with too many wrong tokens is refused for a
+  while, as on the TCP listener.
+- Fallback: a desktop whose QUIC is not up within 1.5 seconds sends the same
+  packets on its own connection (`Channel::Media`). At most five wait on each
+  side and the oldest goes; control frames go first and files last. A call
+  that began over QUIC moves to the connection after two seconds without a
+  packet, and does not go back.
+- Desktop (`client/voice.rs`): microphone, speaker and echo canceller are
+  `calls::media`'s, unchanged. They open before `StartCall`, `JoinCallLink` or
+  `AnswerCall` is sent, and a computer without them sends nothing and says so.
+  The far end goes through `media/playout.rs`, which holds one to three
+  packets by the jitter seen, conceals from the FEC copy or by Opus, and drops
+  down to its target after a burst; the output is the local call's own queue,
+  so the echo reference is still what is played. Device picks, the silenced
+  speaker and lost devices are added to the server's updates before the window
+  sees them. The microphone's mute goes to the engine. The tones follow the
+  call's state, as before.
+- Server: `media/uplink.rs` makes the engine's 60 ms frames as soon as three
+  packets are in, waits 20 ms for a missing one, drops what comes more than
+  150 ms later than the quickest, and `BridgeMedia`'s queue lets its oldest go;
+  a standing queue is trimmed. The engine is told the devices are open only
+  once the sound has a way.
+- Lost sound: after five seconds of silence each side ends the call, the
+  desktop with "connection lost" and a hang-up, the server by hanging up.
+- `calls::REMOTE_CALLS_ENABLED` became `REMOTE_VOICE_CALLS_ENABLED` (on) and
+  `REMOTE_VIDEO_CALLS_ENABLED` (off until 6.4). A video offer rings on the
+  phone only: the library can answer one with sound alone, but how the
+  caller's phone shows that was never tried. The hub refuses a video call, a
+  video link and turning the camera on; the window hides all of them.
+- A call's state no longer waits for the replica (`client/replication.rs`): it
+  passes held notices, and the replica still pulls the change it names. The
+  call's history entry waits as before.
+- `PROTOCOL_VERSION` is 5.
+- Measured on loopback through a forwarder that loses and delays datagrams
+  (`client::tests::sound::call_sound_bench`, ignored), 20 s each. The delay is
+  from a whole frame at one end to its being handed on at the other, so
+  without the frames' own 20 and 60 ms and without the devices.
+
+  | Way | Down, median (p95) | Up, median (p95) | On the wire, down / up | Server |
+  | --- | --- | --- | --- | --- |
+  | QUIC, clean | 48 (49) ms | 9 (10) ms | 25 / 22 kbit/s | 3.6% of a core |
+  | QUIC, up to 30 ms jitter | 71 (74) ms | 21 (39) ms | 27 / 25 kbit/s | 3.8% |
+  | QUIC, 1% loss | 30 (50) ms | 9 (11) ms | 26 / 23 kbit/s | 3.4% |
+  | QUIC, 1% loss, 30 ms jitter | 51 (52) ms | 26 (39) ms | 27 / 25 kbit/s | 4.0% |
+  | QUIC, 3% loss, 30 ms jitter | 70 (71) ms | 25 (39) ms | 28 / 25 kbit/s | 3.7% |
+  | The connection, clean | 45 (46) ms | 8 (11) ms | not counted | 3.1% |
+
+  The down figures move in the buffer's steps of 20 ms, so the differences
+  between the clean rows are its phase. The bitrate is QUIC's payload,
+  acknowledgements included and IP and UDP headers not. The voice is a test
+  tone that is silent most of the time, so real speech sits nearer the
+  encoder's 32 kbit/s. The server's share is of the test machine's core,
+  with the kernel's part, and without the engine's own work.
+
+- Tests: `media::*::tests`, `server::media::tests` (tokens),
+  `client::tests::sound` (whole calls over QUIC and the connection, loss,
+  reordering, a stall, UDP blocked and stopping, the fake devices), and the
+  calls tests of 6.2, which now open the fake devices.
+
+Never tried: a real call, a real network, real devices on a server account.
+
+Open points:
+
+- 6.4: video streams go on the same QUIC connection, whose limit of streams is
+  one today (`quic::transport`). The bridge's requests about video are refused
+  in `server/media.rs`.
+- 6.5: a connection that drops ends the call at once, with no grace. A call
+  on the fallback shares TCP with file transfers, whose chunks may hold sound
+  up. UDP that stops from the
+  desktop to the server alone ends the call rather than moving it. A network
+  without UDP costs 1.5 seconds at every call.
+- 6.6: the ends log counts only when a call is over, and nothing in the
+  window says that a call is on the fallback.
 
 ### 6.4 Video
 

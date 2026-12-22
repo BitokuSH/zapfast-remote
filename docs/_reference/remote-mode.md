@@ -27,10 +27,24 @@ desktops type in one chat, the other person sees one typing indicator.
 
 ## Calls
 
-Calls on a server account happen on your phone for now. When someone calls,
-each desktop shows a notification saying who it is and to answer on the
-phone, and the call appears in the history afterwards. The call buttons are
-hidden on a server account, and a call link opens on the phone only.
+Voice calls work on a server account as on a local one, with the
+microphone and speaker of the computer you are at. The devices picked in
+Settings and on the call screen, a silenced speaker and the echo canceller
+are that computer's own. The call's sound goes through your server, which
+runs the call and stores none of it.
+
+A call rings on every connected desktop. The first one to answer has it and
+the others stop ringing; declining on one declines it everywhere. If no
+desktop is connected, or the call comes while another is up on the same
+account, it rings on the phone only. A computer without a microphone or a
+speaker cannot take a call, and says so. When the desktop in a call loses
+its connection to the server, the call ends.
+
+Video calls on a server account happen on your phone for now. When someone
+makes one, each desktop shows a notification saying who it is and to answer
+on the phone, and the call appears in the history afterwards. The video
+buttons are hidden on a server account, and a video call link opens on the
+phone only.
 
 ## Several desktops
 
@@ -67,7 +81,10 @@ starts it, keeping its data and its archive keys in two volumes:
 docker compose -f contrib/server/compose.yaml up --build -d
 ```
 
-It listens on port 47130. Desktops must be able to reach that port; the
+It listens on port 47130, over TCP and over UDP. Desktops must be able to
+reach that port over TCP. Open it for UDP as well, under the same number:
+calls send their sound that way. Without it calls still work, but take a
+moment longer to connect and suffer more from a poor network. The
 connection is encrypted with a certificate the server makes on its first
 start, which each desktop checks by its fingerprint, so no certificate
 authority or domain name is needed.
