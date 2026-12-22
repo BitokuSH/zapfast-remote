@@ -4,8 +4,8 @@
 //!
 //! The list is built from the code, so it cannot drift: an Action named in
 //! a test that drives `Backend::remote` against the hub (`client/tests.rs`,
-//! `client/tests/desktops.rs`, `client/tests/queries.rs`, the demo's server
-//! account) is covered end to
+//! `client/tests/calls.rs`, `client/tests/desktops.rs`,
+//! `client/tests/queries.rs`, the demo's server account) is covered end to
 //! end; every Action is round-tripped through the wire by
 //! `convert::tests::every_action_and_query_from_the_demo_survives_the_wire`
 //! (checked here from its sample list); [`GAPS`] names the ones a server
@@ -28,6 +28,10 @@ const END: &str = "<!-- end of generated coverage -->\n";
 /// table names them under.
 const END_TO_END: &[(&str, &str)] = &[
     ("client/tests.rs", include_str!("client/tests.rs")),
+    (
+        "client/tests/calls.rs",
+        include_str!("client/tests/calls.rs"),
+    ),
     (
         "client/tests/desktops.rs",
         include_str!("client/tests/desktops.rs"),
@@ -68,25 +72,6 @@ const GAPS: &[(&str, &str)] = &[
     (
         "FetchStatusMedia",
         "Not intercepted on the client: a status video is fetched as a blob only once the server has it (step 3.4).",
-    ),
-    (
-        "StartCall",
-        "Calls are Phase 6 (ADR-010): the request converts, but no call media reaches a desktop.",
-    ),
-    (
-        "JoinCallLink",
-        "Calls are Phase 6 (ADR-010): the request converts, but no call media reaches a desktop.",
-    ),
-    (
-        "AnswerCall",
-        "Calls are Phase 6 (ADR-010): the request converts, but no call media reaches a desktop.",
-    ),
-    ("DeclineCall", "Calls are Phase 6 (ADR-010)."),
-    ("HangupCall", "Calls are Phase 6 (ADR-010)."),
-    ("SetCallMuted", "Calls are Phase 6 (ADR-010)."),
-    (
-        "SetCallCamera",
-        "Calls are Phase 6 (ADR-010): the camera runs on the client, which has no call pipeline yet.",
     ),
 ];
 

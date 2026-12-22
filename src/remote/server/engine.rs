@@ -1,7 +1,8 @@
 //! What runs an account's worker for the hub: the real WhatsApp engine, or a
 //! stand-in in tests.
 
-use crate::backend::{Backend, Waker};
+use crate::backend::{Backend, Command, Waker};
+use crate::calls::bridge::CallDesk;
 use crate::paths::AccountDirs;
 
 /// Starts an account's worker and forgets its archive key once the account
@@ -43,6 +44,9 @@ impl Engine for WhatsApp {
         if let Some(startup) = backend.take_startup() {
             let _ = startup.send(());
         }
+        // Never this machine's own devices, even in a build that has them:
+        // the hub says once a desktop is there to take a call.
+        backend.send(Command::CallDesk(CallDesk::Desktops(None)));
         backend
     }
 

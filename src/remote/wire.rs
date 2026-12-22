@@ -62,7 +62,7 @@ mod replica;
 mod replies;
 
 pub use actions::{Action, GifChoice, QueryBody};
-pub use notices::{Broadcast, CallState, LinkState};
+pub use notices::{Broadcast, CallName, CallState, LinkState};
 pub use replica::{
     CHANGES_BUDGET, ChangeBatch, ChangePiece, Changed, ReplicaRequest, SnapshotId, SnapshotReady,
 };

@@ -8,6 +8,8 @@ list. The section between the markers below is generated from the code by
 - **End to end**: the Action is named in a test that drives
   `Backend::remote` over a link to the Phase 2 hub, whose worker is a
   recording or sample engine: `src/remote/client/tests.rs`,
+  `src/remote/client/tests/calls.rs` (calls, which a build keeps switched
+  off until their media has a channel, `calls::REMOTE_CALLS_ENABLED`),
   `src/remote/client/tests/desktops.rs` (two desktops on one server) or the
   demo's server account (`src/demo/remote.rs`). The column names the files.
 - **Round trip only**: the Action is converted from the window's `Command`
@@ -34,9 +36,9 @@ ZAPFAST_BLESS_COVERAGE=1 cargo test --release --locked --lib remote::coverage
 
 | Coverage | Actions |
 | --- | --- |
-| End to end | 20 |
+| End to end | 27 |
 | Round trip only | 59 |
-| Known gap | 12 |
+| Known gap | 5 |
 | All | 91 |
 
 ### Actions
@@ -118,13 +120,13 @@ ZAPFAST_BLESS_COVERAGE=1 cargo test --release --locked --lib remote::coverage
 | `ViewStickerPack` | Round trip only | Converted to a request and back with the client's and the server's files. |
 | `SendStatusText` | Round trip only | Converted to a request and back with the client's and the server's files. |
 | `SendStatusImage` | Round trip only | Converted to a request and back with the client's and the server's files. |
-| `StartCall` | Known gap | Calls are Phase 6 (ADR-010): the request converts, but no call media reaches a desktop. |
-| `JoinCallLink` | Known gap | Calls are Phase 6 (ADR-010): the request converts, but no call media reaches a desktop. |
-| `AnswerCall` | Known gap | Calls are Phase 6 (ADR-010): the request converts, but no call media reaches a desktop. |
-| `DeclineCall` | Known gap | Calls are Phase 6 (ADR-010). |
-| `HangupCall` | Known gap | Calls are Phase 6 (ADR-010). |
-| `SetCallMuted` | Known gap | Calls are Phase 6 (ADR-010). |
-| `SetCallCamera` | Known gap | Calls are Phase 6 (ADR-010): the camera runs on the client, which has no call pipeline yet. |
+| `StartCall` | End to end | `client/tests/calls.rs` |
+| `JoinCallLink` | End to end | `client/tests/calls.rs` |
+| `AnswerCall` | End to end | `client/tests/calls.rs` |
+| `DeclineCall` | End to end | `client/tests/calls.rs` |
+| `HangupCall` | End to end | `client/tests/calls.rs` |
+| `SetCallMuted` | End to end | `client/tests/calls.rs` |
+| `SetCallCamera` | End to end | `client/tests/calls.rs` |
 | `PairWithPhone` | Round trip only | Converted to a request and back with the client's and the server's files. |
 | `Unlink` | Round trip only | Converted to a request and back with the client's and the server's files. |
 | `RemoveAccount` | End to end | `client/tests.rs` |

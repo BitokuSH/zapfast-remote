@@ -83,6 +83,8 @@ pub enum RequestFailure {
     UploadBroken,
     /// The connection is already fetching as many blobs as it may.
     Busy,
+    /// The call the action names is another desktop's, or is over.
+    CallNotYours,
 }
 
 wire_enum! {

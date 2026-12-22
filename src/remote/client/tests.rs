@@ -21,6 +21,7 @@ use crate::remote::server::{
     Listening, listen,
 };
 
+mod calls;
 mod desktops;
 mod offline;
 mod queries;

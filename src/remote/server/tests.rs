@@ -706,5 +706,6 @@ async fn the_account_is_online_while_any_connection_says_so() {
 }
 
 mod blobs;
+mod calls;
 mod presence;
 mod receipts;

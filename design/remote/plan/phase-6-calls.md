@@ -71,6 +71,75 @@ is the one spike 0.5 chose.
 - One call per account, as now; a client already in a call on another account
   declines as now.
 
+#### Step 6.2 outcome
+
+- Arbitration is `src/remote/server/calls.rs`, one `Calls` per account, a
+  plain state machine the hub's task drives. An offer rings on every
+  connection. The first `AnswerCall` binds the call to its connection before
+  the worker begins to answer; the others hear the call end as answered
+  elsewhere at once, and nothing of it after. A decline from any connection
+  declines for all. A placed call belongs to its connection from the
+  request, its refusal included. A request about a call that is someone
+  else's, over, or not named gets `RequestFailure::CallNotYours`, never
+  reaches the worker, and says nothing in the window. The worker is told
+  through `Command::OnCall`, which names the call, so a request that crossed
+  the call's end does nothing to the next one.
+- When the connection a call belongs to goes (closed, silent, too slow or
+  revoked), the hub hangs the call up and the worker files it; a call still
+  being placed also has its cancel flag set. A call that only rings stays
+  ringing. There is no grace period yet (6.5).
+- The hub sends every worker `CallDesk::Desktops(Some)` with the first
+  connection and `Desktops(None)` after the last. With none, an offer is
+  left to the phone and filed like a phone-only call, and nothing is sent to
+  WhatsApp for it. One that began so stays the phone's when a desktop
+  connects during it.
+- Numbers: `calls::next_generation` counts within one process, so a bare
+  generation never crosses. On the wire a call is a `CallName`: `Server(n)`,
+  or `Desktop(n)` to and from the desktop that placed it. The hub gives a
+  placed call a number of the server's process before the worker sees it.
+  The client (`src/remote/client/calls.rs`) gives each server call a number
+  of its own process as it first hears it, so the window's "newer call"
+  comparison holds across local accounts and servers, and fills the name in
+  on the way out. `PROTOCOL_VERSION` is 4.
+- When the connection is lost the client ends the call it shows; a ringing
+  one comes back with the next connection's `StateReplay`, which now carries
+  the call, only to a connection it concerns. A placed call whose request is
+  refused, or made while the server is out of reach, fails in the window
+  instead of staying at "Connecting…".
+- Interim behaviour: `calls::REMOTE_CALLS_ENABLED` is `false` until 6.3. Off,
+  the hub never tells a worker of a desktop, so every offer rings on the
+  phone only and each desktop's notification says to answer there; it
+  refuses to place or join a call; the window hides the call buttons, New
+  call and calling back on a server account, and a call link or anything
+  else that asks for a call gets a short message. Tests turn it on through
+  `HubConfig::calls` and `override_remote_calls`. Even on, a call fails at
+  once today: the hub lets the desktop's end of its media go
+  (`Hub::desk_call`), so it cannot run without sound.
+- Group calls keep `GROUP_CALLS_ENABLED` and its rules on top of this.
+- Tests: `server::calls::tests` (the rules), `server::tests::calls` (the hub
+  with a played worker), `client::tests::calls` (two desktops over the TLS
+  listener), `client::calls::tests` (numbers), the wire round trips, and
+  `demo::remote::tests::a_server_account_offers_no_call_while_its_calls_are_the_phones`.
+
+Open points:
+
+- 6.3: `Hub::desk_call` receives each call's `DesktopEnd`, and
+  `Calls::owner` says whose it is; the media channel starts there. The
+  worker's turn waits for the desktop to open its devices, ten seconds at
+  most, so a desktop should open them before it sends `AnswerCall`. The
+  bridge tells the channel's end when it falls behind (`Fed::Behind`); that
+  count belongs in 6.6's heartbeat. The device pickers and the silenced
+  speaker are Local commands a server account does not handle yet. A call
+  notice waits for the replica like any other, at most three seconds.
+- 6.4: the desktop sends `VideoTick::Seen` once it drew the peer's picture,
+  and runs the rate control from the `EngineSignal`s.
+- A window in a call on another account declines a server account's offer as
+  it does a local one's, which declines it for every desktop. That is the
+  rule as written; before the switch goes on, consider only silencing that
+  desktop.
+- An error the worker words itself about a call (`Event::Error`) goes to
+  every connection.
+
 ### 6.3 Audio
 
 - Client: the echo chain is unchanged and stays next to the devices. Its

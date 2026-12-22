@@ -35,12 +35,33 @@ pub enum LinkState {
     },
 }
 
+/// Which call is meant. `CallUpdate::generation` counts the calls of one
+/// process, so the bare number says nothing on another machine: two desktops
+/// give the same one to different calls (step 6.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallName {
+    /// The server's number for it. Good on this connection only.
+    Server(u64),
+    /// The number the desktop on this connection gave a call it placed.
+    Desktop(u64),
+}
+
+impl CallName {
+    /// The number alone.
+    pub fn number(self) -> u64 {
+        match self {
+            Self::Server(number) | Self::Desktop(number) => number,
+        }
+    }
+}
+
 /// `CallUpdate` on the wire: the call's protocol state, which the server
 /// owns. The devices, the lost devices and the silenced speaker are the
 /// client's own (ADR-010) and stay out.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CallState {
-    pub generation: u64,
+    /// In place of `generation`.
+    pub call: CallName,
     pub chat: String,
     pub direction: CallDirection,
     pub video: bool,

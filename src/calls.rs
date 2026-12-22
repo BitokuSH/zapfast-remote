@@ -1675,6 +1675,48 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+/// Whether calls run on a remote account: the server has the call, a desktop its devices. Off
+/// until the channel for a call's media exists (Phase 6 step 6.3), since a call without it would
+/// look answered and carry no sound. Off, a server leaves every offer to the phone and refuses to
+/// place a call, and the window shows no call button on a server account and says to answer on the
+/// phone. Read it through [`remote_calls_enabled`].
+pub const REMOTE_CALLS_ENABLED: bool = false;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own setting of [`REMOTE_CALLS_ENABLED`], for this thread only.
+    static REMOTE_CALLS_OVERRIDE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Whether remote calls are on: [`REMOTE_CALLS_ENABLED`], or in a test what
+/// `override_remote_calls` set.
+pub fn remote_calls_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(enabled) = REMOTE_CALLS_OVERRIDE.with(std::cell::Cell::get) {
+        return enabled;
+    }
+    REMOTE_CALLS_ENABLED
+}
+
+/// Sets remote calls on or off on this thread until the guard it returns is dropped.
+#[cfg(all(test, feature = "gui"))]
+#[must_use]
+pub fn override_remote_calls(enabled: bool) -> RemoteCallsOverride {
+    RemoteCallsOverride(REMOTE_CALLS_OVERRIDE.with(|cell| cell.replace(Some(enabled))))
+}
+
+/// Puts back the setting [`override_remote_calls`] replaced.
+#[cfg(all(test, feature = "gui"))]
+pub struct RemoteCallsOverride(Option<bool>);
+
+#[cfg(all(test, feature = "gui"))]
+impl Drop for RemoteCallsOverride {
+    fn drop(&mut self) {
+        REMOTE_CALLS_OVERRIDE.with(|cell| cell.set(self.0));
+    }
+}
+
 /// Whether group calls are on: [`GROUP_CALLS_ENABLED`], or in a test what
 /// `override_group_calls` set.
 pub fn group_calls_enabled() -> bool {

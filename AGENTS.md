@@ -231,7 +231,9 @@ the product boundaries below where they differ, and only there.
   lie behind `calls::ports::CallMedia`, and nothing else in `Call` may reach
   one: `calls/local.rs` holds this computer's, `calls/bridge.rs` stands in
   for a desktop's on a server, and `CallDesk` on the worker says which a call
-  takes. `src/call_audio.rs` bridges the engine's 16 kHz frames to a
+  takes. On a server `remote/server/calls.rs` decides which desktop a call
+  belongs to, all of it off behind `calls::REMOTE_CALLS_ENABLED` until a
+  call's media has a channel; a bare generation never crosses the wire. `src/call_audio.rs` bridges the engine's 16 kHz frames to a
   fastframe-audio microphone and a speaker output of the call's own behind
   stable channels, so a device change rebinds a stream instead of the call;
   its pickers list and open devices by the system's id (`DeviceId`).

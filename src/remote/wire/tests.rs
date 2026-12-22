@@ -91,7 +91,7 @@ fn reply(id: u64, body: ReplyBody) -> Frame {
 
 fn call_state() -> CallState {
     CallState {
-        generation: 7,
+        call: CallName::Server(7),
         chat: group(),
         direction: crate::model::CallDirection::Incoming,
         video: true,
@@ -829,8 +829,43 @@ fn call_signaling_round_trips() {
                 generation: 8,
             },
         ),
-        action(3, Action::AnswerCall),
-        action(4, Action::SetCallCamera(true)),
+        action(
+            3,
+            Action::AnswerCall {
+                call: Some(CallName::Server(7)),
+            },
+        ),
+        action(
+            4,
+            Action::DeclineCall {
+                call: Some(CallName::Server(7)),
+            },
+        ),
+        action(
+            5,
+            Action::HangupCall {
+                call: Some(CallName::Desktop(7)),
+            },
+        ),
+        action(
+            6,
+            Action::SetCallMuted {
+                call: Some(CallName::Desktop(7)),
+                muted: true,
+            },
+        ),
+        action(
+            7,
+            Action::SetCallCamera {
+                call: None,
+                on: true,
+            },
+        ),
+        reply(7, ReplyBody::Failed(RequestFailure::CallNotYours)),
+        notice(Broadcast::Call(Box::new(CallState {
+            call: CallName::Desktop(7),
+            ..call_state()
+        }))),
         Frame::Cancel(Cancel { id: RequestId(1) }),
         notice(Broadcast::Call(Box::new(call_state()))),
         notice(Broadcast::PhoneOnlyCall(Box::new(CallState {

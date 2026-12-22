@@ -37,6 +37,12 @@
 //! viewed marks come only from a connection's request: the hub never makes
 //! one.
 //!
+//! Calls ([`calls`], ADR-010): an offer rings on every
+//! connection, the first to answer has the call, and only the connection a
+//! call belongs to hears of it and acts on it after that; when it goes away
+//! the call is hung up. The workers are told whether any desktop is there
+//! to take a call; with none, one rings on the phone alone.
+//!
 //! Files (ADR-008): a blob a client fetches streams from a task of its own
 //! into the connection's blob queue, which its task sends only when no
 //! control frame waits ([`blobs`]); a file a client uploads is
@@ -59,6 +65,7 @@ use tokio::task::AbortHandle;
 
 use super::ConnectionId;
 use super::blobs::{self, BLOB_QUEUE, BLOB_STALL, FetchEnd, MAX_FETCHES};
+use super::calls::{self, Calls, Hears};
 use super::data::DataDir;
 use super::engine::Engine;
 use super::files::Published;
@@ -67,6 +74,8 @@ use super::receipts::ReceiptWatches;
 use super::routes::{Route, Routed, Routes};
 use super::uploads::{UploadLimits, UploadStore, Written, remove_dirs};
 use crate::backend::{Backend, Command, Event, LinkStatus, Waker};
+use crate::calls::CallRequest;
+use crate::calls::bridge::{CallDesk, DeskCall};
 use crate::model::{AccountId, UploadGate};
 use crate::paths::AccountDirs;
 use crate::remote::classify::{EventClass, event_class, event_name};
@@ -76,9 +85,9 @@ use crate::remote::convert::{
 };
 use crate::remote::transport::Transport;
 use crate::remote::wire::{
-    AccountSummary, Action, BlobRef, BlobRequest, Broadcast, ChangeSeq, DeviceId, Frame,
-    FrameError, LinkState, Notice, Pong, RemoteAccountId, Reply, ReplyBody, Request, RequestBody,
-    RequestFailure, Unrequested,
+    AccountSummary, Action, BlobRef, BlobRequest, Broadcast, CallName, CallState, ChangeSeq,
+    DeviceId, Frame, FrameError, LinkState, Notice, Pong, RemoteAccountId, Reply, ReplyBody,
+    Request, RequestBody, RequestFailure, Unrequested,
 };
 
 mod replication;
@@ -111,6 +120,9 @@ pub struct HubConfig {
     pub uploads: UploadLimits,
     /// How long a download waits for its client to take a chunk.
     pub blob_stall: Duration,
+    /// Whether the desktops may take calls ([`calls`]); off,
+    /// every call rings on the phone alone.
+    pub calls: bool,
 }
 
 impl Default for HubConfig {
@@ -119,6 +131,7 @@ impl Default for HubConfig {
             queue: OUTGOING_QUEUE,
             uploads: UploadLimits::default(),
             blob_stall: BLOB_STALL,
+            calls: crate::calls::remote_calls_enabled(),
         }
     }
 }
@@ -366,6 +379,8 @@ struct Slot {
     presence: Presence,
     /// The message whose receipts each connection follows.
     receipts: ReceiptWatches,
+    /// Whose the account's call is.
+    calls: Calls,
     /// Whether a `RemoveAccount` is in flight.
     removing: bool,
     /// The newest change the worker committed to the archive's change log,
@@ -393,6 +408,7 @@ impl Slot {
             linking: None,
             presence: Presence::default(),
             receipts: ReceiptWatches::default(),
+            calls: Calls::default(),
             removing: false,
             changes,
         }
@@ -432,6 +448,9 @@ pub struct Hub {
     notify: Arc<Notify>,
     inputs: mpsc::Sender<Input>,
     replication: replication::Replication,
+    /// Where the workers' calls ask for a desktop's devices; `None` while the
+    /// desktops take no calls.
+    desks: Option<async_channel::Sender<DeskCall>>,
 }
 
 /// Starts the hub on the current tokio runtime with every account found in
@@ -448,6 +467,7 @@ pub fn start(
     let replication = replication::Replication::open(&data.snapshots_dir()).map_err(StartError)?;
     let notify = Arc::new(Notify::new());
     let (inputs, received) = mpsc::channel(INPUT_QUEUE);
+    let (desks, asking) = async_channel::unbounded();
     let mut hub = Hub {
         data,
         engine,
@@ -461,6 +481,7 @@ pub fn start(
         notify: notify.clone(),
         inputs: inputs.clone(),
         replication,
+        desks: config.calls.then_some(desks),
     };
     for id in ids {
         hub.open(id);
@@ -473,7 +494,7 @@ pub fn start(
         queue: config.queue,
         uploads,
     };
-    let task = tokio::spawn(hub.run(received));
+    let task = tokio::spawn(hub.run(received, asking));
     Ok((handle, task))
 }
 
@@ -531,7 +552,11 @@ fn frame_message(frame: Frame) -> Message {
 }
 
 impl Hub {
-    async fn run(mut self, mut inputs: mpsc::Receiver<Input>) {
+    async fn run(
+        mut self,
+        mut inputs: mpsc::Receiver<Input>,
+        asking: async_channel::Receiver<DeskCall>,
+    ) {
         let notify = self.notify.clone();
         let mut poll = POLL_WITHOUT_WAKER.map(tokio::time::interval);
         let mut sweep = tokio::time::interval(sweep_every(self.uploads.limits().expiry));
@@ -557,6 +582,7 @@ impl Hub {
                 },
                 () = notify.notified() => self.relay(),
                 () = tick => self.relay(),
+                Ok(call) = asking.recv() => self.desk_call(call),
                 _ = sweep.tick() => {
                     self.expire_uploads();
                     self.expire_snapshots();
@@ -572,6 +598,12 @@ impl Hub {
         let backend = self.engine.start(&dirs, worker_waker(&self.notify));
         log::info!("account {id} started");
         let slot = Slot::new(id.clone(), dirs, backend);
+        if let Some(desks) = &self.desks
+            && !self.connections.is_empty()
+        {
+            slot.backend
+                .send(Command::CallDesk(CallDesk::Desktops(Some(desks.clone()))));
+        }
         self.listen_for_changes(&slot);
         self.accounts.entry(id).or_insert(slot)
     }
@@ -612,6 +644,9 @@ impl Hub {
                     .collect();
                 for frame in links {
                     self.deliver(connection, frame);
+                }
+                if self.connections.len() == 1 {
+                    self.tell_desk();
                 }
                 let _ = start.send(());
                 let _ = registered.send(());
@@ -745,6 +780,95 @@ impl Hub {
             slot.tell(commands);
             let command = slot.receipts.forget(connection);
             slot.tell(command);
+            let commands = slot.calls.forget(connection);
+            slot.tell(commands);
+        }
+        if self.connections.is_empty() {
+            self.tell_desk();
+        }
+    }
+
+    /// Tells every worker whether a desktop is there to take a call.
+    fn tell_desk(&self) {
+        let Some(desks) = &self.desks else {
+            return;
+        };
+        let there = (!self.connections.is_empty()).then(|| desks.clone());
+        for slot in self.accounts.values() {
+            slot.backend
+                .send(Command::CallDesk(CallDesk::Desktops(there.clone())));
+        }
+    }
+
+    /// A worker's call asks for the devices of the desktop it belongs to.
+    /// The channel its media would take does not exist yet (step 6.3), so
+    /// the desktop's end is let go here and the call fails at once rather
+    /// than run without sound.
+    fn desk_call(&self, call: DeskCall) {
+        let owner = self
+            .accounts
+            .values()
+            .find_map(|slot| slot.calls.owner(call.generation));
+        match owner {
+            Some(connection) => {
+                log::warn!("connection {connection} has no channel for its call's media");
+            }
+            None => log::debug!("a call asked for devices after its desktop went"),
+        }
+    }
+
+    /// A request about a call: whose the call is decides, before the worker
+    /// hears of it.
+    fn call_request(
+        &mut self,
+        route: Route,
+        id: &AccountId,
+        name: Option<CallName>,
+        request: CallRequest,
+    ) {
+        let Some(slot) = self.accounts.get_mut(id) else {
+            return;
+        };
+        match slot.calls.request(route.connection, name, request) {
+            Ok(granted) => {
+                log::debug!("connection {}: {request:?} a call", route.connection);
+                slot.backend.send(granted.command);
+                if let Some((hears, state)) = granted.told {
+                    self.tell_call(id, hears, state);
+                }
+            }
+            Err(failure) => {
+                log::debug!(
+                    "connection {}: {request:?} refused: {failure:?}",
+                    route.connection
+                );
+                self.reply(route, ReplyBody::Failed(failure));
+            }
+        }
+    }
+
+    /// Sends a call's state to the connections that are to hear it.
+    fn tell_call(&mut self, id: &AccountId, hears: Hears, state: CallState) {
+        let Some(slot) = self.accounts.get(id) else {
+            return;
+        };
+        let frame = Frame::Notice(Notice {
+            account: slot.remote.clone(),
+            after_change: slot.after_change(),
+            body: Broadcast::Call(Box::new(state)),
+        });
+        let connections: Vec<ConnectionId> = self
+            .connections
+            .keys()
+            .copied()
+            .filter(|connection| match hears {
+                Hears::Everyone => true,
+                Hears::Only(only) => *connection == only,
+                Hears::AllBut(but) => *connection != but,
+            })
+            .collect();
+        for connection in connections {
+            self.deliver(connection, frame.clone());
         }
     }
 
@@ -849,6 +973,20 @@ impl Hub {
                 return;
             }
         }
+        if let RequestBody::Action(action) = &request.body {
+            if let Some((name, asked)) = calls::request_of(action) {
+                self.call_request(route, &id, name, asked);
+                return;
+            }
+            let places = matches!(
+                action,
+                Action::StartCall { .. } | Action::JoinCallLink { .. }
+            );
+            if places && self.desks.is_none() {
+                self.reply(route, ReplyBody::Failed(RequestFailure::Unsupported));
+                return;
+            }
+        }
         self.routes
             .expect(&remote, route, &mut request.body, Instant::now());
         let Some(slot) = self.accounts.get_mut(&id) else {
@@ -905,7 +1043,16 @@ impl Hub {
                 slot.removing = true;
                 slot.backend.send(Command::RemoveAccount);
             }
-            command => {
+            mut command => {
+                if let Command::StartCall {
+                    generation, cancel, ..
+                }
+                | Command::JoinCallLink {
+                    generation, cancel, ..
+                } = &mut command
+                {
+                    *generation = slot.calls.place(connection, *generation, cancel.clone());
+                }
                 if matches!(command, Command::PairWithPhone { .. }) {
                     slot.linking = Some(connection);
                 }
@@ -1199,6 +1346,11 @@ impl Hub {
             .collect();
         match converted.value {
             Outbound::Broadcast(Broadcast::Link(state)) => self.link(id, &remote, state),
+            Outbound::Broadcast(Broadcast::Call(state)) => {
+                if let Some((hears, state)) = slot.calls.update(*state) {
+                    self.tell_call(id, hears, state);
+                }
+            }
             Outbound::Broadcast(body) => {
                 let frame = Frame::Notice(Notice {
                     account: remote.clone(),
@@ -1240,6 +1392,9 @@ impl Hub {
                         }
                         if let ReplyBody::StateReplay(bodies) = &mut body {
                             self.replay_link(id, route.connection, bodies);
+                            if let Some(slot) = self.accounts.get(id) {
+                                slot.calls.replay(route.connection, bodies);
+                            }
                         }
                         self.reply(route, body);
                     }

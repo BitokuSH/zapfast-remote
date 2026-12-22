@@ -15,8 +15,8 @@ use crate::group_admin::{Failure as GroupFailure, InviteLink};
 use crate::model::{StickerPack, UploadGate};
 use crate::remote::classify::{EventClass, event_class, event_name};
 use crate::remote::wire::{
-    BlobKind, BlobRef, Broadcast, CallState, LinkState, ReplyBody, Secret, Unsent as WireUnsent,
-    ViewedPack,
+    BlobKind, BlobRef, Broadcast, CallName, CallState, LinkState, ReplyBody, Secret,
+    Unsent as WireUnsent, ViewedPack,
 };
 
 /// What an event the worker emitted becomes on the wire, on the server.
@@ -121,7 +121,7 @@ fn named(
 
 fn call_state(update: CallUpdate) -> CallState {
     CallState {
-        generation: update.generation,
+        call: CallName::Server(update.generation),
         chat: update.chat,
         direction: update.direction,
         video: update.video,
@@ -143,7 +143,7 @@ fn call_state(update: CallUpdate) -> CallState {
 /// are the client's own and start empty here, for the client to merge.
 fn call_update(state: CallState) -> CallUpdate {
     CallUpdate {
-        generation: state.generation,
+        generation: state.call.number(),
         chat: state.chat,
         direction: state.direction,
         video: state.video,

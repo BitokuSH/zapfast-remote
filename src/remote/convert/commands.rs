@@ -535,11 +535,11 @@ fn to_wire(
                 generation,
             })
         }
-        Command::AnswerCall => A(Action::AnswerCall),
-        Command::DeclineCall => A(Action::DeclineCall),
-        Command::HangupCall => A(Action::HangupCall),
-        Command::SetCallMuted(muted) => A(Action::SetCallMuted(muted)),
-        Command::SetCallCamera(on) => A(Action::SetCallCamera(on)),
+        Command::AnswerCall => A(Action::AnswerCall { call: None }),
+        Command::DeclineCall => A(Action::DeclineCall { call: None }),
+        Command::HangupCall => A(Action::HangupCall { call: None }),
+        Command::SetCallMuted(muted) => A(Action::SetCallMuted { call: None, muted }),
+        Command::SetCallCamera(on) => A(Action::SetCallCamera { call: None, on }),
 
         Command::PairWithPhone(phone) => A(Action::PairWithPhone {
             phone: Secret::from(phone),
@@ -1030,11 +1030,13 @@ fn from_action(
             generation,
             cancel: cancel_flag(wiring),
         },
-        Action::AnswerCall => Command::AnswerCall,
-        Action::DeclineCall => Command::DeclineCall,
-        Action::HangupCall => Command::HangupCall,
-        Action::SetCallMuted(muted) => Command::SetCallMuted(muted),
-        Action::SetCallCamera(on) => Command::SetCallCamera(on),
+        // The hub acts on the call these name and never gets here
+        // (`server/calls.rs`).
+        Action::AnswerCall { .. } => Command::AnswerCall,
+        Action::DeclineCall { .. } => Command::DeclineCall,
+        Action::HangupCall { .. } => Command::HangupCall,
+        Action::SetCallMuted { muted, .. } => Command::SetCallMuted(muted),
+        Action::SetCallCamera { on, .. } => Command::SetCallCamera(on),
 
         Action::PairWithPhone { phone } => Command::PairWithPhone(phone.expose().to_owned()),
         Action::Unlink => Command::Unlink,

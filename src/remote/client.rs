@@ -76,9 +76,9 @@ use super::tls::Fingerprint;
 use super::transport::{Transport, TransportError};
 use super::websocket::{HEARTBEAT, IDLE_TIMEOUT};
 use super::wire::{
-    AccountSummary, Action, BlobRef, Broadcast, Cancel, DeviceAuth, DeviceId, Frame, Hello, Notice,
-    Ping, Pong, Refusal, RemoteAccountId, Reply, ReplyBody, Request, RequestBody, RequestFailure,
-    RequestId, Secret, Side, Unrequested, UploadId,
+    AccountSummary, Action, BlobRef, Broadcast, CallState, Cancel, DeviceAuth, DeviceId, Frame,
+    Hello, Notice, Ping, Pong, Refusal, RemoteAccountId, Reply, ReplyBody, Request, RequestBody,
+    RequestFailure, RequestId, Secret, Side, Unrequested, UploadId,
 };
 use crate::backend::{Command, Event, Waker};
 use crate::i18n::Locale;
@@ -86,6 +86,7 @@ use crate::model::{ChatId, UploadGate};
 use crate::paths::AccountDirs;
 use crate::util::{Words, words};
 
+mod calls;
 mod fetch;
 mod local;
 mod media;
@@ -479,6 +480,7 @@ impl RemoteLink {
             replication: Replication::new(replica_tx, config.timing.replica_hold),
             replica_done,
             catching: HashMap::new(),
+            calls: calls::Calls::default(),
             next_request: 1,
             next_ping: 1,
             dialer: std::marker::PhantomData,
@@ -889,6 +891,8 @@ struct Connection<D: Dial> {
     /// The accounts this connection is catching up with, still read-only:
     /// since when, and whether their state was replayed (step 5.6).
     catching: HashMap<RemoteAccountId, CatchUp>,
+    /// Which call each account is on, by this desktop's numbers.
+    calls: calls::Calls,
     next_request: u64,
     next_ping: u64,
     /// The dialer's link type, which `serve` takes.
@@ -1160,6 +1164,7 @@ impl<D: Dial> Connection<D> {
             self.online.remove(account);
             self.receipts.remove(account);
             self.statuses.remove(account);
+            self.calls.forget(account);
             let fetches = self.fetches.cancel_where(|blob| blob.account == *account);
             let uploads = self.sending.forget(account);
             self.outbox.extend(fetches.into_iter().chain(uploads));
@@ -1222,11 +1227,36 @@ impl<D: Dial> Connection<D> {
                     account.0
                 );
                 target.emit(Event::Error(words(self.locale, Words::ServerReadOnly)));
+                // The window drew the call it asked for.
+                let state = match command {
+                    Command::StartCall {
+                        chat,
+                        video,
+                        generation,
+                        ..
+                    } => calls::not_placed(chat, video, generation, false),
+                    Command::JoinCallLink {
+                        video, generation, ..
+                    } => calls::not_placed(String::new(), video, generation, true),
+                    _ => return,
+                };
+                self.tell_call(account, state);
             }
             Offline::Replica | Offline::Quiet => log::debug!(
                 "remote account {}: {name} not sent, the server is not connected",
                 account.0
             ),
+        }
+    }
+
+    /// Hands the window the state of a call that this desktop decided.
+    fn tell_call(&mut self, account: &RemoteAccountId, state: CallState) {
+        let Some(sink) = self.accounts.get_mut(account) else {
+            return;
+        };
+        let body = Broadcast::Call(Box::new(state));
+        if let Ok(converted) = event_from_broadcast(body, &mut sink.files.client(account)) {
+            sink.emit(converted.value);
         }
     }
 
@@ -1255,6 +1285,11 @@ impl<D: Dial> Connection<D> {
         }
         for (_, (answer, _)) in self.answers.drain() {
             answer(Err(RequestError::NotConnected));
+        }
+        // The server hangs up a call of this desktop's, and nothing more is
+        // heard of any.
+        for (account, state) in self.calls.lost() {
+            self.tell_call(&account, state);
         }
         ended
     }
@@ -1558,7 +1593,7 @@ impl<D: Dial> Connection<D> {
         target.files.uploads.prepare(uploads);
         let converted = request_body(command, &mut target.files.client(&account));
         target.files.uploads.settle();
-        let converted = match converted {
+        let mut converted = match converted {
             Ok(converted) => converted,
             Err(error) => {
                 log::debug!("remote account {}: {error}", account.0);
@@ -1580,6 +1615,7 @@ impl<D: Dial> Connection<D> {
         }
         log::debug!("remote account {}: request {} {name}", account.0, id.0);
         self.requests.insert(id, account.clone());
+        self.calls.sending(&account, id, &mut converted.value);
         send_frame(
             link,
             Frame::Request(Request {
@@ -1676,7 +1712,12 @@ impl<D: Dial> Connection<D> {
     /// Delivers a notice to its account. One that names files the cache
     /// lacks waits for them; a row's file the server holds is fetched
     /// after, or when asked.
-    fn notice(&mut self, account: RemoteAccountId, body: Broadcast) {
+    fn notice(&mut self, account: RemoteAccountId, mut body: Broadcast) {
+        match &mut body {
+            Broadcast::Call(state) => self.calls.heard(&account, state, false),
+            Broadcast::PhoneOnlyCall(state) => self.calls.heard(&account, state, true),
+            _ => {}
+        }
         // A message or chat gone takes its fetches with it.
         let gone: Option<BlobFilter> = match &body {
             Broadcast::MessageDeleted { chat, id } => {
@@ -1909,8 +1950,21 @@ impl<D: Dial> Connection<D> {
 
     /// Delivers a reply, or one raised with no request, to its account. One
     /// that names files the cache lacks waits for them.
-    fn reply(&mut self, id: Option<RequestId>, account: RemoteAccountId, body: ReplyBody) {
+    fn reply(&mut self, id: Option<RequestId>, account: RemoteAccountId, mut body: ReplyBody) {
         let locale = self.locale;
+        if let ReplyBody::StateReplay(bodies) = &mut body {
+            for body in bodies {
+                if let Broadcast::Call(state) = body {
+                    self.calls.heard(&account, state, false);
+                }
+            }
+        }
+        if matches!(body, ReplyBody::Failed(_))
+            && let Some(id) = id
+            && let Some(state) = self.calls.refused(&account, id)
+        {
+            self.tell_call(&account, state);
+        }
         if matches!(body, ReplyBody::StateReplay(_))
             && let Some(catch_up) = self.catching.get_mut(&account)
         {
@@ -1928,7 +1982,11 @@ impl<D: Dial> Connection<D> {
                     "remote account {}: a request failed: {failure:?}",
                     account.0
                 );
-                sink.emit(Event::Error(failure_text(locale, failure)));
+                // Another desktop was quicker, or the call just ended: the
+                // window hears that as the call's own state.
+                if failure != RequestFailure::CallNotYours {
+                    sink.emit(Event::Error(failure_text(locale, failure)));
+                }
                 return;
             }
             // Server-wide answers are the link's own; uploads are answered

@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{BlobRef, Secret, StickerFile, UploadId};
+use super::{BlobRef, CallName, Secret, StickerFile, UploadId};
 use crate::backend::PageKey;
 use crate::group_admin::{MemberChange, Permission};
 use crate::model::{ChatId, ComposedPreview, PollDraft, ReplyTarget};
@@ -382,11 +382,25 @@ wire_enum! {
             video: bool,
             generation: u64,
         },
-        AnswerCall,
-        DeclineCall,
-        HangupCall,
-        SetCallMuted(bool),
-        SetCallCamera(bool),
+        // The rest name the call they are about, which the client fills in
+        // (`client/calls.rs`); the hub refuses one that names none.
+        AnswerCall {
+            call: Option<CallName>,
+        },
+        DeclineCall {
+            call: Option<CallName>,
+        },
+        HangupCall {
+            call: Option<CallName>,
+        },
+        SetCallMuted {
+            call: Option<CallName>,
+            muted: bool,
+        },
+        SetCallCamera {
+            call: Option<CallName>,
+            on: bool,
+        },
 
         // The link to WhatsApp.
         PairWithPhone {
