@@ -678,3 +678,49 @@ composer's note ask the fork's helpers.
   search every chat.
 - Queries no longer cross the wire in steady state.
 - The replica is unreadable without the client's keyring key.
+
+## Phase 5 outcome
+
+Exit criteria:
+
+- Success criterion 3 (unplug the network, open and search every chat):
+  met in process, automated. `remote::client::tests::offline::with_the_server_unplugged_every_chat_opens_and_search_finds_its_rows`
+  has a desktop make its replica from a real server over TLS on
+  127.0.0.1, stops the server, starts the desktop again on its replica
+  alone, and opens every chat with all its messages and finds each chat's
+  rows by search; the demo's `remote-offline` pages show the same window.
+  A desktop on a real network with its cable pulled was not run.
+- Queries no longer cross the wire in steady state: since 5.5 every Query
+  is answered by the replica once it is installed and the privacy state
+  is confirmed, which `remote::client::tests::queries` checks by counting
+  what reaches the server's worker (none). The server still answers a
+  desktop without a usable replica (see 5.5's deviations).
+- The replica is unreadable without the client's keyring key:
+  `archive::replica_tests::a_replica_reads_only_with_its_own_key` (since
+  5.4) opens it with neither the server's key nor the transport key nor as
+  plain SQLite, and `remote::replica::tests` delete a replica whose key is
+  lost rather than read it.
+
+The Tests list above: replica equality after the `write_batching` and
+`catch_up_bench` fixtures, an interrupted apply or install, retention and a
+schema bump are 5.4's (`backend::worker::replica_sync`,
+`archive::replica_tests`, `remote::client::tests::replica`); the offline
+layout tests are 5.6's; the bandwidth measurement is 5.4's
+`replica_bandwidth_bench`.
+
+For the maintainer:
+
+- Run the 5.1 migration on a copy of a real, long-used archive (Linux, and
+  ideally Windows and macOS) and compare the album, recent stickers,
+  saved-download folders and a chat's order before and after.
+- Decide whether 30 days and 1 GiB stand as the change log's release
+  defaults (Q2), and whether `prune_receipts`' deletions at open should log
+  a snapshot marker rather than move into a turn (5.2).
+- Build with `session` on Windows and macOS (libclang there); only Linux
+  was built and run in this phase.
+- Try offline reading with a real account: pull the network on a desktop
+  that has caught up, restart it, read and search, then plug it back and
+  check the banner goes from read-only to catching up to gone without the
+  composer flashing on.
+- Decide whether ten seconds (`Timing::catch_up`) is right for letting a
+  replica that cannot catch up stop holding the account read-only.
