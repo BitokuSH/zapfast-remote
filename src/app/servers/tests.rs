@@ -129,6 +129,117 @@ fn forgetting_a_server_forgets_its_accounts_here_and_asks_it_nothing() {
     assert_eq!(saved.servers.len(), 1);
 }
 
+/// Files a replica (with its SQLite side files and an install under way)
+/// and a cached picture for the account in `dirs`, the replica's key in
+/// `keys`; the key's keyring name.
+fn leave_files(
+    dirs: &crate::paths::AccountDirs,
+    keys: &crate::remote::replica::ReplicaKeys,
+) -> String {
+    use crate::remote::replica::{ReplicaKeys, path};
+    let replica = path(dirs);
+    keys.key(&replica).unwrap();
+    let identity = ReplicaKeys::identity_of(&replica).unwrap();
+    assert!(keys.holds(&identity));
+    for suffix in ["", "-wal", "-shm"] {
+        std::fs::write(format!("{}{suffix}", replica.display()), b"fixture").unwrap();
+    }
+    for staging in crate::archive::replica::staging_files(&replica) {
+        std::fs::write(staging, b"fixture").unwrap();
+    }
+    let media = dirs.media_cache_dir().join("server/attachment/00");
+    std::fs::create_dir_all(&media).unwrap();
+    std::fs::write(media.join("f4.jpg"), b"jpeg").unwrap();
+    identity
+}
+
+/// Every file under `dirs`' folders, by path.
+fn left(dirs: &crate::paths::AccountDirs) -> Vec<std::path::PathBuf> {
+    fn walk(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(&dirs.state, &mut found);
+    walk(&dirs.cache, &mut found);
+    found
+}
+
+/// Removing a server's account here, or forgetting its server, leaves
+/// nothing of it behind (step 5.7): its replica with its side and staging
+/// files, its media cache, its replica key, and with the server the
+/// server's credentials, each only after the backend stopped and the
+/// files went.
+#[test]
+fn removing_a_server_account_or_its_server_leaves_nothing_behind() {
+    let root = tempfile::tempdir().unwrap();
+    let mut registry = ServerRegistry::default();
+    let server = registry.add("Home".into());
+    let credentials = Arc::new(MemoryCredentials::default());
+    credentials
+        .save(
+            &server,
+            ServerSecrets {
+                address: "192.0.2.1:47130".into(),
+                fingerprint: Fingerprint([1; 32]),
+                credentials: Credentials {
+                    device_id: DeviceId("desk-fixture".into()),
+                    key: Secret::new("device-key-fixture"),
+                },
+            },
+        )
+        .unwrap();
+    let keys = crate::remote::replica::ReplicaKeys::memory();
+    let links = ServerLinks::new(registry, credentials.clone()).with_replica_keys(keys.clone());
+    let mut app = window(root.path(), links);
+    let mut opened = Vec::new();
+    for account in ["1", "2", "3"] {
+        let id = app
+            .roster
+            .allocate_remote(RemoteAccountRef {
+                server: server.0.clone(),
+                account: account.into(),
+            })
+            .unwrap();
+        let dirs = app.dirs.account(&id);
+        dirs.ensure().unwrap();
+        let identity = leave_files(&dirs, &keys);
+        opened.push((id, dirs, identity));
+    }
+    // The third account is not open in this window: its files go too.
+    for (id, _, _) in &opened[..2] {
+        let mut account =
+            crate::account::Account::detached(&app.dirs, id.clone(), AccountSettings::default())
+                .unwrap()
+                .0;
+        account.backend = Backend::recording().0;
+        app.accounts.push(account);
+    }
+
+    let (first, dirs, identity) = &opened[0];
+    apply(&mut app, Action::RemoveAccount(first.clone()));
+    assert!(left(dirs).is_empty(), "{:?}", left(dirs));
+    assert!(!keys.holds(identity), "the replica key is gone");
+    assert!(keys.holds(&opened[1].2), "the others' keys stay");
+    assert!(credentials.secrets(&server).is_some(), "the server stays");
+
+    apply(&mut app, Action::ForgetServer(server.0.clone()));
+    for (_, dirs, identity) in &opened[1..] {
+        assert!(left(dirs).is_empty(), "{:?}", left(dirs));
+        assert!(!keys.holds(identity), "the replica key is gone");
+    }
+    wait_until("the server's key is deleted", || {
+        credentials.secrets(&server).is_none()
+    });
+    assert_eq!(app.accounts.len(), 1, "the local account alone");
+}
+
 #[test]
 fn a_servers_state_reads_as_words() {
     use crate::remote::client::Stop;

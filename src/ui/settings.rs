@@ -1558,6 +1558,8 @@ fn storage_usage(ui: &mut egui::Ui, app: &mut App) {
     let stats = app.storage_stats.unwrap_or_default();
     let measured = app.storage_stats.is_some();
     let total = stats.bytes_total();
+    // A server account's replica counts too, though clearing leaves it.
+    let shown = total.saturating_add(stats.replica_bytes);
     ui.horizontal(|ui| {
         theme::text(
             ui,
@@ -1582,7 +1584,7 @@ fn storage_usage(ui: &mut egui::Ui, app: &mut App) {
             if measured {
                 theme::text(
                     ui,
-                    crate::util::bytes(total),
+                    crate::util::bytes(shown),
                     theme::semibold(14.0),
                     palette.text,
                 );
@@ -1640,8 +1642,12 @@ fn storage_usage(ui: &mut egui::Ui, app: &mut App) {
         ),
     ] {
         if always || count > 0 {
-            storage_bar_row(ui, &palette, &label, count, bytes, total);
+            storage_bar_row(ui, &palette, &label, Some(count), bytes, shown);
         }
+    }
+    if stats.replica_bytes > 0 {
+        let label = crate::util::words(locale, crate::util::Words::ReplicaStorage);
+        storage_bar_row(ui, &palette, &label, None, stats.replica_bytes, shown);
     }
 }
 
@@ -1651,7 +1657,7 @@ fn storage_bar_row(
     ui: &mut egui::Ui,
     palette: &Palette,
     label: &str,
-    count: u64,
+    count: Option<u64>,
     bytes: u64,
     total: u64,
 ) {
@@ -1660,7 +1666,10 @@ fn storage_bar_row(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             theme::text(
                 ui,
-                format!("{count} · {}", crate::util::bytes(bytes)),
+                match count {
+                    Some(count) => format!("{count} · {}", crate::util::bytes(bytes)),
+                    None => crate::util::bytes(bytes),
+                },
                 theme::regular(12.5),
                 palette.secondary,
             );

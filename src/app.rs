@@ -2353,10 +2353,14 @@ impl App {
         let key = (!remote)
             .then(|| crate::archive::archive_key_identity(&dirs.archive_db()).ok())
             .flatten();
+        #[cfg(feature = "remote")]
+        let replica_key = remote.then(|| self.replica_key_of(&dirs)).flatten();
         let state_error = std::fs::remove_dir_all(&dirs.state).err();
         let cache_error = std::fs::remove_dir_all(&dirs.cache)
             .err()
             .filter(|error| error.kind() != std::io::ErrorKind::NotFound);
+        #[cfg(feature = "remote")]
+        self.forget_replica_key(replica_key, &dirs);
         if let Some(identity) = key
             && !dirs.archive_db().exists()
             && cfg!(not(test))

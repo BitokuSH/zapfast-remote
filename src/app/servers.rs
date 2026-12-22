@@ -302,6 +302,51 @@ impl App {
         }
     }
 
+    /// The keyring name of the key of the replica in `dirs`, read before its
+    /// folder goes (step 5.7); `None` where this window keeps no replicas.
+    pub(super) fn replica_key_of(&self, dirs: &crate::paths::AccountDirs) -> Option<String> {
+        self.remotes.links.replica_keys()?;
+        crate::remote::replica::ReplicaKeys::identity_of(&crate::remote::replica::path(dirs))
+    }
+
+    /// Deletes the replica key `identity` once the replica in `dirs` is
+    /// gone, never before: a key that outlives its replica is only a
+    /// leftover, a replica without its key is lost.
+    pub(super) fn forget_replica_key(
+        &self,
+        identity: Option<String>,
+        dirs: &crate::paths::AccountDirs,
+    ) {
+        let (Some(identity), Some(keys)) = (identity, self.remotes.links.replica_keys()) else {
+            return;
+        };
+        if crate::remote::replica::path(dirs).exists() {
+            log::warn!("a removed account's replica is still there; its key stays");
+            return;
+        }
+        if let Err(error) = keys.forget_identity(&identity) {
+            log::warn!("could not delete a removed account's replica key: {error}");
+        }
+    }
+
+    /// Deletes the files and replica key of server account `account`,
+    /// which this window has not opened: no backend holds them.
+    fn remove_closed_files(&self, account: &AccountId) {
+        let dirs = self.dirs.account(account);
+        let replica_key = self.replica_key_of(&dirs);
+        for folder in [&dirs.state, &dirs.cache] {
+            if let Err(error) = std::fs::remove_dir_all(folder)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!(
+                    "could not delete a forgotten account's files: {}",
+                    error.kind()
+                );
+            }
+        }
+        self.forget_replica_key(replica_key, &dirs);
+    }
+
     /// Forgets server `id` on this computer: its accounts here (never on
     /// the server, which keeps them for other desktops), its link, its
     /// entry, and its key in the keyring.
@@ -323,6 +368,8 @@ impl App {
             }
             if let Some(index) = self.accounts.iter().position(|known| known.id == account) {
                 self.finish_removed(index);
+            } else {
+                self.remove_closed_files(&account);
             }
             self.roster.forget_remote(&account);
         }

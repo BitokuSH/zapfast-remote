@@ -41,9 +41,11 @@ the archive. If that write fails, the attachment shows a failure instead;
 the downloaded file is kept in its destination.
 **Settings > Files > Storage used** shows how much space the account on screen
 has in its media cache, split into images, videos and GIFs, stickers, and other
-files. **Clear…** there deletes that account's cached attachments after asking:
-its messages, its other caches, and the other accounts' files stay, and so do
-files in a download folder you chose.
+files. A [server account](/remote-mode/) adds a row for its copy of the
+server's chats on this computer. **Clear…** there deletes that account's cached
+attachments after asking: its messages, its other caches, a server account's
+copy, and the other accounts' files stay, and so do files in a download folder
+you chose.
 **Settings > Files > Change…** sends new downloads to another folder, leaving
 earlier ones in place. New downloads use one fixed layout inside that folder:
 `<account>/<chat name>/file`, where the account folder is the account's phone
@@ -111,7 +113,8 @@ A server account's copy (`replica.db`) is encrypted the same way, with a
 key of its own in the same credential store, made for that account on this
 computer. Unlike the archive it needs no backup: if its key is gone or the
 file cannot be read, ZapFast deletes it and copies the server's archive
-again.
+again. Removing the account from this computer, or forgetting its server,
+deletes the copy and then its key.
 
 Only the archive and its SQLite journal are encrypted. Session keys,
 downloaded media, profile pictures, stickers, and settings are ordinary files;

@@ -110,11 +110,7 @@ impl ReplicaKeys {
             .parent()
             .ok_or(KeyError::Io(std::io::ErrorKind::InvalidInput))?;
         std::fs::create_dir_all(folder).map_err(|error| KeyError::Io(error.kind()))?;
-        let folder = folder
-            .canonicalize()
-            .map_err(|error| KeyError::Io(error.kind()))?;
-        let digest = Sha256::digest(folder.as_os_str().as_encoded_bytes());
-        Ok(format!("replica-{}", crate::settings::hex(&digest)))
+        Self::identity_of(replica).ok_or(KeyError::Io(std::io::ErrorKind::NotFound))
     }
 
     fn entry(&self, replica: &Path) -> Result<keyring_core::Entry, KeyError> {
@@ -163,11 +159,60 @@ impl ReplicaKeys {
     /// Deletes the key of the replica at `replica`, once the replica is
     /// gone for good.
     pub fn forget(&self, replica: &Path) -> Result<(), KeyError> {
-        match self.entry(replica)?.delete_credential() {
+        self.forget_identity(&Self::identity(replica)?)
+    }
+
+    /// The keyring name of the key of the replica at `replica`, read while
+    /// its folder still exists, so the key can be deleted after the folder
+    /// (step 5.7); `None` without the folder, which no key was made for.
+    pub fn identity_of(replica: &Path) -> Option<String> {
+        let folder = replica.parent()?.canonicalize().ok()?;
+        let digest = Sha256::digest(folder.as_os_str().as_encoded_bytes());
+        Some(format!("replica-{}", crate::settings::hex(&digest)))
+    }
+
+    /// Deletes the key named `identity` ([`Self::identity_of`]).
+    pub fn forget_identity(&self, identity: &str) -> Result<(), KeyError> {
+        let entry = self
+            .store
+            .build(KEYRING_SERVICE, identity, None)
+            .map_err(|error| KeyError::Keyring(error.to_string()))?;
+        match entry.delete_credential() {
             Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(error) => Err(KeyError::Keyring(error.to_string())),
         }
     }
+
+    /// Whether a key named `identity` is kept (tests).
+    #[cfg(test)]
+    pub fn holds(&self, identity: &str) -> bool {
+        self.store
+            .build(KEYRING_SERVICE, identity, None)
+            .is_ok_and(|entry| entry.get_secret().is_ok())
+    }
+}
+
+/// How many bytes the replica of the account whose folders are `dirs`
+/// takes on this computer: the file, its SQLite side files, and a
+/// download or install under way (Settings > Storage, step 5.7).
+pub fn footprint(dirs: &AccountDirs) -> u64 {
+    let file = path(dirs);
+    let mut files: Vec<PathBuf> = ["-wal", "-shm", "-journal"]
+        .iter()
+        .map(|suffix| {
+            let mut side = file.as_os_str().to_owned();
+            side.push(suffix);
+            PathBuf::from(side)
+        })
+        .collect();
+    files.extend(replica::staging_files(&file));
+    files.push(file);
+    files
+        .iter()
+        .filter_map(|file| std::fs::metadata(file).ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|metadata| metadata.len())
+        .sum()
 }
 
 /// One change, whole.

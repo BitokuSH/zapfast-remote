@@ -1033,6 +1033,7 @@ pub fn populate(app: &mut App) {
         sticker_bytes: 2_097_152,
         other: 4,
         other_bytes: 524_288,
+        replica_bytes: 0,
     });
     app.scroll_to_bottom = true;
     app.focus_composer = false;

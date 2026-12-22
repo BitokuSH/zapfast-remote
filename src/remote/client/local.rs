@@ -203,6 +203,7 @@ impl Local {
     fn measure(&self, token: u64, clear: bool) {
         let (events, waker, media) = (self.events.clone(), self.waker.clone(), self.media.clone());
         let dir = self.dirs.media_cache_dir();
+        let dirs = self.dirs.clone();
         tokio::task::spawn_blocking(move || {
             if clear {
                 if crate::backend::media_files::clear_media(&dir).is_err() {
@@ -212,7 +213,11 @@ impl Local {
             }
             let stats = crate::backend::media_files::measure_media(&dir)
                 .inspect_err(|_| log::warn!("could not measure the attachment cache"))
-                .ok();
+                .ok()
+                .map(|stats| crate::model::StorageStats {
+                    replica_bytes: crate::remote::replica::footprint(&dirs),
+                    ..stats
+                });
             let _ = events.send(Event::StorageStats {
                 stats,
                 token,

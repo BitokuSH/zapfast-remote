@@ -181,9 +181,17 @@ The copy is encrypted with a key of this computer's own, in its keyring,
 not the server's. It travels inside the same encrypted connection as
 everything else, under a key made for that one download.
 
-The window still asks the server for what it shows; a message or change
-that arrives is shown once this computer's copy has it, so the two never
-disagree for long.
+Opening a chat, scrolling back, searching and the other lists are read
+from this copy, not asked of the server; a message or change that arrives
+is shown once this computer's copy has it, so the two never disagree.
+Older history that the copy does not have yet is asked of your phone
+through the server, as before.
+
+**Settings > Files > Storage used** counts the copy with the account's files; clearing
+the files leaves it. Removing a server account from this computer, or
+forgetting its server in **Settings > Servers**, deletes the copy, its
+files and its key in the keyring, and with the server this computer's key
+for it. The server keeps the account for other desktops.
 
 ## Photos, videos and other files
 

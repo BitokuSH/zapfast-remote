@@ -2107,6 +2107,9 @@ pub struct StorageStats {
     pub sticker_bytes: u64,
     pub other: u64,
     pub other_bytes: u64,
+    /// A server account's replica on this computer (ADR-009), which
+    /// clearing the media cache leaves alone; zero for a local account.
+    pub replica_bytes: u64,
 }
 
 impl StorageStats {

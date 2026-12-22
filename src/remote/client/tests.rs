@@ -1654,6 +1654,13 @@ fn the_media_cache_is_measured_and_emptied_here() {
     fixture(&on_server, 5000);
     server.emit("1", media_event("m1", &on_server));
     let local = media_path(&event(&backend, is_media("m1")));
+    // The replica counts too, and clearing leaves it (step 5.7).
+    let replica = crate::remote::replica::path(&account("1", folders.path()).dirs);
+    fixture(&replica, 3000);
+    fixture(
+        &std::path::PathBuf::from(format!("{}-wal", replica.display())),
+        1000,
+    );
 
     backend.send(Command::LoadStorageStats { token: 4 });
     let measured = event(&backend, |event| {
@@ -1668,6 +1675,7 @@ fn the_media_cache_is_measured_and_emptied_here() {
         panic!("a measurement: {measured:?}")
     };
     assert_eq!(stats.files_total(), 1);
+    assert_eq!(stats.replica_bytes, 4000);
 
     backend.send(Command::ClearMediaCache { token: 5 });
     let cleared = event(&backend, |event| {
@@ -1682,6 +1690,7 @@ fn the_media_cache_is_measured_and_emptied_here() {
         }
     ));
     assert!(!local.exists());
+    assert!(replica.exists(), "clearing the media keeps the replica");
     // Named again, it is fetched again rather than taken as cached.
     server.emit("1", media_event("m1", &on_server));
     let again = media_path(&event(&backend, is_media("m1")));

@@ -562,11 +562,103 @@ gives them the worker's own view of people and polls.
 - Media already in the cache plays; missing media says it needs the server.
 - On reconnect: catch up, then enable.
 
-### 5.7 Storage and cleanup
+#### Step 5.6 outcome
 
+Done in `src/remote/client/offline.rs` (what an offline link does with each
+command, and the account's read-only flag), `src/app/read_only.rs` (the
+window's gate), `src/backend/queries.rs` (`startup`, the account's opening
+state from an archive alone) and hooks in `src/remote/client.rs`,
+`src/remote/client/replication.rs` and `src/remote/replica.rs`. The edits to
+upstream files are one-liners: `Backend` holds the remote handle and
+answers `read_only()`, `App::apply` calls the gate, the banner and the
+composer's note ask the fork's helpers.
+
+- Opening offline: the replica's thread opens the file at start, whether
+  or not the server answers. Once it is open, the link asks it for
+  `ReplayState`, which the replica answers with `queries::startup`: who we
+  are, contacts, the chat list (with labels, unread mentions and drafts),
+  labels and communities, as the worker's `replay_state` builds them minus
+  the server's runtime state (the WhatsApp link, link previews, sync and
+  the blocklist), which the window shows as the server being unreachable.
+  A test compares the two on the same archive. Every Query then goes to
+  the replica as in 5.5, so chats, search, starred, media lists, the call
+  log and statuses all work. A desktop that never made a replica shows
+  nothing until the server is back.
+- Read-only: `Backend::remote` starts read-only and stays so until the link
+  has the server's state and the replica has caught up (below).
+  `App::server_down` is true while the server is out of reach or the
+  account is read-only; the window then shows one banner (the existing
+  server banner, now saying the account is read-only, or "Catching up with
+  your server…" once it answers) and the composer's note. What a person
+  can still reach that would send (a menu's Star, Pin or Delete, a call
+  button, the group's settings, a reaction) is refused in `App::apply`
+  before the window changes anything, with `Words::ServerReadOnly`, the
+  one toast kind (identical toasts are already merged). The link refuses
+  the same way any Action a person started that gets past the window, and
+  drops what the window asks by itself (marking read, presence, avatars,
+  drafts) without a word; nothing is queued, and what was remembered per
+  connection (`SetOnline`, `WatchReceipts`) is sent again on reconnect as
+  before. Local commands keep working.
+- Media: a download is answered from the client's cache when the copy is
+  there; a click on one that is not answers "Your server is needed to get
+  this file", which the bubble shows with its click to retry; an automatic
+  download that misses says nothing, so a long chat makes no storm.
+- Reconnect: the link marks the account read-only again before it asks the
+  server for its state, and lets it send once the state arrived and the
+  replica holds the newest change the server announced (a pull answered,
+  nothing partial or held back, applied at least the server's last
+  sequence). A replica that cannot catch up does not hold the account
+  forever: after `Timing::catch_up` (ten seconds) it is let go with a log
+  line. The server's state replay is applied only once, so the window does
+  not get the replica's state and then the server's in an order that would
+  flash. Losing the link sets it read-only again at once.
+- Tests: `remote::client::tests::offline` over the real TLS link (with the
+  server stopped and the desktop started again on its replica, the chat
+  list arrives, every chat opens with all its messages, search finds each
+  chat's rows and only them, in-chat search, starred, call log and statuses
+  answer; a send, a reaction and a call each give the one message, the
+  window's own requests say nothing, a cached file opens and a missing one
+  needs the server; back online, the account sends only after the replica
+  has what changed while it was away, and stays so),
+  `remote::client::offline::tests` (the routing table),
+  `remote::client::replication::tests` (caught up means the newest
+  change), `backend::worker::query_equivalence` (the replica's opening
+  state is the worker's), and the demo's `remote-offline` and
+  `remote-offline-search` pages with layout tests in both themes, wide and
+  narrow (banner, no composer, one refusal, search from the replica).
+- Deviations: the refusal is checked in the window as well as the link,
+  since most of what sends changes the window first (an optimistic star or
+  pin), and a refusal at the link alone would leave it changed. The open
+  conversation is not reloaded after a reconnect, as before Phase 5; what
+  changed arrives as changes.
+
+### 5.7 Storage and cleanup
 - Storage stats count the replica and the client's media cache.
 - Forgetting a server or account deletes its replica, cache and keyring
   entries, in the order account removal uses today.
+
+#### Step 5.7 outcome
+
+- Storage: `StorageStats::replica_bytes` counts the replica, its SQLite
+  side files and any download or install under way
+  (`remote::replica::footprint`); Settings shows it as its own row and in
+  the total. Clearing empties the media cache only: the replica is not a
+  cache of files the window can fetch again one by one.
+- Cleanup, in account removal's order: `Backend::shutdown` stops the link's
+  worker and now waits (up to five seconds) for the account's replica
+  thread to close its file; the replica key's keyring name is read while
+  the folder still exists (`ReplicaKeys::identity_of`, which does not
+  create it); the state folder (replica, `-wal`, `-shm`, staging files) and
+  the cache folder (media, avatars, stickers) are deleted; then the key,
+  and only if the replica is gone. Forgetting a server does this for each
+  of its accounts, also those this window had not opened, then deletes
+  the server's credentials as before.
+- Tests: `app::servers::tests::removing_a_server_account_or_its_server_leaves_nothing_behind`
+  (files and mock keyring entries, for one account removed and then its
+  server forgotten, an unopened account included) and
+  `remote::client::tests::the_media_cache_is_measured_and_emptied_here`
+  (the replica counted, and kept by clearing).
+
 
 ## Tests
 

@@ -460,6 +460,11 @@ impl ServerLinks {
         self
     }
 
+    /// Where remote accounts' replica keys are kept, if replicas are.
+    pub fn replica_keys(&self) -> Option<&crate::remote::replica::ReplicaKeys> {
+        self.replica_keys.as_ref()
+    }
+
     pub fn registry(&self) -> &ServerRegistry {
         &self.registry
     }
