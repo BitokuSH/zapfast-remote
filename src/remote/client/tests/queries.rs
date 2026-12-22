@@ -14,7 +14,7 @@ use crate::remote::replica::ReplicaKeys;
 
 /// Records that the server's worker confirmed the archive's privacy state,
 /// as it does once it may show what the archive holds.
-fn confirm_privacy(archive: &Archive) {
+pub(super) fn confirm_privacy(archive: &Archive) {
     archive.begin_batch().unwrap();
     archive
         .set_meta("chat_privacy_ready_v1", "complete")

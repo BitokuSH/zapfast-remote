@@ -273,6 +273,51 @@ pub fn statuses(archive: &Archive, now: i64) -> Event {
     Event::Statuses(statuses)
 }
 
+/// What a window needs to draw the account from nothing, as far as the
+/// archive holds it: our profile, the contacts, the chat list with its
+/// labels, communities and drafts, in the order the worker's
+/// `ReplayState` gives them. What only a running worker knows (the link to
+/// WhatsApp, a history sync under way, the blocklist, the link preview
+/// setting) is not here: a replica opened while its server is out of reach
+/// shows the server's state as out of reach instead (step 5.6).
+pub fn startup(archive: &Archive, lens: &ArchiveLens) -> Vec<Event> {
+    let mut events = Vec::new();
+    if let Some(me) = lens.me_event() {
+        events.push(me);
+    }
+    events.push(Event::Contacts(archive.contacts().unwrap_or_default()));
+    match archive.chats() {
+        Ok(mut chats) => {
+            // An empty privacy-id row whose preferences moved to the
+            // number's chat stays out, as the worker leaves it out.
+            chats.retain(|chat| chat.last.is_some() || lens.canonical_id(&chat.id) == chat.id);
+            let ours = lens.ours();
+            for chat in &mut chats {
+                if let Some(last) = chat.last.as_mut() {
+                    last.summary = pn_tokens(lens, &last.summary);
+                    last.full = pn_tokens(lens, &last.full);
+                }
+                chat.labels = archive.chat_labels(&chat.id).unwrap_or_default();
+                if chat.is_group() && chat.unread > 0 {
+                    chat.unread_mention = archive
+                        .unread_mention(&chat.id, chat.unread, &ours)
+                        .unwrap_or_default();
+                }
+            }
+            events.push(Event::Chats(chats));
+            if let Ok(labels) = archive.labels() {
+                events.push(Event::Labels(labels));
+            }
+            if let Ok(communities) = archive.communities() {
+                events.push(Event::Communities(communities));
+            }
+            events.push(Event::Drafts(archive.drafts().unwrap_or_default()));
+        }
+        Err(error) => log::warn!("could not list the replica's chats: {error}"),
+    }
+    events
+}
+
 /// Answers a query from an archive only, as the local worker answers it:
 /// the same events in the same order. A command this module does not
 /// answer comes back, for the caller to send on.

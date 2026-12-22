@@ -130,6 +130,8 @@ struct Follower {
     unsupported: bool,
     position: Option<Position>,
     phase: Phase,
+    /// A batch of changes arrived on this connection.
+    pulled: bool,
     want_pull: bool,
     need_snapshot: bool,
     server_last: u64,
@@ -246,19 +248,22 @@ impl Replication {
         }
     }
 
-    /// Follows the replica at `path` of `account`, attached as `sink`.
+    /// Follows the replica at `path` of `account`, attached as `sink`. Its
+    /// thread holds `closed` until it ends.
     pub(super) fn register(
         &mut self,
         account: RemoteAccountId,
         sink: u64,
         path: PathBuf,
         keys: ReplicaKeys,
+        closed: std::sync::mpsc::Sender<()>,
     ) {
-        let thread = ReplicaThread::start(
+        let thread = ReplicaThread::start_holding(
             path.clone(),
             keys,
             (account.clone(), sink),
             self.done.clone(),
+            closed,
         );
         self.followers.insert(
             account,
@@ -271,6 +276,7 @@ impl Replication {
                 unsupported: false,
                 position: None,
                 phase: Phase::Idle,
+                pulled: false,
                 want_pull: true,
                 need_snapshot: false,
                 server_last: 0,
@@ -302,6 +308,31 @@ impl Replication {
         self.followers.get(account).is_some_and(Follower::answers)
     }
 
+    /// Whether a connection is up.
+    pub(super) fn is_online(&self) -> bool {
+        self.online
+    }
+
+    /// Whether `account`'s replica has caught up with its server on this
+    /// connection (step 5.6): it asked for changes at least once, applied
+    /// every one up to the newest the server named, and holds no notice
+    /// back. A replica the notices do not wait for (none, none yet, a
+    /// snapshot under way, no key, no log on the server) is caught up as
+    /// far as the window is concerned: the server answers for it.
+    pub(super) fn caught_up(&self, account: &RemoteAccountId) -> bool {
+        let Some(follower) = self.followers.get(account) else {
+            return true;
+        };
+        if !follower.following() {
+            return true;
+        }
+        follower.pulled
+            && follower.phase == Phase::Idle
+            && follower.partial.is_none()
+            && follower.held.is_empty()
+            && follower.applied() >= follower.server_last
+    }
+
     /// Hands `account`'s replica a query; its answer comes back as a
     /// [`Step::Answered`], after whatever the thread was handed before.
     pub(super) fn query(&self, account: &RemoteAccountId, query: crate::remote::replica::Query) {
@@ -319,6 +350,7 @@ impl Replication {
             if let Some(follower) = self.followers.get_mut(&account) {
                 follower.unsupported = false;
                 follower.want_pull = true;
+                follower.pulled = false;
             }
             steps.extend(self.kick(&account, next_request));
         }
@@ -453,6 +485,7 @@ impl Replication {
         };
         follower.server_last = follower.server_last.max(batch.last.0);
         follower.want_pull = false;
+        follower.pulled = true;
         follower.progress = Instant::now();
         if batch.must_snapshot {
             log::info!(
@@ -879,6 +912,7 @@ mod tests {
                 1,
                 folder.path().join("replica.db"),
                 ReplicaKeys::memory(),
+                std::sync::mpsc::channel().0,
             );
             // The thread has cleaned its staging files and opened nothing;
             // from here on its answers are the test's.
@@ -1005,6 +1039,35 @@ mod tests {
             last: ChangeSeq(last),
             must_snapshot,
         })
+    }
+
+    /// The window may send once the replica is where the server is: pulled
+    /// on this connection, every change named applied (step 5.6).
+    #[test]
+    fn a_replica_is_caught_up_once_it_applied_the_servers_newest_change() {
+        let (mut harness, steps) = Harness::new(Duration::from_secs(60), Some(5));
+        let caught_up = |harness: &Harness| harness.replication.caught_up(&account());
+        assert!(!caught_up(&harness), "nothing pulled yet");
+        let pull = pulls_after(&steps, 5);
+        assert!(
+            harness
+                .reply(pull, batch(vec![piece(6, Some(8))], 7, false))
+                .is_empty()
+        );
+        assert!(!caught_up(&harness), "applying");
+        let steps = harness.done(Done::Applied(position(6)));
+        assert!(!caught_up(&harness), "the server named a newer change");
+        let pull = pulls_after(&steps, 6);
+        harness.reply(pull, batch(vec![piece(7, Some(8))], 7, false));
+        assert!(harness.done(Done::Applied(position(7))).is_empty());
+        assert!(caught_up(&harness));
+        // A new connection pulls again before it counts.
+        let steps = harness.connected();
+        pulls_after(&steps, 7);
+        assert!(!caught_up(&harness));
+        // Without a replica to wait for, there is nothing to catch up.
+        harness.done(Done::Unavailable);
+        assert!(caught_up(&harness));
     }
 
     #[test]

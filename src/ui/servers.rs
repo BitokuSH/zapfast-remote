@@ -41,9 +41,21 @@ pub fn keywords(locale: crate::i18n::Locale) -> Vec<String> {
 
 /// The server account's banner: what is wrong and, if pairing again would
 /// mend it, the button for it. `None` while the server is reached or the
-/// account is local.
+/// account is local. An account this computer keeps a copy of says it is
+/// read-only while its server is retried (ADR-009).
 pub fn banner_line(app: &App) -> Option<(String, bool)> {
-    crate::app::servers::reach_text(app.locale, app.server_reach()?)
+    let reach = app.server_reach()?;
+    if reach == crate::remote::client::Reach::Reconnecting && app.is_linked() {
+        return Some((words(app.locale, Words::ServerBannerReadOnly), false));
+    }
+    crate::app::servers::reach_text(app.locale, reach)
+}
+
+/// The banner while the server is reached again and this computer catches
+/// up with it, before sending is back (step 5.6); `None` otherwise.
+pub fn catching_up_line(app: &App) -> Option<String> {
+    app.catching_up()
+        .then(|| words(app.locale, Words::ServerCatchingUp))
 }
 
 /// The section's contents.

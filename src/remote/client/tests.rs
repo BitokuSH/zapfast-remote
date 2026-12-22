@@ -22,6 +22,7 @@ use crate::remote::server::{
 };
 
 mod desktops;
+mod offline;
 mod queries;
 mod replica;
 
@@ -186,6 +187,7 @@ impl Server {
                 backoff_max: Duration::from_millis(200),
                 watch_tick: Duration::from_millis(20),
                 replica_hold: Duration::from_millis(500),
+                catch_up: Duration::from_secs(5),
             },
         }
     }
@@ -759,13 +761,10 @@ fn every_command_a_person_took_is_an_action() {
         assert!(row.is_some(), "{name} is not a command");
         assert!(told_by_person(name));
     }
-    let sends = COMMANDS
-        .iter()
-        .filter(|row| told_by_person(row.variant))
-        .filter(|row| row.class != CommandClass::Action)
-        .map(|row| row.variant)
-        .collect::<Vec<_>>();
-    assert!(sends.is_empty(), "not actions: {sends:?}");
+    // What the window asks for by itself is never refused out loud.
+    for name in ["MarkRead", "ChatOpened", "FetchAvatar", "SetOnline"] {
+        assert!(!told_by_person(name), "{name}");
+    }
 }
 
 #[test]

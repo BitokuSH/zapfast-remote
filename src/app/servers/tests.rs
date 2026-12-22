@@ -186,6 +186,7 @@ mod live {
             backoff_max: Duration::from_millis(200),
             watch_tick: Duration::from_millis(20),
             replica_hold: Duration::from_millis(500),
+            catch_up: Duration::from_secs(5),
         }
     }
 

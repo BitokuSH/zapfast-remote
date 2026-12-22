@@ -1386,6 +1386,23 @@ pub enum Words {
     MessageNotStored,
     /// Cancel, in a dialog.
     Cancel,
+    /// Something a person did on a server account while it is read-only:
+    /// its server out of reach, or this computer still catching up.
+    ServerReadOnly,
+    /// A file this computer does not have, asked for while the server is
+    /// out of reach; the bubble adds the retry hint.
+    FileNeedsServer,
+    /// The window's banner: the server cannot be reached, the account is
+    /// read from this computer's copy, and the link keeps trying.
+    ServerBannerReadOnly,
+    /// The window's banner: the server is reached again, and this computer
+    /// is catching up before sending is back.
+    ServerCatchingUp,
+    /// In place of the composer while this computer catches up.
+    ServerSendCatchingUp,
+    /// Settings > Storage: the copy of a server account's chats kept on
+    /// this computer.
+    ReplicaStorage,
 }
 
 /// [`Words`] in the interface's language.
@@ -1538,6 +1555,21 @@ pub fn words(locale: Locale, words: Words) -> String {
         Words::CouldNotSearch => gettext(locale, "Could not search: {error}"),
         Words::MessageNotStored => gettext(locale, "This message is not stored on this computer"),
         Words::Cancel => gettext(locale, "Cancel"),
+        Words::ServerReadOnly => gettext(
+            locale,
+            "This account is read-only until your server is reachable and up to date. Nothing was sent.",
+        ),
+        Words::FileNeedsServer => gettext(locale, "Your server is needed to get this file"),
+        Words::ServerBannerReadOnly => gettext(
+            locale,
+            "Your server is not reachable, so this account is read-only here. Trying again…",
+        ),
+        Words::ServerCatchingUp => gettext(locale, "Catching up with your server…"),
+        Words::ServerSendCatchingUp => gettext(
+            locale,
+            "Sending is back once this computer has caught up with your server.",
+        ),
+        Words::ReplicaStorage => gettext(locale, "Chats kept on this computer"),
     }
     .into_owned()
 }

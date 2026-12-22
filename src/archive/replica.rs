@@ -192,6 +192,33 @@ fn sync_file(path: &Path) -> std::io::Result<()> {
         .sync_all()
 }
 
+/// Makes a replica at `path` under `key` without a server, from what `fill`
+/// files in a new archive, as reflecting change `applied` and with the
+/// server's privacy state confirmed: the demo's offline pages and tests,
+/// which have no snapshot to install. Its schema is this build's.
+#[cfg(any(test, feature = "demo"))]
+pub fn seed(
+    path: &Path,
+    key: &[u8; 32],
+    applied: u64,
+    fill: impl FnOnce(&super::Archive) -> Result<()>,
+) -> Result<()> {
+    let archive = super::Archive::open_with_key(path, key)?;
+    archive.begin_batch()?;
+    fill(&archive)?;
+    archive.set_meta("chat_privacy_ready_v1", "complete")?;
+    archive.end_batch()?;
+    let connection = &archive.connection;
+    connection.execute_batch(STATE_SCHEMA)?;
+    let epoch = schema_epoch(connection)?;
+    connection.execute(
+        &format!("INSERT OR REPLACE INTO {STATE_TABLE} (key, value) VALUES (?1, ?2), (?3, ?4)"),
+        params![APPLIED, applied as i64, EPOCH, epoch],
+    )?;
+    connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    Ok(())
+}
+
 impl Replica {
     /// Opens the replica at `path` with `key`; `None` when there is none.
     /// One that cannot be read with `key`, or whose record does not match

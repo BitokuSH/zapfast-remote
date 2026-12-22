@@ -83,6 +83,34 @@ impl Lens for ArchiveLens<'_> {
 }
 
 impl ArchiveLens<'_> {
+    /// Our profile as the worker announces it (`Event::Me`), once the
+    /// archive knows who we are.
+    pub fn me_event(&self) -> Option<crate::backend::Event> {
+        if self.me_pn.is_none() && self.me_lid.is_none() {
+            return None;
+        }
+        Some(crate::backend::Event::Me {
+            id: self.me(),
+            lid: self.me_lid.clone(),
+            name: self.archive.meta("me_name").ok().flatten(),
+            // An empty value records that the account has no About text.
+            about: self
+                .archive
+                .meta("me_about")
+                .ok()
+                .flatten()
+                .filter(|about| !about.is_empty()),
+        })
+    }
+
+    /// Our own ids, as a group's unread mention looks for them.
+    pub fn ours(&self) -> Vec<&str> {
+        [self.me_pn.as_deref(), self.me_lid.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
     fn me(&self) -> String {
         self.me_pn
             .clone()

@@ -595,6 +595,11 @@ fn banner(app: &mut App, ui: &mut egui::Ui) {
         banner_panel(app, ui, Icon::WifiOff, text, palette.warning, button);
         return;
     }
+    #[cfg(feature = "remote")]
+    if let Some(text) = servers::catching_up_line(app) {
+        banner_panel(app, ui, Icon::Refresh, text, palette.secondary, None);
+        return;
+    }
     let (icon, text, color, retry, download) = match &app.link {
         LinkStatus::Connected if app.syncing => (
             Icon::Refresh,

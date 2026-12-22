@@ -2007,6 +2007,9 @@ pub struct Backend {
     events: std::sync::mpsc::Receiver<Event>,
     thread: Option<std::thread::JoinHandle<()>>,
     offline: bool,
+    /// A server account's state on its link (remote mode).
+    #[cfg(feature = "remote")]
+    remote: Option<crate::remote::client::RemoteHandle>,
     #[cfg(any(test, feature = "demo"))]
     demo_commands: Option<std::sync::Mutex<Vec<Command>>>,
     #[cfg(any(test, feature = "demo"))]
@@ -2050,6 +2053,8 @@ impl Backend {
             events: event_rx,
             thread: Some(thread),
             offline: false,
+            #[cfg(feature = "remote")]
+            remote: None,
             #[cfg(any(test, feature = "demo"))]
             demo_commands: None,
             #[cfg(any(test, feature = "demo"))]
@@ -2069,13 +2074,14 @@ impl Backend {
         account: crate::remote::client::RemoteAccount,
         waker: Waker,
     ) -> Self {
-        let (commands, events) = link.attach(account, waker);
+        let (commands, events, remote) = link.attach(account, waker);
         Self {
             startup: None,
             commands,
             events,
             thread: None,
             offline: false,
+            remote: Some(remote),
             #[cfg(any(test, feature = "demo"))]
             demo_commands: None,
             #[cfg(any(test, feature = "demo"))]
@@ -2096,6 +2102,8 @@ impl Backend {
                 events: event_rx,
                 thread: None,
                 offline: true,
+                #[cfg(feature = "remote")]
+                remote: None,
                 #[cfg(any(test, feature = "demo"))]
                 demo_commands: None,
                 #[cfg(any(test, feature = "demo"))]
@@ -2145,6 +2153,17 @@ impl Backend {
 
     pub fn is_offline(&self) -> bool {
         self.offline
+    }
+
+    /// Whether the account is read-only: a server account whose server is
+    /// out of reach, or that this computer is still catching up with
+    /// (ADR-009). A local account never is.
+    pub fn read_only(&self) -> bool {
+        #[cfg(feature = "remote")]
+        if let Some(remote) = &self.remote {
+            return remote.read_only();
+        }
+        false
     }
 
     /// Queue runtime work, or handle local preview work in an offline demo.
@@ -2239,6 +2258,14 @@ impl Backend {
         self.request_shutdown();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+        // A server account's replica is written on a thread of the link's;
+        // its file is let go before the account's folders are deleted.
+        #[cfg(feature = "remote")]
+        if let Some(remote) = &self.remote
+            && !remote.wait_closed(Duration::from_secs(5))
+        {
+            log::warn!("a server account's replica was still busy when it was removed");
         }
     }
 

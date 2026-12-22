@@ -32,8 +32,14 @@
 //! query the replica answers comes back as the same events a server's reply
 //! would give, with this computer's copies of their files. Notices and replies come back as `Event`s on the account's own
 //! channel, a reply found by its request id, and wake the window. While the
-//! link is down nothing is queued (ADR-009): an action the person took is
-//! answered with an error instead.
+//! link is down nothing is queued (ADR-009): the account is read-only (the
+//! `offline` module). Its replica answers the window's queries and, when
+//! the account is attached with no server to ask, gives its state; an
+//! action the person took is refused with one message; a file comes from
+//! the cache or its bubble says the server is needed. Once the server is
+//! reached again the account stays read-only until this computer caught up
+//! (the state replayed, the replica at the server's newest change), so the
+//! window never offers what it would take back.
 //!
 //! Media (step 3.4) travels as blobs (ADR-008): an event that names files
 //! the account's cache lacks waits while they are fetched (the `fetch`
@@ -83,6 +89,7 @@ use crate::util::{Words, words};
 mod fetch;
 mod local;
 mod media;
+mod offline;
 pub mod pair;
 mod replication;
 pub mod servers;
@@ -92,6 +99,10 @@ mod upload;
 
 use fetch::{Effect, Fetches, Parked};
 use media::ClientMedia;
+#[cfg(all(test, feature = "server"))]
+use offline::told_by_person;
+pub use offline::{Access, RemoteHandle};
+use offline::{Offline, while_offline};
 use replication::{Replication, Step};
 use upload::{ReadChunk, Sending, UploadBook};
 
@@ -136,6 +147,9 @@ pub struct Timing {
     /// The longest a notice waits for the replica to reach the change it
     /// follows (ADR-007).
     pub replica_hold: Duration,
+    /// The longest an account stays read-only after its server is reached
+    /// again while this computer catches up (step 5.6).
+    pub catch_up: Duration,
 }
 
 impl Default for Timing {
@@ -147,6 +161,7 @@ impl Default for Timing {
             backoff_max: Duration::from_secs(60),
             watch_tick: Duration::from_millis(100),
             replica_hold: Duration::from_secs(3),
+            catch_up: Duration::from_secs(10),
         }
     }
 }
@@ -357,8 +372,9 @@ enum Control {
     Register {
         account: RemoteAccountId,
         sink: Sink,
-        /// The replica's file and keys, when it keeps one.
-        replica: Option<(PathBuf, crate::remote::replica::ReplicaKeys)>,
+        /// The replica's file and keys, when it keeps one, and what its
+        /// thread holds until it ends.
+        replica: Option<ReplicaFiles>,
     },
     Unregister {
         account: RemoteAccountId,
@@ -381,18 +397,35 @@ enum Control {
     Close,
 }
 
+/// A replica to follow: its file, its keys, and what its thread holds
+/// until it ends.
+type ReplicaFiles = (
+    PathBuf,
+    crate::remote::replica::ReplicaKeys,
+    std::sync::mpsc::Sender<()>,
+);
+
 /// Where one account's events go.
 struct Sink {
     id: u64,
     events: std::sync::mpsc::Sender<Event>,
     waker: Waker,
     files: AccountFiles,
+    /// Whether the account may send (step 5.6).
+    access: Access,
 }
 
 impl Sink {
     fn emit(&self, event: Event) {
         let _ = self.events.send(event);
         self.waker.wake();
+    }
+
+    /// Lets the account send, or stops it; the window hears of a change.
+    fn set_writable(&self, writable: bool) {
+        if self.access.set_writable(writable) {
+            self.waker.wake();
+        }
     }
 }
 
@@ -445,6 +478,7 @@ impl RemoteLink {
             outbox: VecDeque::new(),
             replication: Replication::new(replica_tx, config.timing.replica_hold),
             replica_done,
+            catching: HashMap::new(),
             next_request: 1,
             next_ping: 1,
             dialer: std::marker::PhantomData,
@@ -513,16 +547,20 @@ impl RemoteLink {
     ) -> (
         mpsc::UnboundedSender<Command>,
         std::sync::mpsc::Receiver<Event>,
+        RemoteHandle,
     ) {
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (events, event_rx) = std::sync::mpsc::channel();
         let sink = self.shared.next_sink.fetch_add(1, Ordering::Relaxed);
         let files = AccountFiles::new(&account);
         let media = files.media.clone();
+        let access = Access::default();
+        // Without a replica nothing holds it, and the wait ends at once.
+        let (closed, closed_rx) = std::sync::mpsc::channel();
         let replica = account
             .replica
             .clone()
-            .map(|keys| (crate::remote::replica::path(&account.dirs), keys));
+            .map(|keys| (crate::remote::replica::path(&account.dirs), keys, closed));
         let _ = self.shared.control.send(Control::Register {
             account: account.server_account.clone(),
             sink: Sink {
@@ -530,6 +568,7 @@ impl RemoteLink {
                 events: events.clone(),
                 waker: waker.clone(),
                 files,
+                access: access.clone(),
             },
             replica,
         });
@@ -549,7 +588,7 @@ impl RemoteLink {
             },
         };
         self.shared.runtime.spawn(router.run(command_rx));
-        (commands, event_rx)
+        (commands, event_rx, RemoteHandle::new(access, closed_rx))
     }
 }
 
@@ -672,6 +711,29 @@ impl Dial for InProcess {
     }
 }
 
+/// A link to a server that is never reached, as with the network unplugged:
+/// every attempt fails and is retried. The demo's offline page.
+#[cfg(all(feature = "demo", feature = "server"))]
+pub(crate) fn unreachable(config: LinkConfig) -> RemoteLink {
+    RemoteLink::start(Unreachable, config)
+}
+
+/// Dials nothing and fails, as a server out of reach does.
+#[cfg(all(feature = "demo", feature = "server"))]
+struct Unreachable;
+
+#[cfg(all(feature = "demo", feature = "server"))]
+impl Dial for Unreachable {
+    type Link = super::transport::Loopback;
+
+    async fn dial(
+        &mut self,
+        _hello: Hello,
+    ) -> Result<(Self::Link, super::wire::Welcome), ConnectError> {
+        Err(ConnectError::TimedOut)
+    }
+}
+
 /// What a failed attempt leads to.
 enum After {
     Retry { at_least: Duration },
@@ -784,6 +846,13 @@ enum Watch {
 /// Which blobs a notice takes the fetches of.
 type BlobFilter = Box<dyn Fn(&BlobRef) -> bool>;
 
+/// An account being caught up with after its server was reached.
+struct CatchUp {
+    since: Instant,
+    /// The server's state for it arrived.
+    replayed: bool,
+}
+
 /// The task that owns the connection.
 struct Connection<D: Dial> {
     locale: Locale,
@@ -817,6 +886,9 @@ struct Connection<D: Dial> {
     replication: Replication,
     /// What the replicas' threads did.
     replica_done: mpsc::UnboundedReceiver<(replication::Tag, crate::remote::replica::Done)>,
+    /// The accounts this connection is catching up with, still read-only:
+    /// since when, and whether their state was replayed (step 5.6).
+    catching: HashMap<RemoteAccountId, CatchUp>,
     next_request: u64,
     next_ping: u64,
     /// The dialer's link type, which `serve` takes.
@@ -860,6 +932,7 @@ impl<D: Dial> Connection<D> {
                                 break None;
                             }
                         }
+                        Some((tag, done)) = self.replica_done.recv() => self.replica_offline(tag, done),
                     }
                 }
             };
@@ -921,6 +994,7 @@ impl<D: Dial> Connection<D> {
                             return;
                         }
                     }
+                    Some((tag, done)) = self.replica_done.recv() => self.replica_offline(tag, done),
                 }
             }
         }
@@ -964,34 +1038,114 @@ impl<D: Dial> Connection<D> {
         }
     }
 
-    /// After a refusal for good: commands are answered, nothing is dialed.
+    /// After a refusal for good: commands are answered, nothing is dialed,
+    /// and the replicas still answer the window.
     async fn stopped(&mut self) {
-        while let Some(control) = self.inbox.recv().await {
-            if matches!(control, Control::Reconnect) {
-                continue;
-            }
-            if !self.offline(Some(control)) {
-                return;
+        loop {
+            tokio::select! {
+                control = self.inbox.recv() => {
+                    let Some(control) = control else {
+                        return;
+                    };
+                    if matches!(control, Control::Reconnect) {
+                        continue;
+                    }
+                    if !self.offline(Some(control)) {
+                        return;
+                    }
+                }
+                Some((tag, done)) = self.replica_done.recv() => self.replica_offline(tag, done),
             }
         }
     }
 
-    fn register(
-        &mut self,
-        account: RemoteAccountId,
-        sink: Sink,
-        replica: Option<(PathBuf, crate::remote::replica::ReplicaKeys)>,
-    ) {
+    /// What a replica's thread did while the server is out of reach: no
+    /// request goes out, notices and answers reach the window, and a query
+    /// the replica could not answer is dropped. A replica that opens ready
+    /// to answer gives the account's state, so the window opens from it
+    /// (step 5.6).
+    fn replica_offline(&mut self, tag: replication::Tag, done: crate::remote::replica::Done) {
+        let account = tag.0.clone();
+        let opened = matches!(done, crate::remote::replica::Done::Opened(_));
+        let steps = self.replication.done(tag, done, &mut self.next_request);
+        self.offline_steps(steps);
+        if opened && self.replication.answers(&account) {
+            log::info!(
+                "remote account {}: the server is out of reach; reading from the replica",
+                account.0
+            );
+            self.replication.query(
+                &account,
+                crate::remote::replica::Query {
+                    command: Command::ReplayState,
+                    locale: self.locale,
+                },
+            );
+        }
+    }
+
+    /// Carries out what the replicas decided with no connection.
+    fn offline_steps(&mut self, steps: Vec<Step>) {
+        for step in steps {
+            match step {
+                Step::Deliver(account, body) => self.notice(account, body),
+                Step::Answered(account, events) => self.answered(account, events),
+                Step::Ask(account, command) => log::debug!(
+                    "remote account {}: {} not answered, the server is not connected",
+                    account.0,
+                    command_name(&command)
+                ),
+                Step::Frame(_) => {}
+            }
+        }
+        self.settle_offline();
+    }
+
+    /// Lets each account being caught up with send once it is: its state
+    /// replayed and its replica where the server is, or after
+    /// [`Timing::catch_up`] whatever happened.
+    fn settle_access(&mut self) {
+        if self.catching.is_empty() {
+            return;
+        }
+        let patience = self.timing.catch_up;
+        let replication = &self.replication;
+        let ready: Vec<RemoteAccountId> = self
+            .catching
+            .iter()
+            .filter(|(account, catch_up)| {
+                (catch_up.replayed && replication.caught_up(account))
+                    || catch_up.since.elapsed() >= patience
+            })
+            .map(|(account, _)| account.clone())
+            .collect();
+        for account in ready {
+            if let Some(catch_up) = self.catching.remove(&account)
+                && let Some(sink) = self.accounts.get(&account)
+            {
+                if !catch_up.replayed || !self.replication.caught_up(&account) {
+                    log::info!(
+                        "remote account {}: not caught up in time; sending is on anyway",
+                        account.0
+                    );
+                }
+                sink.set_writable(true);
+            }
+        }
+    }
+
+    fn register(&mut self, account: RemoteAccountId, sink: Sink, replica: Option<ReplicaFiles>) {
         if self.accounts.contains_key(&account) {
             log::warn!(
                 "remote account {} was attached twice; the newer one takes its events",
                 account.0
             );
         }
-        if let Some((path, keys)) = replica {
+        if let Some((path, keys, closed)) = replica {
             self.replication
-                .register(account.clone(), sink.id, path, keys);
+                .register(account.clone(), sink.id, path, keys, closed);
         }
+        self.catching.remove(&account);
         self.accounts.insert(account, sink);
     }
 
@@ -1013,34 +1167,76 @@ impl<D: Dial> Connection<D> {
     }
 
     /// A command while the server cannot be reached: nothing is queued
-    /// (ADR-009). Presence and the followed receipts are remembered for the
-    /// next connection; something the person sent or changed is answered
-    /// with an error, and the window's own background requests are dropped
-    /// quietly.
+    /// (ADR-009), and the account is read-only (the `offline` module).
+    /// Presence and the followed receipts are remembered for the next
+    /// connection; a query goes to the replica; a file comes from the cache
+    /// or says the server is needed; something the person sent or changed
+    /// is refused with the one read-only message, and the window's own
+    /// background requests are dropped quietly.
     fn unsent(&mut self, account: &RemoteAccountId, sink: u64, command: Command) {
         let Some(target) = self.accounts.get(account).filter(|known| known.id == sink) else {
             return;
         };
-        if let Command::SetOnline(online) = command {
-            self.online.insert(account.clone(), online);
-            return;
-        }
-        if let Command::WatchReceipts(watched) = &command {
-            follow_receipts(&mut self.receipts, account, watched);
-            return;
-        }
         let name = command_name(&command);
-        log::debug!(
-            "remote account {}: {name} not sent, the server is not connected",
-            account.0
-        );
-        if told_by_person(name) {
-            target.emit(Event::Error(words(self.locale, Words::ServerNotConnected)));
+        match while_offline(&command) {
+            Offline::Remember => match command {
+                Command::SetOnline(online) => {
+                    self.online.insert(account.clone(), online);
+                }
+                Command::WatchReceipts(watched) => {
+                    follow_receipts(&mut self.receipts, account, &watched);
+                }
+                _ => {}
+            },
+            Offline::Replica if self.replication.answers(account) => {
+                log::debug!(
+                    "remote account {}: {name} answered by the replica, offline",
+                    account.0
+                );
+                self.replication.query(
+                    account,
+                    crate::remote::replica::Query {
+                        command,
+                        locale: self.locale,
+                    },
+                );
+            }
+            Offline::File => {
+                let Some((blob, manual)) = fetch::asked_blob(account, &command) else {
+                    return;
+                };
+                // A copy here plays; one the cache lacks needs the server,
+                // which the bubble says when a person asked for it.
+                let result = match target.files.media.cached(&blob) {
+                    Some(path) => Ok(path),
+                    None if manual => Err(words(self.locale, Words::FileNeedsServer)),
+                    None => return,
+                };
+                if let Some(event) = fetch::update(&blob, result) {
+                    target.emit(event);
+                }
+            }
+            Offline::Refuse => {
+                log::debug!(
+                    "remote account {}: {name} refused, the account is read-only",
+                    account.0
+                );
+                target.emit(Event::Error(words(self.locale, Words::ServerReadOnly)));
+            }
+            Offline::Replica | Offline::Quiet => log::debug!(
+                "remote account {}: {name} not sent, the server is not connected",
+                account.0
+            ),
         }
     }
 
     async fn serve(&mut self, mut link: D::Link) -> Ended {
         let ended = self.serving(&mut link).await;
+        // Read-only from this moment: nothing more can be sent (ADR-009).
+        self.catching.clear();
+        for sink in self.accounts.values() {
+            sink.set_writable(false);
+        }
         link.close().await;
         self.requests.clear();
         self.watches.clear();
@@ -1105,6 +1301,7 @@ impl<D: Dial> Connection<D> {
             .map(|(account, sink)| (account.clone(), sink.id))
             .collect();
         for (account, sink) in attached {
+            self.catch_up(&account);
             if self
                 .send_command(link, account, sink, Command::ReplayState)
                 .await
@@ -1129,6 +1326,7 @@ impl<D: Dial> Connection<D> {
         watching.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut heard = Instant::now();
         loop {
+            self.settle_access();
             tokio::select! {
                 received = link.receive() => match received {
                     Ok(message) => {
@@ -1148,6 +1346,7 @@ impl<D: Dial> Connection<D> {
                     Some(Control::Register { account, sink, replica }) => {
                         let id = sink.id;
                         self.register(account.clone(), sink, replica);
+                        self.catch_up(&account);
                         if self.send_command(link, account, id, Command::ReplayState).await.is_err() {
                             return Ended::Lost;
                         }
@@ -1195,6 +1394,7 @@ impl<D: Dial> Connection<D> {
                     }
                 }
                 _ = watching.tick(), if !self.watches.is_empty()
+                    || !self.catching.is_empty()
                     || self.sending.is_active()
                     || self.fetches.is_waiting()
                     || self.replication.is_waiting() => {
@@ -1212,6 +1412,21 @@ impl<D: Dial> Connection<D> {
                     }
                 }
             }
+        }
+    }
+
+    /// Starts catching up with `account` on this connection: read-only
+    /// until [`Self::settle_access`] lets it send.
+    fn catch_up(&mut self, account: &RemoteAccountId) {
+        if let Some(sink) = self.accounts.get(account) {
+            sink.set_writable(false);
+            self.catching.insert(
+                account.clone(),
+                CatchUp {
+                    since: Instant::now(),
+                    replayed: false,
+                },
+            );
         }
     }
 
@@ -1302,6 +1517,15 @@ impl<D: Dial> Connection<D> {
     /// server is known to hold and the cache lacks is fetched as for a
     /// server's reply.
     fn answered(&mut self, account: RemoteAccountId, events: Vec<Event>) {
+        // The state a replica gave while the server was out of reach is
+        // older than the server's, which a connection asks for.
+        if self.replication.is_online()
+            && events
+                .iter()
+                .any(|event| matches!(event, Event::StateReplay(_)))
+        {
+            return;
+        }
         let fetches = &self.fetches;
         let Some(sink) = self.accounts.get_mut(&account) else {
             return;
@@ -1687,6 +1911,14 @@ impl<D: Dial> Connection<D> {
     /// that names files the cache lacks waits for them.
     fn reply(&mut self, id: Option<RequestId>, account: RemoteAccountId, body: ReplyBody) {
         let locale = self.locale;
+        if matches!(body, ReplyBody::StateReplay(_))
+            && let Some(catch_up) = self.catching.get_mut(&account)
+        {
+            // Before the window hears it, so a replica already where the
+            // server is never shows an account that cannot send yet.
+            catch_up.replayed = true;
+            self.settle_access();
+        }
         let Some(sink) = self.accounts.get_mut(&account) else {
             return;
         };
@@ -1737,29 +1969,6 @@ impl<D: Dial> Connection<D> {
             Err(error) => log::debug!("remote account {}: {error}", account.0),
         }
     }
-}
-
-/// Whether a command is something the person sent or changed, rather than
-/// a request the window makes by itself (pages, pictures, presence).
-fn told_by_person(name: &str) -> bool {
-    name.starts_with("Send")
-        || matches!(
-            name,
-            "ReplyInteractive"
-                | "Forward"
-                | "CreatePoll"
-                | "VotePoll"
-                | "EditText"
-                | "Revoke"
-                | "DeleteLocal"
-                | "React"
-                | "CreateGroup"
-                | "SetProfile"
-                | "SetGroupName"
-                | "SetGroupDescription"
-                | "SetGroupPicture"
-                | "StartCall"
-        )
 }
 
 /// What the person reads when the server did not run a request.

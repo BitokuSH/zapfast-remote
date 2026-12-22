@@ -1593,7 +1593,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     ui.add_space(8.0);
                     theme::text(
                         ui,
-                        crate::util::words(app.locale, crate::util::Words::ServerSendOff),
+                        app.send_off_text(),
                         theme::regular(13.5),
                         palette.secondary,
                     );

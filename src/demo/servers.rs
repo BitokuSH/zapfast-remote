@@ -270,7 +270,7 @@ mod tests {
     fn a_retrying_server_disables_the_account_without_a_pairing_step() {
         let shown = labels("server-reconnecting");
         let (said, pair) = banner("server-reconnecting").expect("a banner");
-        assert!(said.contains("not reachable. Trying again"), "{said}");
+        assert!(said.contains("read-only here. Trying again"), "{said}");
         assert!(
             !pair && !shown.contains(&"Pair again".to_owned()),
             "{shown:?}"

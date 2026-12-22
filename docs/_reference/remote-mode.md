@@ -143,11 +143,22 @@ WhatsApp banner says whether the server is connected to WhatsApp. A banner
 about the server itself, in the same place, says whether this computer
 reaches the server.
 
-While the server is not reachable the account is disabled as a whole: the
-message field is replaced by a note, and replying, reacting and the other
-buttons that send are off. ZapFast keeps trying by itself and the banner
-goes away once it is back. Chats you opened stay on screen, but nothing new
-arrives until then.
+While the server is not reachable the account is read-only, from this
+computer's own copy (see below), and the banner says so. Every chat opens,
+search finds messages, and starred messages, a chat's media and links, the
+call history and status updates all show, even if ZapFast was started with
+the network unplugged. Photos and other files this computer already copied
+open; one it has not says it needs your server, and a click tries again.
+
+Nothing is sent while read-only: the message field is replaced by a note,
+and replying, reacting, editing, deleting, pinning, calls, group settings
+and the other actions that would change something are refused with one
+message saying so. Nothing is queued to go later. ZapFast keeps trying by
+itself. Once the server answers, the banner says it is catching up, and the
+account sends again only once this computer's copy has everything that
+changed while it was away, so an action never runs against an old view.
+An account whose copy was never made (a computer that has not reached its
+server since pairing) shows nothing until the server is back.
 
 Some refusals are not retried, because trying again cannot change them: the
 server revoked this computer, it does not know this computer's key, its

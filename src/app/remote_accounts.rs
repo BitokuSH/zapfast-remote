@@ -97,17 +97,44 @@ impl App {
         )
     }
 
-    /// Whether the account on screen is on a server this window cannot
-    /// reach now. The account is then disabled as a whole: nothing that
-    /// would send is offered (Phase 5 turns this into read-only).
+    /// Whether the account on screen is read-only (ADR-009): on a server
+    /// this window cannot reach now, or one this computer is still catching
+    /// up with. Nothing that would send is offered, and what would send is
+    /// refused (`read_only`); what this computer keeps is still shown.
     pub fn server_down(&self) -> bool {
         #[cfg(feature = "remote")]
         {
             self.server_reach()
                 .is_some_and(|reach| reach != crate::remote::client::Reach::Up)
+                || self.backend.read_only()
         }
         #[cfg(not(feature = "remote"))]
         false
+    }
+
+    /// Whether the account on screen is on a server it reaches, and only
+    /// catching up with it before it may send again (step 5.6).
+    pub fn catching_up(&self) -> bool {
+        #[cfg(feature = "remote")]
+        {
+            self.server_reach() == Some(crate::remote::client::Reach::Up)
+                && self.backend.read_only()
+        }
+        #[cfg(not(feature = "remote"))]
+        false
+    }
+
+    /// What stands in place of the composer while the account on screen is
+    /// read-only: why sending is off, and when it is back.
+    pub fn send_off_text(&self) -> String {
+        crate::util::words(
+            self.locale,
+            if self.catching_up() {
+                crate::util::Words::ServerSendCatchingUp
+            } else {
+                crate::util::Words::ServerSendOff
+            },
+        )
     }
 
     /// Asks the server to unlink account `id` and delete it there, for every

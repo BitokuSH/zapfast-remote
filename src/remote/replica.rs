@@ -27,7 +27,10 @@
 //! notices of the changes after it reach the window in that order too. Of
 //! several searches waiting, only the newest is answered, as the worker
 //! does. A replica gone (an install that failed and left none) hands the
-//! query back for the server to answer.
+//! query back for the server to answer. While the server is out of reach
+//! (step 5.6) the thread also gives the account's state as the archive
+//! holds it, in answer to `ReplayState`, so the window opens from the
+//! replica.
 //!
 //! Logs carry counts and sizes only, never a key, a row or a search.
 
@@ -305,13 +308,27 @@ impl ReplicaThread {
         tag: T,
         done: mpsc::UnboundedSender<(T, Done)>,
     ) -> Self {
+        Self::start_holding(path, keys, tag, done, std::sync::mpsc::channel().0)
+    }
+
+    /// As [`Self::start`]; the thread holds `closed` until it ends, so
+    /// whoever has its receiver can wait for the file to be let go (step
+    /// 5.7: an account's files are deleted only after).
+    pub fn start_holding<T: Clone + Send + 'static>(
+        path: PathBuf,
+        keys: ReplicaKeys,
+        tag: T,
+        done: mpsc::UnboundedSender<(T, Done)>,
+        closed: std::sync::mpsc::Sender<()>,
+    ) -> Self {
         let (jobs, inbox) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("zapfast-replica".into())
             .spawn(move || {
                 run(path, keys, inbox, |result| {
                     let _ = done.send((tag.clone(), result));
-                })
+                });
+                drop(closed);
             });
         if let Err(error) = spawned {
             log::error!("replica: its thread did not start: {}", error.kind());
@@ -351,6 +368,13 @@ fn answer(replica: Option<&Replica>, query: Box<Query>) -> Done {
     };
     let Query { command, locale } = *query;
     let lens = crate::backend::queries::ArchiveLens::load(replica.archive(), locale);
+    // The account's state while its server is out of reach (step 5.6):
+    // what the archive holds of it, as the server's would start.
+    if let crate::backend::Command::ReplayState = command {
+        return Done::Answered(vec![crate::backend::Event::StateReplay(
+            crate::backend::queries::startup(replica.archive(), &lens),
+        )]);
+    }
     match crate::backend::queries::answer(replica.archive(), &lens, command) {
         Ok(events) => Done::Answered(events),
         Err(command) => Done::Unanswered(Box::new(Query {

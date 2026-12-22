@@ -476,3 +476,71 @@ fn a_replicas_answers_resolve_people_and_count_votes_from_the_archive() {
         "a post past its day is left out"
     );
 }
+
+/// A replica opened while its server is out of reach gives the window the
+/// state the server's worker replays, less what only a running worker
+/// knows: the link, a sync under way, the link preview setting and the
+/// blocklist (step 5.6).
+#[test]
+fn a_replica_gives_the_state_the_servers_worker_replays() {
+    let folder = scratch();
+    let path = folder.path().join("server/archive.db");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let (mut worker, events, _keep) = server_worker(&path);
+    history(&mut worker, &events, synthetic_history(12, 400, 7));
+    let mut turn = worker.begin_turn();
+    file_extras(&worker.archive);
+    worker.end_turn(&mut turn);
+    worker.load_state();
+    while events.try_recv().is_ok() {}
+
+    let mut desktop = Desktop::new(folder.path(), &path);
+    desktop.snapshot();
+    let replica = desktop.replica().archive();
+    let lens = ArchiveLens::load(replica, worker.locale);
+    let local = queries::startup(replica, &lens);
+
+    worker.replay_state();
+    let Some(Event::StateReplay(served)) = events.try_iter().last() else {
+        panic!("the worker replays its state");
+    };
+    let comparable = |events: Vec<Event>| -> Vec<String> {
+        events
+            .into_iter()
+            .filter(|event| {
+                !matches!(
+                    event,
+                    Event::Link(_)
+                        | Event::LinkPreviewsDisabled(_)
+                        | Event::Syncing(_)
+                        | Event::Blocklist { .. }
+                )
+            })
+            .map(|event| match event {
+                // The worker lists its contacts from a map.
+                Event::Contacts(mut contacts) => {
+                    contacts.sort_by(|a, b| a.id.cmp(&b.id));
+                    Event::Contacts(contacts)
+                }
+                other => other,
+            })
+            .map(seen)
+            .collect()
+    };
+    assert!(
+        served
+            .iter()
+            .any(|event| matches!(event, Event::Chats(chats) if chats.len() >= 12)),
+        "the worker showed its chats"
+    );
+    assert!(
+        served.iter().any(|event| matches!(event, Event::Me { .. })),
+        "and who we are"
+    );
+    let served = comparable(served);
+    let local = comparable(local);
+    assert_eq!(served.len(), local.len(), "as many events");
+    for (served, local) in served.iter().zip(&local) {
+        assert_eq!(served, local, "the same event");
+    }
+}

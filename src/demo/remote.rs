@@ -9,8 +9,11 @@
 //!
 //! Pages: `remote-account` (connected), `remote-reconnecting` (the server
 //! out of reach, trying again), `remote-stopped` (the server revoked this
-//! computer) and `remote-linking` (a new account on the server, waiting to
-//! be linked, showing the server's QR code).
+//! computer), `remote-linking` (a new account on the server, waiting to
+//! be linked, showing the server's QR code), and `remote-offline` and
+//! `remote-offline-search` (Phase 5 step 5.6: the server out of reach from
+//! the start, the account read-only and read from this computer's replica,
+//! which the demo makes from the sample; its search answered there too).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -59,6 +62,11 @@ pub(super) fn apply(app: &mut App, part: &str) -> bool {
             );
         }
         "remote-linking" => linking(app),
+        "remote-offline" => offline(app),
+        "remote-offline-search" => {
+            offline(app);
+            search_offline(app, OFFLINE_QUERY);
+        }
         _ => return false,
     }
     true
@@ -136,6 +144,17 @@ fn start_server(app: &App, account: SampleAccount) -> RemoteLink {
 /// Moves the account on screen to `account` on the demo server, behind
 /// `link`, with nothing in the window but what the server sends.
 fn attach(app: &mut App, link: &RemoteLink, account: &str) {
+    attach_keeping(app, link, account, None);
+}
+
+/// As [`attach`]; with `replica`, the account keeps a replica, its key
+/// there.
+fn attach_keeping(
+    app: &mut App,
+    link: &RemoteLink,
+    account: &str,
+    replica: Option<crate::remote::replica::ReplicaKeys>,
+) {
     let id = app.account().id.clone();
     app.roster.remote.insert(
         id.0.clone(),
@@ -151,7 +170,7 @@ fn attach(app: &mut App, link: &RemoteLink, account: &str) {
         server_account: RemoteAccountId(account.into()),
         dirs: app.account().dirs.clone(),
         locale: app.locale,
-        replica: None,
+        replica,
     };
     let waker = app.demo_waker();
     app.backend = Backend::remote(link, remote, waker);
@@ -196,6 +215,85 @@ fn on_server(app: &mut App) {
     }
 }
 
+/// What the offline search page looks for: a word of the sample's.
+const OFFLINE_QUERY: &str = "do";
+
+/// The sample account with its server out of reach since this window
+/// opened: the account's replica, made here from the sample's text
+/// messages, gives the chat list and the open chat, and the account is
+/// read-only.
+fn offline(app: &mut App) {
+    if app.roster.remote_of(&app.account().id).is_some() {
+        return;
+    }
+    let open = app.open_chat.clone();
+    let account = sample(app);
+    let keys = crate::remote::replica::ReplicaKeys::memory();
+    let path = crate::remote::replica::path(&app.account().dirs);
+    let seeded = keys
+        .key(&path)
+        .map_err(anyhow::Error::from)
+        .and_then(|key| {
+            crate::archive::replica::seed(&path, &key, 1, |archive| {
+                archive.set_meta("me_pn", &account.me)?;
+                if let Some(name) = &account.name {
+                    archive.set_meta("me_name", name)?;
+                }
+                for contact in &account.contacts {
+                    archive.upsert_contact(contact)?;
+                }
+                for chat in &account.chats {
+                    archive.upsert_chat(chat)?;
+                }
+                for messages in account.messages.values() {
+                    for message in messages {
+                        archive.insert_message(message, None)?;
+                    }
+                }
+                Ok(())
+            })
+        });
+    if let Err(error) = seeded {
+        log::warn!("the demo's replica was not made: {error:#}");
+        return;
+    }
+    let link = crate::remote::client::unreachable(LinkConfig {
+        address: "unreachable".into(),
+        fingerprint: Fingerprint([0; 32]),
+        credentials: Credentials {
+            device_id: DeviceId("demo-desktop".into()),
+            key: Secret::new("demo-device-key-fixture"),
+        },
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        locale: app.locale,
+        timing: Timing::default(),
+    });
+    attach_keeping(app, &link, ACCOUNT, Some(keys));
+    settle(app, |app| !app.chats.is_empty());
+    if let Some(chat) = open {
+        app.backend.send(Command::LoadChat {
+            chat: chat.clone(),
+            before: None,
+        });
+        settle(app, |app| {
+            app.conversations
+                .get(&chat)
+                .is_some_and(|conversation| !conversation.messages.is_empty())
+        });
+    }
+}
+
+/// Searches the offline account for `query`, as typing in the chat list's
+/// search does; the replica answers.
+fn search_offline(app: &mut App, query: &str) {
+    app.search = query.into();
+    app.search_hits.clear();
+    app.backend.send(Command::SearchMessages {
+        query: query.into(),
+    });
+    settle(app, |app| !app.search_hits.is_empty());
+}
+
 /// A new account made on the demo server from this desktop, as "Add
 /// account" makes one: it waits to be linked, and the server shows this
 /// desktop its QR code.
@@ -226,7 +324,7 @@ mod tests {
 
     /// Every remote state, on its own and with the screens a server account
     /// shows, in both themes.
-    const PAGES: [&str; 14] = [
+    const PAGES: [&str; 20] = [
         "remote-account",
         "remote-account,light",
         "remote-account,settings",
@@ -241,6 +339,12 @@ mod tests {
         "remote-linking",
         "remote-linking,light",
         "remote-linking,settings",
+        "remote-offline",
+        "remote-offline,light",
+        "remote-offline,settings",
+        "remote-offline,chat-menu",
+        "remote-offline-search",
+        "remote-offline-search,light",
     ];
 
     /// What a screen reader is told is on screen after `app` settles.
@@ -377,6 +481,60 @@ mod tests {
                 "{page}: the composer is off: {shown:?}"
             );
         }
+    }
+
+    /// With its server out of reach from the start, the account opens from
+    /// its replica: the chat list and the open chat are the sample's, one
+    /// banner says it is read-only, the composer is gone, and what would
+    /// send is refused with one message (step 5.6).
+    #[test]
+    fn offline_the_account_reads_from_its_replica_under_one_banner() {
+        let mut app = app();
+        let chats = app.chats.len();
+        let open = app.open_chat.clone().expect("the sample opens a chat");
+        apply_flags(&mut app, Some("remote-offline"));
+        assert_eq!(app.chats.len(), chats, "every chat, from the replica");
+        assert!(!app.conversations[&open].messages.is_empty());
+        assert!(app.server_down());
+        assert!(app.backend.read_only());
+        let (said, offers) = crate::ui::servers::banner_line(&app).expect("a banner");
+        assert!(said.contains("read-only"), "{said}");
+        assert!(!offers);
+        assert!(crate::ui::servers::catching_up_line(&app).is_none());
+        let shown = labels(&mut app);
+        assert!(
+            !shown.iter().any(|label| label == "Message"),
+            "the composer is off: {shown:?}"
+        );
+        // A reaction is refused before the window changes anything.
+        let message = app.conversations[&open].messages.last().unwrap().id.clone();
+        app.actions.push(crate::model::Action::React {
+            chat: open.clone(),
+            message,
+            emoji: "👍".into(),
+        });
+        app.actions
+            .push(crate::model::Action::SetPinned(open.clone(), true));
+        let ctx = egui::Context::default();
+        render(&mut app, &ctx);
+        let refused = crate::util::words(app.locale, crate::util::Words::ServerReadOnly);
+        let errors: Vec<&str> = app
+            .toasts
+            .iter()
+            .map(|toast| toast.message.as_str())
+            .filter(|message| *message == refused)
+            .collect();
+        assert_eq!(errors, [refused.as_str()], "one message, once");
+    }
+
+    /// Search works offline: the replica answers it.
+    #[test]
+    fn offline_search_is_answered_by_the_replica() {
+        let mut app = app();
+        apply_flags(&mut app, Some("remote-offline-search"));
+        assert!(app.server_down());
+        assert!(!app.search_hits.is_empty());
+        assert_eq!(app.search, OFFLINE_QUERY);
     }
 
     /// A new account on the server waits to be linked with the QR code the

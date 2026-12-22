@@ -8284,6 +8284,10 @@ impl App {
             }
             return;
         }
+        #[cfg(feature = "remote")]
+        if self.refused_while_read_only(&action) {
+            return;
+        }
         let Some(action) = self.apply_call_action(action, ctx) else {
             return;
         };
@@ -13994,6 +13998,8 @@ fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
 }
 
 mod calls;
+#[cfg(feature = "remote")]
+mod read_only;
 mod remote_accounts;
 #[cfg(all(test, feature = "remote", feature = "server"))]
 mod remote_desktops;
