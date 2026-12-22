@@ -448,7 +448,8 @@ connection), with small hooks in `src/remote/client.rs`.
   it out of WAL fails, the install is refused and retried after the
   back-off (the end-to-end tests poll the file, and some of their runs
   take a few seconds longer, as this would make them), so 5.5's
-  readers should go through the replica's thread or close for an install. A replica is never
+  readers should go through the replica's thread or close for an install
+  (5.5: they go through the thread). A replica is never
   deleted with its account yet (5.7 handles removal; forgetting an account
   removes its folder, and with it the file, but not the keyring entry).
 
@@ -462,6 +463,94 @@ connection), with small hooks in `src/remote/client.rs`.
   only for the snapshot bootstrap window, then that path is removed.
 - `FetchOlder` stays an Action: the archive is paged locally first, the server
   asks the phone only when the replica is exhausted.
+
+#### Step 5.5 outcome
+
+Done in `src/backend/queries.rs` (the answers), `src/backend/queries/lens.rs`
+(finishing rows from the archive alone), `src/remote/replica.rs` (answering
+on the replica's thread) and `src/remote/client/replication.rs` with small
+hooks in `src/remote/client.rs` (routing). The worker's edits are mechanical:
+its handlers call the shared functions, and `src/backend/worker/lens.rs`
+gives them the worker's own view of people and polls.
+
+- The module: `backend::queries` reads the archive only and builds without
+  whatsapp-rust (`gui,remote` compiles it). Each answer is a function of the
+  archive and a `Lens`, which finishes a row (ids filed as their chats,
+  names, a poll's state). The local worker passes itself, so its events,
+  their order and their content are what they were; the replica passes an
+  `ArchiveLens`, which reads our ids, the privacy ids' numbers and the
+  contacts from the same archive tables the worker loads them from, once
+  per query. `queries::answer` is the list of commands it answers.
+- Queries the replica answers: `LoadChat`, `LoadUntil`, `LoadPins`,
+  `LoadChatMedia`, `ListChatShared`, `SearchMessages`,
+  `SearchChatMessages`, `LoadStarred`, `LoadCallLog`, `LoadStatuses`.
+  `LoadStorageStats` was already Local. The rest of the old Query class
+  needs the server and became Actions, with the reason in the
+  classification table: `ForwardLimit` (the forwarding score is in the raw
+  protobuf, which only the engine decodes), `WatchReceipts` (the server
+  pushes receipts per connection), `RecentStickers` (the picker's files are
+  on the server) and `ReplayState` (the server's runtime state). Opening a
+  chat also asked WhatsApp for a group's details and a person's presence:
+  that half of `LoadChat` is the new Action `ChatOpened`, which the worker
+  runs after a newest page as before, and which a remote window sends when
+  its replica answered the page. The wire changed, so the protocol is 3.
+- Routing: a remote account sends a Query to its replica once the replica
+  is installed (it may still be catching up; notices wait for their change
+  as in 5.4), the server keeps a log for the account, and the replica holds
+  the server's confirmation that the archive's privacy state is complete
+  (`chat_privacy_ready_v1`, which the worker writes before it shows any
+  chat). Before that, the bootstrap window, queries go to the server as
+  before; there is no other path to remove, since an old server and a
+  first link both need it. A query the replica cannot answer (its thread
+  ended, the file was lost) goes to the server instead of failing. In
+  steady state no query crosses the wire.
+- Readers and installs: every read goes through the replica's thread, on
+  its one connection, queued with applies and installs in order. A query
+  sent during an install waits for it and is answered from the new file;
+  the install never waits for a reader, since there is no other
+  connection. A search that a newer search of the same kind replaces
+  before its turn is skipped, as typing replaces it. The answers return on
+  the same channel as the thread's other results, so a page never
+  overtakes a change applied before it was asked. The replica's connection
+  registers the archive's `search_key` SQL function, as the archive's own
+  does, so searches fold text the same way; it writes nothing.
+- Media: a replica's rows carry no paths. The client fills them from its
+  own cache (`ClientMedia`), never from the server's files, and a file the
+  server holds and the cache lacks is fetched as a server reply's would be
+  (`Wiring::RowBlob`), within the automatic download rule.
+- `FetchOlder` stays an Action. The window pages `LoadChat` from the
+  replica until it reports the chat complete, then sends `FetchOlder`; the
+  server asks the phone, files what comes, the change reaches the replica,
+  and the window's next page reads it from there. User-visible behaviour is
+  unchanged.
+- Polls: the wire never carried voters by name, and a replica has no
+  protobuf to tell whether a poll hides them, so its answers leave the list
+  empty. A poll's recovery from the phone is the server's: a replica
+  reports a poll without its complete history as needing a refresh, the
+  window sends `RefreshPoll`, and the server's answer replaces the row.
+  A poll filed before its option limit was stored reads it from the
+  protobuf on the server and falls back to all options on the replica.
+- Statuses: the server's worker prunes expired posts before answering; a
+  replica cannot write, so it leaves them out of its answer, and the
+  server's pruning reaches it as a change.
+- Tests: `backend::worker::query_equivalence` (the server's worker files a
+  first sync and a chat's stars, pins, polls and votes, a quote and a
+  mention by privacy id, contacts, calls and statuses; a desktop takes a
+  snapshot; 19 queries are answered by both sides and compared as the wire
+  carries them, event by event; a replica resolves ids, names and votes
+  from the archive), `remote::client::tests::queries` over the real TLS
+  link (with a ready replica every query is answered and none reaches the
+  server, and a chat's newest page sends `ChatOpened`; queries go to the
+  server until the privacy state is confirmed; older history pages from
+  the replica, then `FetchOlder` reaches the server and what it brings is
+  read from the replica; queries sent before, during and after an install
+  are all answered, from the replica, and the install finishes) and
+  `remote::replica::tests` (a search replaced by a newer one is skipped).
+- Deviations: the server still answers queries for a desktop without a
+  usable replica (none kept, no key, a server without a log), not only in
+  the bootstrap window: such a desktop would otherwise read nothing. The
+  pins' and stars' tie-breaks noted in 5.1 are unchanged. Queries while
+  the server is unreachable are 5.6's.
 
 ### 5.6 Offline mode
 

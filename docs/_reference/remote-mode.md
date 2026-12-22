@@ -76,6 +76,13 @@ gets a copy of the whole archive instead: the server writes it under its
 cache folder while the desktop downloads it, and deletes it once the
 desktop has it, after ten minutes unused, or when the server starts.
 
+Each desktop keeps that copy, encrypted with a key of its own in the
+system's keyring, and follows the log to keep it current. Once it has the
+copy, the desktop opens chats, scrolls back, searches and lists starred
+messages, calls and status updates from it without asking the server.
+Messages older than the copy holds still come from your phone, through the
+server, as they do for a local account.
+
 The commands below run inside the container. With the compose example,
 start each with
 `docker compose -f contrib/server/compose.yaml exec zapfast-server`.
