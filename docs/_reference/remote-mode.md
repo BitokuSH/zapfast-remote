@@ -25,6 +25,13 @@ desktops is in use. A desktop that closes, crashes or stops answering for 30
 seconds no longer counts, and stops showing you as typing. When several
 desktops type in one chat, the other person sees one typing indicator.
 
+## Calls
+
+Calls on a server account happen on your phone for now. When someone calls,
+each desktop shows a notification saying who it is and to answer on the
+phone, and the call appears in the history afterwards. The call buttons are
+hidden on a server account, and a call link opens on the phone only.
+
 ## Several desktops
 
 Each desktop decides for itself whether to show a notification, as a

@@ -2164,6 +2164,16 @@ impl Backend {
         self.offline
     }
 
+    /// Whether the account is on a server (remote mode).
+    pub fn is_remote(&self) -> bool {
+        #[cfg(feature = "remote")]
+        {
+            self.remote.is_some()
+        }
+        #[cfg(not(feature = "remote"))]
+        false
+    }
+
     /// Whether the account is read-only: a server account whose server is
     /// out of reach, or that this computer is still catching up with
     /// (ADR-009). A local account never is.

@@ -378,7 +378,7 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
     let group_chat = crate::model::ChatKind::from_id(&message.chat)
         == crate::model::ChatKind::Group
         && crate::calls::group_calls_enabled();
-    if !link && (!entry.group || group_chat) {
+    if app.calls_here() && !link && (!entry.group || group_chat) {
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(button_rect)
@@ -729,6 +729,20 @@ fn start(app: &mut App, ui: &mut egui::Ui) {
     let height = ui.available_height();
     ui.vertical_centered(|ui| {
         ui.add_space((height / 2.0 - 110.0).max(24.0));
+        if !app.calls_here() {
+            ui.set_max_width(360.0);
+            let text = crate::util::words(locale, crate::util::Words::CallsOnPhone);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(text)
+                        .font(theme::regular(13.5))
+                        .color(palette.secondary),
+                )
+                .wrap()
+                .selectable(false),
+            );
+            return;
+        }
         let label = gettext(locale, "Start call");
         let response = theme::circle_button(
             ui,

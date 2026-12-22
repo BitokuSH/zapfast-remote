@@ -470,7 +470,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                 // buttons in a person's or a group's chat, each on its own
                 // glass with room around it on a vibrant window.
                 let call_buttons = if callable(chat, app.me.as_deref())
-                    && (call_here || !app.blocklist.contains(&chat.id))
+                    && (call_here || app.calls_here() && !app.blocklist.contains(&chat.id))
                 {
                     if call_here { 1.0 } else { 2.0 }
                 } else {
@@ -705,7 +705,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                         Action::OpenChatSearch
                                     });
                                 }
-                                if callable(chat, app.me.as_deref()) {
+                                if app.calls_here() && callable(chat, app.me.as_deref()) {
                                     if super::menu::item(
                                         ui,
                                         Some(Icon::Phone),
@@ -2827,6 +2827,8 @@ struct View<'a> {
     connected: bool,
     /// The account's server cannot be reached: nothing sends.
     server_down: bool,
+    /// The account's calls run in this window (`App::calls_here`).
+    calls_here: bool,
     account_receipts_off: bool,
     poll_voting: &'a HashSet<(ChatId, String)>,
     interactive_pending: &'a HashSet<(ChatId, String)>,
@@ -3306,6 +3308,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         auto_download: app.account().settings.auto_download,
         connected: app.is_connected(),
         server_down: app.server_down(),
+        calls_here: app.calls_here(),
         account_receipts_off: app.account_receipts_off,
         poll_voting: &app.poll_voting,
         interactive_pending: &app.interactive_sending,
@@ -5715,8 +5718,12 @@ fn call_menu(
         crate::model::ChatKind::Direct => !group,
         _ => false,
     };
-    if !back {
-        let label = crate::i18n::gettext(view.locale, "Group calls happen on the phone");
+    if !back || !view.calls_here {
+        let label = if view.calls_here {
+            crate::i18n::gettext(view.locale, "Group calls happen on the phone")
+        } else {
+            crate::util::words(view.locale, crate::util::Words::CallsOnPhone).into()
+        };
         let keys_menu = ui
             .ctx()
             .data(|data| data.get_temp::<bool>(keys_menu_id(ui.layer_id().id)))
@@ -7935,6 +7942,7 @@ pub(crate) fn list_menu(
         auto_download: app.settings.auto_download,
         connected: app.is_connected(),
         server_down: app.server_down(),
+        calls_here: app.calls_here(),
         poll_voting: &app.poll_voting,
         interactive_pending: &app.interactive_sending,
         // Nothing scrolls, highlights, or selects in a list row.
@@ -14696,6 +14704,7 @@ END:VCARD"
             auto_download: app.settings.auto_download,
             connected: false,
             server_down: false,
+            calls_here: true,
             poll_voting: &app.poll_voting,
             interactive_pending: &app.interactive_sending,
             anchor: None,

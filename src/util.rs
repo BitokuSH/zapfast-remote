@@ -1403,6 +1403,11 @@ pub enum Words {
     /// Settings > Storage: the copy of a server account's chats kept on
     /// this computer.
     ReplicaStorage,
+    /// Calling on a server account, whose calls are the phone's.
+    CallsOnPhone,
+    /// A person's call to a server account, which rings on the phone only;
+    /// `{caller}` is who.
+    AnswerOnPhone,
 }
 
 /// [`Words`] in the interface's language.
@@ -1555,6 +1560,11 @@ pub fn words(locale: Locale, words: Words) -> String {
         Words::CouldNotSearch => gettext(locale, "Could not search: {error}"),
         Words::MessageNotStored => gettext(locale, "This message is not stored on this computer"),
         Words::Cancel => gettext(locale, "Cancel"),
+        Words::CallsOnPhone => gettext(
+            locale,
+            "Calls on an account on your server happen on your phone for now.",
+        ),
+        Words::AnswerOnPhone => gettext(locale, "{caller} is calling you. Answer on your phone."),
         Words::ServerReadOnly => gettext(
             locale,
             "This account is read-only until your server is reachable and up to date. Nothing was sent.",

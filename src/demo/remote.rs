@@ -435,6 +435,50 @@ mod tests {
         );
     }
 
+    /// While calls on a server account are the phone's
+    /// (`calls::REMOTE_CALLS_ENABLED`), its header offers none, and one
+    /// asked for some other way is answered with a word instead of a call.
+    #[test]
+    fn a_server_account_offers_no_call_while_its_calls_are_the_phones() {
+        let mut app = app();
+        apply_flags(&mut app, Some("remote-account"));
+        let offers = |app: &mut App| labels(app).iter().any(|label| label == "Voice call");
+        {
+            let _on = crate::calls::override_remote_calls(true);
+            assert!(offers(&mut app));
+        }
+        let _off = crate::calls::override_remote_calls(false);
+        assert!(!offers(&mut app));
+
+        let chat = app.open_chat.clone().unwrap();
+        let ctx = egui::Context::default();
+        for action in [
+            crate::model::Action::StartCall(chat.clone()),
+            crate::model::Action::OpenUrl(
+                "https://call.whatsapp.com/voice/AbCdEf1234567890".into(),
+            ),
+        ] {
+            app.toasts.clear();
+            app.actions.push(action);
+            render(&mut app, &ctx);
+            let said = crate::util::words(app.locale, crate::util::Words::CallsOnPhone);
+            assert!(app.toasts.iter().any(|toast| toast.message == said));
+        }
+        assert!(app.call.is_none() && app.dialog.is_none());
+
+        // A person's call to it says where to answer, and shows no call.
+        let mut ringing = crate::calls::CallUpdate::placing(1, chat, false);
+        ringing.direction = crate::model::CallDirection::Incoming;
+        ringing.phase = crate::calls::CallPhase::Incoming;
+        app.handle_phone_only_call(ringing);
+        assert!(app.call.is_none());
+        assert!(app.toasts.iter().any(|toast| {
+            toast
+                .message
+                .ends_with("is calling you. Answer on your phone.")
+        }),);
+    }
+
     /// A text sent from the window goes to the server and comes back as
     /// the server's broadcast, into the open conversation.
     #[test]

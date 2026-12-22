@@ -9135,7 +9135,9 @@ impl App {
             }
             Action::OpenUrl(url) => {
                 if let Some((token, video)) = crate::safety::call_link(&url) {
-                    if crate::calls::group_calls_enabled() {
+                    if !self.calls_here() {
+                        self.say_calls_on_phone();
+                    } else if crate::calls::group_calls_enabled() {
                         self.dialog = Some(Dialog::ConfirmJoinCallLink { token, video });
                     } else {
                         self.toast(crate::i18n::gettext(

@@ -441,7 +441,9 @@ fn list_header_buttons(app: &App, ctx: &egui::Context) -> Vec<HeaderButton> {
     if app.page == Page::Updates {
         return vec![HeaderButton::NewStatus];
     }
-    if (calls && app.new_call) || (!calls && (app.show_starred || app.show_all_unread)) {
+    if (calls && (app.new_call || !app.calls_here()))
+        || (!calls && (app.show_starred || app.show_all_unread))
+    {
         return Vec::new();
     }
     header_buttons(ctx, calls)

@@ -68,6 +68,18 @@ impl App {
                 .is_some_and(|call| call.chat == id && call.phase.is_live())
     }
 
+    /// Whether the account on screen takes and places calls in this window. One on a server does
+    /// not yet (`calls::REMOTE_CALLS_ENABLED`).
+    pub fn calls_here(&self) -> bool {
+        !self.backend.is_remote() || crate::calls::remote_calls_enabled()
+    }
+
+    /// Says that the account's calls are the phone's, in place of placing or joining one.
+    pub(super) fn say_calls_on_phone(&mut self) {
+        let text = crate::util::words(self.locale, crate::util::Words::CallsOnPhone);
+        self.toast(text);
+    }
+
     /// Runs `f` with the call's account as the active one, so names and
     /// pictures come from the account the call is on.
     fn with_call_account<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
@@ -379,6 +391,10 @@ impl App {
     /// and the worker's updates move it on once its offer is out. A group's
     /// chat starts a call in the group, drawn as a group call from the start.
     fn place_call(&mut self, chat: ChatId, video: bool) {
+        if !self.calls_here() {
+            self.say_calls_on_phone();
+            return;
+        }
         if self.blocklist.contains(&chat) {
             self.toast_error(crate::i18n::gettext(
                 self.locale,
@@ -407,6 +423,10 @@ impl App {
     /// Joins a call link from a message: drawn as connecting in this same
     /// frame, as a placed call is, while the worker asks to be let in.
     pub(super) fn join_call_link(&mut self, token: String, video: bool) {
+        if !self.calls_here() {
+            self.say_calls_on_phone();
+            return;
+        }
         if self.call_live() {
             self.toast_error(crate::i18n::gettext(
                 self.locale,
@@ -630,6 +650,10 @@ impl App {
             )
             .replace("{caller}", &caller)
             .replace("{group}", &self.chat_title_of(&update.chat))
+        } else if update.group.is_none() {
+            // A person's call, which a server leaves to the phone.
+            crate::util::words(self.locale, crate::util::Words::AnswerOnPhone)
+                .replace("{caller}", &caller)
         } else {
             // A call among several people with no group behind it.
             crate::i18n::gettext(
