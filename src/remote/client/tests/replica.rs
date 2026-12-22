@@ -10,7 +10,7 @@ use crate::archive::replica::Replica;
 use crate::archive::replicated::assert_same_tables;
 use crate::remote::replica::ReplicaKeys;
 
-const ARCHIVE_KEY: [u8; 32] = [7; 32];
+pub(super) const ARCHIVE_KEY: [u8; 32] = [7; 32];
 
 /// Recording workers whose archives' changes are captured, as the real
 /// engine's are; the test opens and writes the archive itself.
@@ -37,21 +37,21 @@ impl Engine for Capturing {
     }
 }
 
-fn capturing_server() -> Server {
+pub(super) fn capturing_server() -> Server {
     let fake = Arc::new(Fake::default());
     let engine = Arc::new(Capturing { fake: fake.clone() });
     Server::start_engine(&["1"], HubConfig::default(), engine, fake)
 }
 
 /// Account 1's archive on the server, its changes captured.
-fn server_archive(server: &Server) -> Archive {
+pub(super) fn server_archive(server: &Server) -> Archive {
     let path = server_dirs(server, "1").archive_db();
     let archive = Archive::open_encrypted_for_test(&path, &ARCHIVE_KEY).unwrap();
     assert!(archive.capture_if_enabled(&path));
     archive
 }
 
-fn last_change(server: &Server) -> u64 {
+pub(super) fn last_change(server: &Server) -> u64 {
     crate::archive::capture::clock(&server_dirs(server, "1").archive_db())
         .and_then(|clock| clock.last())
         .unwrap()
@@ -59,7 +59,7 @@ fn last_change(server: &Server) -> u64 {
 
 /// One turn of the worker: `count` messages from `first` on, each with a
 /// raw protobuf of `raw` bytes.
-fn turn(archive: &Archive, first: usize, count: usize, raw: usize) {
+pub(super) fn turn(archive: &Archive, first: usize, count: usize, raw: usize) {
     archive.begin_batch().unwrap();
     archive.ensure_chat(CHAT, "Fixture").unwrap();
     for n in first..first + count {
@@ -74,7 +74,11 @@ fn turn(archive: &Archive, first: usize, count: usize, raw: usize) {
 
 /// A connected desktop with account 1 of `server` that keeps a replica
 /// under `keys`, its folders in `root`.
-fn replica_desktop(server: &Server, root: &Path, keys: &ReplicaKeys) -> (RemoteLink, Backend) {
+pub(super) fn replica_desktop(
+    server: &Server,
+    root: &Path,
+    keys: &ReplicaKeys,
+) -> (RemoteLink, Backend) {
     let link = RemoteLink::connect(server.config());
     let mut remote = account("1", root);
     remote.replica = Some(keys.clone());
@@ -83,7 +87,7 @@ fn replica_desktop(server: &Server, root: &Path, keys: &ReplicaKeys) -> (RemoteL
     (link, backend)
 }
 
-fn replica_path(root: &Path) -> PathBuf {
+pub(super) fn replica_path(root: &Path) -> PathBuf {
     crate::remote::replica::path(&account("1", root).dirs)
 }
 
@@ -96,12 +100,12 @@ fn replica(root: &Path, keys: &ReplicaKeys) -> Option<Replica> {
     Replica::open(&path, &*keys.key(&path).ok()?).ok().flatten()
 }
 
-fn applied(root: &Path, keys: &ReplicaKeys) -> u64 {
+pub(super) fn applied(root: &Path, keys: &ReplicaKeys) -> u64 {
     replica(root, keys).map_or(0, |replica| replica.applied())
 }
 
 #[track_caller]
-fn wait_for_change(root: &Path, keys: &ReplicaKeys, seq: u64) {
+pub(super) fn wait_for_change(root: &Path, keys: &ReplicaKeys, seq: u64) {
     wait_until("the replica reaches the change", || {
         applied(root, keys) >= seq
     });
@@ -114,7 +118,7 @@ fn assert_same(archive: &Archive, root: &Path, keys: &ReplicaKeys) {
 }
 
 #[cfg(unix)]
-fn file_id(path: &Path) -> u64 {
+pub(super) fn file_id(path: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(path).unwrap().ino()
 }

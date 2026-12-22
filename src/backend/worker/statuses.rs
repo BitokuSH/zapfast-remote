@@ -111,12 +111,12 @@ impl Worker {
     /// Reads the live statuses from the archive and hands them to the
     /// Updates page. Statuses older than their 24 hours are forgotten first.
     pub(super) fn emit_statuses(&mut self) {
-        let before = crate::util::now() - STATUS_LIFE_SECS;
-        if let Err(error) = self.archive.prune_statuses(before) {
+        let now = crate::util::now();
+        if let Err(error) = self.archive.prune_statuses(now - STATUS_LIFE_SECS) {
             log::warn!("could not prune old statuses: {error}");
         }
-        let statuses = self.archive.statuses().unwrap_or_default();
-        self.emit(Event::Statuses(statuses));
+        let event = crate::backend::queries::statuses(&self.archive, now);
+        self.emit(event);
     }
 
     /// Files one incoming (or phone-sent) status post.

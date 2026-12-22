@@ -18,6 +18,7 @@ use crate::paths::AccountDirs;
 
 pub(crate) mod media_files;
 pub(crate) mod picture_edit;
+pub mod queries;
 
 // Re-exported so the picker can detect pasted Signal pack links.
 #[cfg(feature = "engine")]
@@ -333,6 +334,10 @@ pub enum Command {
         chat: ChatId,
         before: Option<PageKey>,
     },
+    /// What opening a chat asks of WhatsApp, apart from its page: a group's
+    /// details again and a person's presence. `LoadChat` does it itself; a
+    /// remote account's window sends it when its replica answers the page.
+    ChatOpened(ChatId),
     /// Asks for one chat's active pins, for the line under its header.
     LoadPins(ChatId),
     /// Requests messages before the archive's earliest message. `explicit`

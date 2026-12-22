@@ -20,12 +20,14 @@ How the classes were decided:
   Commands the worker sends itself today after a local step
   (`SetProfilePicture` after its picker) are Actions: remotely the client does
   the local step and sends them.
-- **Query**: answered from the archive alone. Two queries also start network
-  work, which splits off cleanly into an action the remote client sends beside
-  the query: `LoadChat` (group metadata refresh, presence subscription for a
-  direct chat) and `RecentStickers` (download of the missing recent stickers).
-  `LoadStatuses` prunes expired statuses before reading; the server keeps
-  pruning on its own and the replica filters by time.
+- **Query**: answered from the archive alone, by a desktop's replica once it
+  has one (Phase 5 step 5.5). `LoadChat` also starts network work, which
+  splits off into the action `ChatOpened` (group metadata refresh, presence
+  subscription for a direct chat) that the remote client sends beside the
+  query. `LoadStatuses` prunes expired statuses before reading; the server
+  keeps pruning on its own and the replica filters by time. Step 5.5 made
+  Actions of the queries that need the server's engine, files or runtime
+  state (`ForwardLimit`, `WatchReceipts`, `RecentStickers`, `ReplayState`).
 - **Local**: stays in the client: pickers, the clipboard, local files and
   caches, devices, local settings, the app's own updates. Their results, today
   sent by the worker to itself, are Internal: the remote client runs them in
@@ -41,11 +43,11 @@ How the classes were decided:
 
 | Class | Count |
 | --- | --- |
-| Command Action | 86 |
-| Command Query | 14 |
+| Command Action | 91 |
+| Command Query | 10 |
 | Command Local | 52 |
 | Command Internal | 79 |
-| Commands | 231 |
+| Commands | 232 |
 | Event Broadcast | 43 |
 | Event Reply | 33 |
 | Event Local | 25 |
@@ -141,7 +143,7 @@ How the classes were decided:
 | `Unlink` | Action | Unlinks the server's device from the phone. |  |
 | `RemoveAccount` | Action | Unlinks the account and deletes its folders on the server. | remove account |
 | `Reconnect` | Action | Reconnects the server's WhatsApp link. |  |
-| `LoadChat` | Query | A page from the archive; its group-info refresh and presence subscription split off as an action. |  |
+| `LoadChat` | Query | A page from the archive; its group-info refresh and presence subscription split off as ChatOpened. |  |
 | `LoadUntil` | Query | Reads a range of the archive. |  |
 | `LoadPins` | Query | Reads the chat's pins. |  |
 | `LoadChatMedia` | Query | Reads the chat's photos and videos. |  |
@@ -150,12 +152,13 @@ How the classes were decided:
 | `SearchChatMessages` | Query | Searches one chat in the archive. |  |
 | `LoadStarred` | Query | Reads the starred list. |  |
 | `LoadCallLog` | Query | Reads the call entries. |  |
-| `LoadStatuses` | Query | Reads the statuses; expiry pruning stays on the server. |  |
-| `ForwardLimit` | Query | Reads the archived raw messages' forward counts. |  |
-| `WatchReceipts` | Query | Per client: it rereads the receipts after each change it applies. |  |
+| `LoadStatuses` | Query | Reads the statuses still inside their 24 hours; expiry pruning stays on the server. |  |
+| `ChatOpened` | Action | Opening a chat asks WhatsApp for a group's details and a person's presence; the replica answers the page. |  |
+| `ForwardLimit` | Action | The forwarding score is in the raw protobuf, which only the engine decodes. |  |
+| `WatchReceipts` | Action | Per connection: the server pushes the followed message's receipts as they change. |  |
 | `WatchReceiptsOf` | Internal | The server hub's union of its desktops' WatchReceipts; never from a window. |  |
-| `RecentStickers` | Query | Reads the picker's stickers; the download of missing ones splits off as an action. |  |
-| `ReplayState` | Query | The account's startup state for a window that attaches; from the replica once it exists. |  |
+| `RecentStickers` | Action | The picker's stickers are files on the server, fetched and downloaded there. |  |
+| `ReplayState` | Action | The account's startup state includes the server's runtime state (link, sync, calls), asked once per connection. |  |
 | `PickFiles` | Local | File picker. |  |
 | `PickStatusImage` | Local | File picker. |  |
 | `PickProfilePicture` | Local | File picker; the client then sends SetProfilePicture. |  |

@@ -34,10 +34,10 @@ ZAPFAST_BLESS_COVERAGE=1 cargo test --release --locked --lib remote::coverage
 
 | Coverage | Actions |
 | --- | --- |
-| End to end | 17 |
-| Round trip only | 57 |
+| End to end | 20 |
+| Round trip only | 59 |
 | Known gap | 12 |
-| All | 86 |
+| All | 91 |
 
 ### Actions
 
@@ -66,7 +66,7 @@ ZAPFAST_BLESS_COVERAGE=1 cargo test --release --locked --lib remote::coverage
 | `DownloadMotion` | Round trip only | Converted to a request and back with the client's and the server's files. |
 | `FetchStatusMedia` | Known gap | Not intercepted on the client: a status video is fetched as a blob only once the server has it (step 3.4). |
 | `FetchAvatar` | Round trip only | Converted to a request and back with the client's and the server's files. |
-| `FetchOlder` | End to end | `client/tests.rs` |
+| `FetchOlder` | End to end | `client/tests.rs`, `client/tests/queries.rs` |
 | `ReloadHistory` | Round trip only | Converted to a request and back with the client's and the server's files. |
 | `SetHistoryPrefetch` | Round trip only | Converted to a request and back with the client's and the server's files. |
 | `EnsureChat` | Round trip only | Converted to a request and back with the client's and the server's files. |
@@ -129,6 +129,11 @@ ZAPFAST_BLESS_COVERAGE=1 cargo test --release --locked --lib remote::coverage
 | `Unlink` | Round trip only | Converted to a request and back with the client's and the server's files. |
 | `RemoveAccount` | End to end | `client/tests.rs` |
 | `Reconnect` | Round trip only | Converted to a request and back with the client's and the server's files. |
+| `ChatOpened` | End to end | `client/tests/queries.rs` |
+| `ForwardLimit` | Round trip only | Converted to a request and back with the client's and the server's files. |
+| `WatchReceipts` | End to end | `client/tests.rs` |
+| `RecentStickers` | Round trip only | Converted to a request and back with the client's and the server's files. |
+| `ReplayState` | End to end | `client/tests.rs` |
 
 ### Local commands a server account does not run yet
 

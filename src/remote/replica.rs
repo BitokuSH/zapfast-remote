@@ -16,7 +16,20 @@
 //! The replica is written on a thread of its own per account
 //! ([`ReplicaThread`]), so a large change or an install never holds up the
 //! connection; the connection hands it [`Job`]s and hears back [`Done`].
-//! Logs carry counts and sizes only, never a key.
+//!
+//! The same thread answers the window's queries from the replica (step 5.5,
+//! `backend::queries`), on the replica's one connection: no other
+//! connection ever has the file open, so an install, which needs the file
+//! to itself to leave write-ahead logging, is never refused for a reader,
+//! and a query asked while a change applies or a snapshot installs waits
+//! for it and is answered from the result, never fails. Queries and changes
+//! are answered in the order they were handed over, so an answer and the
+//! notices of the changes after it reach the window in that order too. Of
+//! several searches waiting, only the newest is answered, as the worker
+//! does. A replica gone (an install that failed and left none) hands the
+//! query back for the server to answer.
+//!
+//! Logs carry counts and sizes only, never a key, a row or a search.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -188,6 +201,23 @@ impl std::fmt::Debug for Downloaded {
     }
 }
 
+/// A query for the replica to answer, in the window's language.
+pub struct Query {
+    pub command: crate::backend::Command,
+    pub locale: crate::i18n::Locale,
+}
+
+impl std::fmt::Debug for Query {
+    // A query carries chats, ids and search terms: named, never printed.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Query({})",
+            crate::remote::classify::command_name(&self.command)
+        )
+    }
+}
+
 /// What the replica's thread is asked to do.
 #[derive(Debug)]
 pub enum Job {
@@ -195,6 +225,8 @@ pub enum Job {
     Apply(Vec<Change>),
     /// Make the snapshot the replica.
     Install(Downloaded),
+    /// Answer a query of the window's.
+    Query(Box<Query>),
 }
 
 /// Where the replica stands: the change it reflects and its schema epoch.
@@ -202,7 +234,15 @@ pub enum Job {
 pub struct Position {
     pub applied: u64,
     pub epoch: String,
+    /// Whether it may answer the window's queries: the server's worker has
+    /// confirmed which chats are locked (`chat_privacy_ready_v1`). Until
+    /// then the server withholds private content, and answers the queries
+    /// itself.
+    pub answers: bool,
 }
+
+/// The archive's mark of a confirmed lock state, which the worker writes.
+const PRIVACY_READY: &str = "chat_privacy_ready_v1";
 
 /// Why a change was not applied, as the connection acts on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,6 +274,11 @@ pub enum Done {
     Installed(Position),
     /// The snapshot was not installed; the replica is as it was.
     InstallFailed(Option<Position>),
+    /// A query's answer: the events the worker would emit, in order, with
+    /// no paths in them (the connection fills in this computer's files).
+    Answered(Vec<crate::backend::Event>),
+    /// A query the replica could not answer; the server answers it.
+    Unanswered(Box<Query>),
 }
 
 /// The thread that owns one account's replica. Dropping it ends the thread
@@ -284,6 +329,34 @@ fn position(replica: &Replica) -> Position {
     Position {
         applied: replica.applied(),
         epoch: replica.epoch().to_owned(),
+        answers: replica
+            .archive()
+            .meta(PRIVACY_READY)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("complete"),
+    }
+}
+
+/// Whether `job` is a search, which a newer search replaces.
+fn is_search(job: &Job) -> bool {
+    matches!(job, Job::Query(query) if matches!(query.command, crate::backend::Command::SearchMessages { .. }))
+}
+
+/// Answers `query` from `replica`, or hands it back when there is none.
+fn answer(replica: Option<&Replica>, query: Box<Query>) -> Done {
+    let Some(replica) = replica else {
+        return Done::Unanswered(query);
+    };
+    let Query { command, locale } = *query;
+    let lens = crate::backend::queries::ArchiveLens::load(replica.archive(), locale);
+    match crate::backend::queries::answer(replica.archive(), &lens, command) {
+        Ok(events) => Done::Answered(events),
+        Err(command) => Done::Unanswered(Box::new(Query {
+            command: *command,
+            locale,
+        })),
     }
 }
 
@@ -323,8 +396,17 @@ fn run(
         log::info!("replica: opened at change {}", replica.applied());
     }
     done(Done::Opened(replica.as_ref().map(position)));
-    while let Ok(job) = jobs.recv() {
+    let mut waiting: std::collections::VecDeque<Job> = std::collections::VecDeque::new();
+    while let Some(job) = waiting.pop_front().or_else(|| jobs.recv().ok()) {
+        if is_search(&job) {
+            // A search waits behind nothing newer of its own kind.
+            waiting.extend(jobs.try_iter());
+            if waiting.iter().any(is_search) {
+                continue;
+            }
+        }
         match job {
+            Job::Query(query) => done(answer(replica.as_ref(), query)),
             Job::Apply(changes) => {
                 let Some(open) = replica.as_mut() else {
                     done(Done::ApplyFailed {
@@ -423,5 +505,57 @@ mod tests {
         let again = keys.key(&first).unwrap();
         assert_ne!(*again, *key);
         assert!(!first.exists(), "a replica without its key is deleted");
+    }
+
+    /// Searches waiting behind one another are answered once, for the
+    /// newest; other queries are each answered, in order. Without a replica
+    /// each comes back for the server to answer.
+    #[test]
+    fn of_searches_waiting_only_the_newest_is_answered() {
+        use crate::backend::Command;
+        let root = crate::archive::replicated::scratch();
+        let path = root.path().join("accounts/1/replica.db");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (jobs, inbox) = std::sync::mpsc::channel();
+        let query = |command| {
+            Job::Query(Box::new(Query {
+                command,
+                locale: crate::i18n::Locale::default(),
+            }))
+        };
+        for command in [
+            Command::SearchMessages {
+                query: "first".into(),
+            },
+            Command::LoadStarred,
+            Command::SearchMessages {
+                query: "second".into(),
+            },
+            Command::SearchMessages {
+                query: "third".into(),
+            },
+            Command::LoadCallLog,
+        ] {
+            jobs.send(query(command)).unwrap();
+        }
+        drop(jobs);
+        let results = std::sync::Mutex::new(Vec::new());
+        run(path, ReplicaKeys::memory(), inbox, |done| {
+            results.lock().unwrap().push(done)
+        });
+        let asked: Vec<String> = results
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .filter_map(|done| match done {
+                Done::Opened(None) => None,
+                Done::Unanswered(query) => Some(match query.command {
+                    Command::SearchMessages { query } => query,
+                    other => crate::remote::classify::command_name(&other).to_owned(),
+                }),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(asked, ["LoadStarred", "third", "LoadCallLog"]);
     }
 }

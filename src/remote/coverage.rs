@@ -4,7 +4,8 @@
 //!
 //! The list is built from the code, so it cannot drift: an Action named in
 //! a test that drives `Backend::remote` against the hub (`client/tests.rs`,
-//! `client/tests/desktops.rs`, the demo's server account) is covered end to
+//! `client/tests/desktops.rs`, `client/tests/queries.rs`, the demo's server
+//! account) is covered end to
 //! end; every Action is round-tripped through the wire by
 //! `convert::tests::every_action_and_query_from_the_demo_survives_the_wire`
 //! (checked here from its sample list); [`GAPS`] names the ones a server
@@ -30,6 +31,10 @@ const END_TO_END: &[(&str, &str)] = &[
     (
         "client/tests/desktops.rs",
         include_str!("client/tests/desktops.rs"),
+    ),
+    (
+        "client/tests/queries.rs",
+        include_str!("client/tests/queries.rs"),
     ),
     ("demo/remote.rs", include_str!("../demo/remote.rs")),
 ];

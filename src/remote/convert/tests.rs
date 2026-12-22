@@ -1473,6 +1473,7 @@ fn sample_commands(demo: &Demo, paths: &CommandFiles) -> Vec<Command> {
             chat: chat.clone(),
             before: Some((1_700_000_000, message.clone())),
         },
+        Command::ChatOpened(chat.clone()),
         Command::LoadUntil {
             chat: chat.clone(),
             id: message.clone(),

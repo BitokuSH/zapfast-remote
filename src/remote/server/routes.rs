@@ -229,7 +229,10 @@ impl Routes {
                         0,
                     ));
                 }
-                QueryBody::ForwardLimit {
+                _ => {}
+            },
+            RequestBody::Action(action) => match action {
+                Action::ForwardLimit {
                     from_chat,
                     messages,
                 } => {
@@ -237,12 +240,9 @@ impl Routes {
                     values.extend(messages.iter().map(String::as_str));
                     keys.push((fields(Family::ForwardLimit, &values), None, 0));
                 }
-                QueryBody::ReplayState => {
+                Action::ReplayState => {
                     keys.push((fields(Family::State, &[]), None, 0));
                 }
-                _ => {}
-            },
-            RequestBody::Action(action) => match action {
                 Action::SendText { chat, text, .. } => {
                     keys.push((refused(chat, &format!("text{SEP}{text}")), None, 0));
                 }
@@ -765,8 +765,7 @@ mod tests {
     #[test]
     fn receipts_leave_nothing_waiting_and_are_not_routed_here() {
         let mut routes = Routes::default();
-        let mut watch =
-            RequestBody::Query(QueryBody::WatchReceipts(Some(("c".into(), "m".into()))));
+        let mut watch = RequestBody::Action(Action::WatchReceipts(Some(("c".into(), "m".into()))));
         routes.expect(&account(), route(1, 1), &mut watch, Instant::now());
         assert_eq!(routes.waiting(), 0);
         let mut receipts = ReplyBody::Receipts(Default::default());

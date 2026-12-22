@@ -106,9 +106,11 @@ pub struct Expected<'a> {
     pub epoch: &'a str,
 }
 
-/// A replica, open.
+/// A replica, open. Its rows are read as an [`Archive`](super::Archive)'s
+/// ([`Replica::archive`]), on the replica's own connection, so a reader
+/// never holds the file while an install replaces it.
 pub struct Replica {
-    connection: Connection,
+    archive: super::Archive,
     path: PathBuf,
     applied: u64,
     epoch: String,
@@ -217,8 +219,16 @@ impl Replica {
             schema_epoch(&connection)? == epoch,
             "the replica's schema is not the one it records"
         );
+        // Searches fold text with the archive's own SQL function, which
+        // each connection registers; it writes nothing.
+        super::register_search_key(&connection)?;
         Ok(Some(Self {
-            connection,
+            // Opened as it is: no migration or fixup, as the module says.
+            archive: super::Archive {
+                #[cfg(feature = "server")]
+                capture: std::cell::RefCell::new(None),
+                connection,
+            },
             path: path.to_owned(),
             applied,
             epoch,
@@ -235,6 +245,12 @@ impl Replica {
         &self.epoch
     }
 
+    /// The replica's rows, to read. Nothing may write through it: every
+    /// change comes from the server through [`Replica::apply`].
+    pub fn archive(&self) -> &super::Archive {
+        &self.archive
+    }
+
     /// Applies change `seq`, captured under `epoch`, in one transaction
     /// that also records it. On any error nothing changed.
     pub fn apply(&mut self, seq: u64, epoch: &str, changeset: &[u8]) -> Result<(), ApplyError> {
@@ -248,7 +264,7 @@ impl Replica {
             return Err(ApplyError::Epoch);
         }
         let diverged = Arc::new(AtomicBool::new(false));
-        let transaction = self.connection.transaction()?;
+        let transaction = self.archive.connection.transaction()?;
         let flag = diverged.clone();
         let mut input: &[u8] = changeset;
         let applied = transaction.apply_strm(
@@ -446,13 +462,12 @@ impl Replica {
     /// Closes the replica so its file can be replaced: everything in its
     /// write-ahead log is written into it and the log is removed.
     fn close_for_replace(self) -> Result<()> {
-        self.connection
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        let connection = self.archive.connection;
+        connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         let mode: String =
-            self.connection
-                .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))?;
+            connection.query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))?;
         ensure!(mode == "delete", "the replica is in use elsewhere");
-        self.connection
+        connection
             .close()
             .map_err(|(_, error)| error)
             .context("the replica could not be closed")
@@ -462,7 +477,7 @@ impl Replica {
     /// archive in tests.
     #[cfg(all(test, feature = "server"))]
     pub(crate) fn connection_for_test(&self) -> &Connection {
-        &self.connection
+        &self.archive.connection
     }
 }
 

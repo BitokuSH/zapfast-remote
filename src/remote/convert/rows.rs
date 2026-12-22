@@ -287,3 +287,75 @@ impl RowVisitor for Fill<'_, '_> {
         }
     }
 }
+
+/// The client side of an answer its replica gave (step 5.5): the replica's
+/// rows name no files, so each file is this computer's copy of the row's
+/// blob when the cache has one. A file the server is known to hold (`held`,
+/// what earlier rows and downloads said) and the cache lacks is listed in
+/// the wiring, to fetch as a server's reply would have it fetched.
+#[cfg(feature = "remote")]
+pub(crate) fn fill_local(
+    event: &mut Event,
+    files: &ClientFiles<'_>,
+    held: &dyn Fn(&BlobRef) -> bool,
+) -> Vec<Wiring> {
+    visit(
+        event,
+        &mut Mark {
+            account: files.account,
+            held,
+        },
+    );
+    let mut wiring = Vec::new();
+    visit(
+        event,
+        &mut Fill {
+            files,
+            wiring: &mut wiring,
+        },
+    );
+    wiring
+}
+
+/// Marks each file a row names as the server's when `held` knows it is,
+/// and as no file otherwise, as a server's reply would carry it.
+#[cfg(feature = "remote")]
+struct Mark<'f> {
+    account: &'f RemoteAccountId,
+    held: &'f dyn Fn(&BlobRef) -> bool,
+}
+
+#[cfg(feature = "remote")]
+impl Mark<'_> {
+    fn mark(&self, path: &mut Option<PathBuf>, blob: Option<BlobRef>) {
+        *path = blob
+            .filter(|blob| (self.held)(blob))
+            .map(|_| PathBuf::new());
+    }
+}
+
+#[cfg(feature = "remote")]
+impl RowVisitor for Mark<'_> {
+    fn message(&mut self, message: &mut Message) {
+        let (chat, id) = (message.chat.clone(), message.id.clone());
+        for (kind, path) in content_files(&mut message.content) {
+            let blob = kind.map(|kind| message_blob(self.account, &chat, &id, kind));
+            self.mark(path, blob);
+        }
+    }
+
+    fn chat(&mut self, _: &mut Chat) {}
+
+    fn status(&mut self, status: &mut StatusUpdate) {
+        let (sender, id) = (status.sender.clone(), status.id.clone());
+        for (kind, path) in content_files(&mut status.content) {
+            let blob = kind.map(|kind| status_blob(self.account, &sender, &id, kind));
+            self.mark(path, blob);
+        }
+    }
+
+    fn media_item(&mut self, chat: &ChatId, item: &mut MediaItem) {
+        let blob = item_blob(self.account, chat, item);
+        self.mark(&mut item.path, Some(blob));
+    }
+}

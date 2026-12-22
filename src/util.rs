@@ -1377,6 +1377,13 @@ pub enum Words {
     UnlinkRemoteButton,
     /// An account not linked to a phone.
     NotLinked,
+    /// A chat's archive could not be read; `{error}` says why. Said by
+    /// whichever answers the window's queries (`backend::queries`).
+    CouldNotReadChat,
+    /// A search of the archive failed; `{error}` says why.
+    CouldNotSearch,
+    /// The history toward a message not in the archive.
+    MessageNotStored,
     /// Cancel, in a dialog.
     Cancel,
 }
@@ -1527,6 +1534,9 @@ pub fn words(locale: Locale, words: Words) -> String {
         ),
         Words::UnlinkRemoteButton => gettext(locale, "Unlink"),
         Words::NotLinked => gettext(locale, "Not linked"),
+        Words::CouldNotReadChat => gettext(locale, "Could not read the chat: {error}"),
+        Words::CouldNotSearch => gettext(locale, "Could not search: {error}"),
+        Words::MessageNotStored => gettext(locale, "This message is not stored on this computer"),
         Words::Cancel => gettext(locale, "Cancel"),
     }
     .into_owned()

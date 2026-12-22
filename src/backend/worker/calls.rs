@@ -1371,9 +1371,8 @@ impl Worker {
 
     /// Hands the Calls page this account's calls.
     pub(super) fn emit_call_log(&mut self) {
-        match self.archive.call_log(crate::archive::CALL_LOG_LIMIT) {
-            Ok(entries) => self.emit(Event::CallLog(entries)),
-            Err(error) => log::warn!("[CALL] the call log could not be read: {error}"),
+        if let Some(event) = crate::backend::queries::call_log(&self.archive) {
+            self.emit(event);
         }
     }
 }

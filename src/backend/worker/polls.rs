@@ -350,57 +350,8 @@ impl Worker {
         state.refreshing = pending && !state.history_complete;
         state.refresh_failed = waiting && !state.history_complete;
         state.refresh_needed = !tried && !state.history_complete;
-        state.counts = vec![0; options.len()];
-        state.selected.clear();
-        state.voters = 0;
-        state.votes.clear();
-        let mut latest = HashMap::new();
-        for vote in self
-            .archive
-            .poll_votes(&row.chat, &row.id)
-            .unwrap_or_default()
-        {
-            let voter = if vote.from_me {
-                self.me()
-            } else {
-                self.canonical_str(&vote.voter)
-            };
-            latest.insert(voter, vote);
-        }
-        for (voter, vote) in latest {
-            let Some(choices) = vote.choices else {
-                continue;
-            };
-            if vote.from_me || self.is_me(&vote.voter) {
-                state.selected = choices.clone();
-            }
-            if !choices.is_empty() {
-                state.voters += 1;
-                if !state.hide_voter_names {
-                    state.votes.push(crate::model::PollVoter {
-                        name: if vote.from_me || self.is_me(&vote.voter) {
-                            "You".into()
-                        } else {
-                            self.name_for(&voter).unwrap_or_else(|| {
-                                crate::util::phone(voter.split('@').next().unwrap_or(&voter))
-                            })
-                        },
-                        id: voter,
-                        from_me: vote.from_me || self.is_me(&vote.voter),
-                        timestamp: vote.at / 1000,
-                        choices: choices.clone(),
-                    });
-                }
-            }
-            for index in choices {
-                if let Some(count) = state.counts.get_mut(index) {
-                    *count += 1;
-                }
-            }
-        }
-        state
-            .votes
-            .sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| a.id.cmp(&b.id)));
+        let voters = !state.hide_voter_names;
+        crate::backend::queries::count_votes(&self.archive, self, row, voters);
     }
 
     pub(super) fn create_poll(&mut self, chat: ChatId, draft: PollDraft) {

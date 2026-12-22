@@ -46,7 +46,7 @@ fn mib(bytes: u64) -> f64 {
 }
 
 /// A server's worker whose archive at `path` captures its changes.
-fn server_worker(path: &Path) -> (Worker, std::sync::mpsc::Receiver<Event>, impl Sized) {
+pub(super) fn server_worker(path: &Path) -> (Worker, std::sync::mpsc::Receiver<Event>, impl Sized) {
     let (mut worker, events, commands, wa) = super::receipt_tests::worker();
     worker.archive = Archive::open_encrypted_for_test(path, &SERVER_KEY).unwrap();
     worker.archive.start_capture_for_test();
@@ -101,7 +101,7 @@ fn catch_up(worker: &Worker, prefix: &str, count: usize, chats: usize) -> Vec<Ru
         .collect()
 }
 
-fn history(
+pub(super) fn history(
     worker: &mut Worker,
     events: &std::sync::mpsc::Receiver<Event>,
     chunks: Vec<ParsedHistory>,
@@ -115,7 +115,7 @@ fn history(
 }
 
 /// A desktop's replica of the archive at `archive`.
-struct Desktop {
+pub(super) struct Desktop {
     archive: PathBuf,
     replica_path: PathBuf,
     feed: Feed,
@@ -132,7 +132,7 @@ struct Carried {
 }
 
 impl Desktop {
-    fn new(folder: &Path, archive: &Path) -> Self {
+    pub(super) fn new(folder: &Path, archive: &Path) -> Self {
         let replica_path = folder.join("desktop/replica.db");
         std::fs::create_dir_all(replica_path.parent().unwrap()).unwrap();
         Self {
@@ -144,7 +144,7 @@ impl Desktop {
     }
 
     /// Takes a snapshot; the bytes its blob chunks take on the wire.
-    fn snapshot(&mut self) -> u64 {
+    pub(super) fn snapshot(&mut self) -> u64 {
         let staging = self.archive.with_file_name("1.snapshot");
         let made = feed::snapshot(&self.archive, &SERVER_KEY, &staging, &TRANSPORT).unwrap();
         let file = std::fs::read(&staging).unwrap();
@@ -214,6 +214,11 @@ impl Desktop {
                 }
             }
         }
+    }
+
+    /// The replica, once a snapshot is installed.
+    pub(super) fn replica(&self) -> &Replica {
+        self.replica.as_ref().expect("a snapshot first")
     }
 
     #[track_caller]

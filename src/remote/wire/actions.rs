@@ -399,6 +399,22 @@ wire_enum! {
         /// computer only is the client's own step and never crosses.
         RemoveAccount,
         Reconnect,
+
+        // Reads that need the server (step 5.5): its engine, files or
+        // runtime state.
+        /// A chat was opened and its page read from the replica: the server
+        /// asks WhatsApp for a group's details and a person's presence.
+        ChatOpened(ChatId),
+        ForwardLimit {
+            from_chat: ChatId,
+            messages: Vec<String>,
+        },
+        /// The chat and message to follow, or `None` to stop. Per connection.
+        WatchReceipts(Option<(ChatId, String)>),
+        RecentStickers,
+        /// The account's state as a window attaching needs it; answered by
+        /// `ReplyBody::StateReplay` to this connection only.
+        ReplayState,
     }
 }
 
@@ -410,8 +426,9 @@ impl Action {
 }
 
 wire_enum! {
-    /// A read of the archive. Until the replica exists (Phase 5) the server
-    /// answers it; then it stops crossing the wire.
+    /// A read of the archive. The server answers it only until the asking
+    /// desktop's replica is ready (step 5.5); from then on the replica does
+    /// and it no longer crosses the wire.
     #[derive(Clone, Debug, Serialize, Deserialize)]
     pub enum QueryBody {
         LoadChat {
@@ -444,15 +461,5 @@ wire_enum! {
         LoadStarred,
         LoadCallLog,
         LoadStatuses,
-        ForwardLimit {
-            from_chat: ChatId,
-            messages: Vec<String>,
-        },
-        /// The chat and message to follow, or `None` to stop. Per connection.
-        WatchReceipts(Option<(ChatId, String)>),
-        RecentStickers,
-        /// The account's state as a window attaching needs it; answered by
-        /// `ReplyBody::StateReplay` to this connection only.
-        ReplayState,
     }
 }

@@ -22,6 +22,7 @@ use crate::remote::server::{
 };
 
 mod desktops;
+mod queries;
 mod replica;
 
 /// How long a test waits for something that must happen.

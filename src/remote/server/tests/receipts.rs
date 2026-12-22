@@ -6,12 +6,12 @@
 
 use super::*;
 use crate::model::{MessageReceipts, Recipient};
-use crate::remote::wire::{QueryBody, Unrequested};
+use crate::remote::wire::Unrequested;
 
 const GROUP: &str = "fixture-group@g.us";
 
 fn watch(message: Option<&str>) -> RequestBody {
-    RequestBody::Query(QueryBody::WatchReceipts(
+    RequestBody::Action(Action::WatchReceipts(
         message.map(|message| (GROUP.into(), message.into())),
     ))
 }

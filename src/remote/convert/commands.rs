@@ -571,13 +571,14 @@ fn to_wire(
         Command::ForwardLimit {
             from_chat,
             messages,
-        } => Q(QueryBody::ForwardLimit {
+        } => A(Action::ForwardLimit {
             from_chat,
             messages,
         }),
-        Command::WatchReceipts(target) => Q(QueryBody::WatchReceipts(target)),
-        Command::RecentStickers => Q(QueryBody::RecentStickers),
-        Command::ReplayState => Q(QueryBody::ReplayState),
+        Command::WatchReceipts(target) => A(Action::WatchReceipts(target)),
+        Command::RecentStickers => A(Action::RecentStickers),
+        Command::ReplayState => A(Action::ReplayState),
+        Command::ChatOpened(chat) => A(Action::ChatOpened(chat)),
 
         // `classify` placed everything else Local or Internal, which the
         // caller refused before this; a variant classified Action or Query
@@ -1039,6 +1040,17 @@ fn from_action(
         Action::Unlink => Command::Unlink,
         Action::RemoveAccount => Command::RemoveAccount,
         Action::Reconnect => Command::Reconnect,
+        Action::ChatOpened(chat) => Command::ChatOpened(chat),
+        Action::ForwardLimit {
+            from_chat,
+            messages,
+        } => Command::ForwardLimit {
+            from_chat,
+            messages,
+        },
+        Action::WatchReceipts(target) => Command::WatchReceipts(target),
+        Action::RecentStickers => Command::RecentStickers,
+        Action::ReplayState => Command::ReplayState,
     })
 }
 
@@ -1064,15 +1076,5 @@ fn from_query(query: QueryBody) -> Command {
         QueryBody::LoadStarred => Command::LoadStarred,
         QueryBody::LoadCallLog => Command::LoadCallLog,
         QueryBody::LoadStatuses => Command::LoadStatuses,
-        QueryBody::ForwardLimit {
-            from_chat,
-            messages,
-        } => Command::ForwardLimit {
-            from_chat,
-            messages,
-        },
-        QueryBody::WatchReceipts(target) => Command::WatchReceipts(target),
-        QueryBody::RecentStickers => Command::RecentStickers,
-        QueryBody::ReplayState => Command::ReplayState,
     }
 }

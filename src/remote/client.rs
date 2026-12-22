@@ -17,17 +17,20 @@
 //! connection (ADR-006), and the message whose receipts the account's
 //! "Message info" follows, since the hub keeps that per connection too.
 //!
-//! Until the replica (Phase 5) the window holds only what the server tells
-//! it, so each account asks for its state (`Command::ReplayState`) when it
-//! attaches and again after every reconnect: the server's worker answers
-//! with its startup events in one `Event::StateReplay`, to this connection
-//! alone.
+//! The window holds only what the server tells it and what the replica
+//! answers, so each account asks for its state (`Command::ReplayState`, which
+//! holds the server's runtime state) when it attaches and again after every
+//! reconnect: the server's worker answers with its startup events in one
+//! `Event::StateReplay`, to this connection alone.
 //!
 //! Each account's commands go through a router by their class
-//! ([`classify`]): Actions and Queries are converted ([`convert`]) and sent
-//! as requests; Local ones run in this process (the `local` module) without the
-//! WhatsApp engine; Internal ones never come from the window and are
-//! dropped. Notices and replies come back as `Event`s on the account's own
+//! ([`classify`]): Actions are converted ([`convert`]) and sent as requests;
+//! Queries go to the account's replica once it is ready (step 5.5, the
+//! `replication` module), and to the server as requests until then; Local
+//! ones run in this process (the `local` module) without the WhatsApp
+//! engine; Internal ones never come from the window and are dropped. A
+//! query the replica answers comes back as the same events a server's reply
+//! would give, with this computer's copies of their files. Notices and replies come back as `Event`s on the account's own
 //! channel, a reply found by its request id, and wake the window. While the
 //! link is down nothing is queued (ADR-009): an action the person took is
 //! answered with an error instead.
@@ -1048,8 +1051,10 @@ impl<D: Dial> Connection<D> {
         self.outbox.extend(lost);
         self.settle_offline();
         for step in self.replication.lost() {
-            if let Step::Deliver(account, body) = step {
-                self.notice(account, body);
+            match step {
+                Step::Deliver(account, body) => self.notice(account, body),
+                Step::Answered(account, events) => self.answered(account, events),
+                Step::Frame(_) | Step::Ask(..) => {}
             }
         }
         for (_, (answer, _)) in self.answers.drain() {
@@ -1230,6 +1235,9 @@ impl<D: Dial> Connection<D> {
         if let Command::WatchReceipts(watched) = &command {
             follow_receipts(&mut self.receipts, &account, watched);
         }
+        if command_class(&command) == CommandClass::Query && self.replication.answers(&account) {
+            return self.ask_replica(link, account, command).await;
+        }
         if let Some((blob, manual)) = fetch::asked_blob(&account, &command) {
             if let Some(path) = target.files.media.cached(&blob) {
                 if let Some(event) = fetch::update(&blob, Ok(path)) {
@@ -1253,6 +1261,61 @@ impl<D: Dial> Connection<D> {
         }
         self.convert_and_send(link, account, command, HashMap::new())
             .await
+    }
+
+    /// Hands a query to the account's replica (step 5.5). A chat's newest
+    /// page also opens the chat on the server: what that asks of WhatsApp
+    /// (a group's details, a person's presence) goes as an action.
+    async fn ask_replica(
+        &mut self,
+        link: &mut D::Link,
+        account: RemoteAccountId,
+        command: Command,
+    ) -> Result<(), TransportError> {
+        let opened = match &command {
+            Command::LoadChat { chat, before: None } => Some(chat.clone()),
+            _ => None,
+        };
+        log::debug!(
+            "remote account {}: {} answered by the replica",
+            account.0,
+            command_name(&command)
+        );
+        self.replication.query(
+            &account,
+            crate::remote::replica::Query {
+                command,
+                locale: self.locale,
+            },
+        );
+        match opened {
+            Some(chat) => {
+                self.convert_and_send(link, account, Command::ChatOpened(chat), HashMap::new())
+                    .await
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Hands the window the events its replica answered a query with, each
+    /// with this computer's copies of the files its rows name; a file the
+    /// server is known to hold and the cache lacks is fetched as for a
+    /// server's reply.
+    fn answered(&mut self, account: RemoteAccountId, events: Vec<Event>) {
+        let fetches = &self.fetches;
+        let Some(sink) = self.accounts.get_mut(&account) else {
+            return;
+        };
+        let media = sink.files.media.clone();
+        let mut rows = Vec::new();
+        for mut event in events {
+            let files = sink.files.client(&account);
+            let wiring =
+                super::convert::rows::fill_local(&mut event, &files, &|blob| fetches.is_held(blob));
+            sink.emit(event);
+            rows.extend(wiring);
+        }
+        self.wire_rows(&account, &media, rows);
     }
 
     /// Converts a command, its files named by `uploads`, and sends it.
@@ -1610,6 +1673,11 @@ impl<D: Dial> Connection<D> {
             match step {
                 Step::Frame(frame) => send_frame(link, frame).await?,
                 Step::Deliver(account, body) => self.notice(account, body),
+                Step::Answered(account, events) => self.answered(account, events),
+                Step::Ask(account, command) => {
+                    self.convert_and_send(link, account, command, HashMap::new())
+                        .await?;
+                }
             }
         }
         self.flush(link).await

@@ -606,7 +606,7 @@ fn queries_round_trip() {
             from: Some(1),
             until: None,
         },
-        QueryBody::WatchReceipts(Some((group(), "ABC".into()))),
+        QueryBody::LoadStatuses,
         QueryBody::LoadStarred,
     ] {
         round_trip(&request(1, Some(account()), RequestBody::Query(body)));

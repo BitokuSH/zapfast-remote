@@ -17,10 +17,12 @@ use crate::backend::{Command, Event};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CommandClass {
     /// Sent by the window and run on the server: it changes WhatsApp's state
-    /// or the archive, or needs the server's WhatsApp connection.
+    /// or the archive, or needs the server's WhatsApp connection, engine,
+    /// files or runtime state.
     Action,
     /// Answered only by reading the archive, so the remote client answers it
-    /// from its own replica (ADR-007) and nothing crosses the wire.
+    /// from its own replica (ADR-007, `backend::queries`) and nothing
+    /// crosses the wire once the replica is ready.
     Query,
     /// Stays in the client process: pickers, the clipboard, local files and
     /// devices, local settings, app updates.
@@ -231,8 +233,8 @@ classify! {
     Command::RemoveAccount => Action, "Unlinks the account and deletes its folders on the server.", "remove account";
     Command::Reconnect => Action, "Reconnects the server's WhatsApp link.";
 
-    // Query: answered from the replica.
-    Command::LoadChat { .. } => Query, "A page from the archive; its group-info refresh and presence subscription split off as an action.";
+    // Query: answered from the replica (step 5.5).
+    Command::LoadChat { .. } => Query, "A page from the archive; its group-info refresh and presence subscription split off as ChatOpened.";
     Command::LoadUntil { .. } => Query, "Reads a range of the archive.";
     Command::LoadPins(..) => Query, "Reads the chat's pins.";
     Command::LoadChatMedia { .. } => Query, "Reads the chat's photos and videos.";
@@ -241,12 +243,15 @@ classify! {
     Command::SearchChatMessages { .. } => Query, "Searches one chat in the archive.";
     Command::LoadStarred => Query, "Reads the starred list.";
     Command::LoadCallLog => Query, "Reads the call entries.";
-    Command::LoadStatuses => Query, "Reads the statuses; expiry pruning stays on the server.";
-    Command::ForwardLimit { .. } => Query, "Reads the archived raw messages' forward counts.";
-    Command::WatchReceipts(..) => Query, "Per client: it rereads the receipts after each change it applies.";
+    Command::LoadStatuses => Query, "Reads the statuses still inside their 24 hours; expiry pruning stays on the server.";
+
+    // Action: reads that need the server (step 5.5).
+    Command::ChatOpened(..) => Action, "Opening a chat asks WhatsApp for a group's details and a person's presence; the replica answers the page.";
+    Command::ForwardLimit { .. } => Action, "The forwarding score is in the raw protobuf, which only the engine decodes.";
+    Command::WatchReceipts(..) => Action, "Per connection: the server pushes the followed message's receipts as they change.";
     Command::WatchReceiptsOf(..) => Internal, "The server hub's union of its desktops' WatchReceipts; never from a window.";
-    Command::RecentStickers => Query, "Reads the picker's stickers; the download of missing ones splits off as an action.";
-    Command::ReplayState => Query, "The account's startup state for a window that attaches; from the replica once it exists.";
+    Command::RecentStickers => Action, "The picker's stickers are files on the server, fetched and downloaded there.";
+    Command::ReplayState => Action, "The account's startup state includes the server's runtime state (link, sync, calls), asked once per connection.";
 
     // Local: pickers and local files.
     #[cfg(feature = "gui")]

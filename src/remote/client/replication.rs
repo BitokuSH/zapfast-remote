@@ -26,8 +26,15 @@
 //! lets them go anyway; if it made no progress at all meanwhile it is
 //! stuck, and it takes a snapshot. While there is no replica to wait for
 //! (none yet, a snapshot under way, no key, or a server that keeps no log)
-//! notices pass at once, since queries still go to the server (step 5.5
-//! moves them).
+//! notices pass at once.
+//!
+//! Queries (step 5.5) go to the replica's thread once it is ready
+//! ([`Replication::answers`]): installed, and its server having confirmed
+//! which chats are locked. Ready means installed, not caught up: a page
+//! read a change or two behind is followed by the notices of the changes
+//! after it, which wait for the replica as every notice does, so the window
+//! ends where the server is. Until then, and for an account whose replica
+//! cannot be kept, the server answers them as before.
 //!
 //! As with fetches, this module decides and the connection sends: each step
 //! returns [`Step`]s. Logs name accounts by the server's number, with
@@ -64,6 +71,10 @@ pub(super) enum Step {
     Frame(Frame),
     /// Hand this notice on to the account, as it arrived.
     Deliver(RemoteAccountId, Broadcast),
+    /// The replica answered a query with these events.
+    Answered(RemoteAccountId, Vec<crate::backend::Event>),
+    /// The replica could not answer this query: send it to the server.
+    Ask(RemoteAccountId, crate::backend::Command),
 }
 
 /// Which follower a thread's answer is for.
@@ -148,6 +159,17 @@ impl Follower {
                 self.phase,
                 Phase::Asking(_) | Phase::Fetching(_) | Phase::Installing
             )
+    }
+
+    /// Whether this replica answers queries.
+    fn answers(&self) -> bool {
+        self.opened
+            && !self.off
+            && !self.unsupported
+            && self
+                .position
+                .as_ref()
+                .is_some_and(|position| position.answers)
     }
 
     /// Whether notices wait for this replica.
@@ -272,6 +294,19 @@ impl Replication {
             && let Some(mut follower) = self.followers.remove(account)
         {
             follower.drop_download();
+        }
+    }
+
+    /// Whether `account`'s replica answers its queries now.
+    pub(super) fn answers(&self, account: &RemoteAccountId) -> bool {
+        self.followers.get(account).is_some_and(Follower::answers)
+    }
+
+    /// Hands `account`'s replica a query; its answer comes back as a
+    /// [`Step::Answered`], after whatever the thread was handed before.
+    pub(super) fn query(&self, account: &RemoteAccountId, query: crate::remote::replica::Query) {
+        if let Some(follower) = self.followers.get(account) {
+            follower.thread.send(Job::Query(Box::new(query)));
         }
     }
 
@@ -615,6 +650,8 @@ impl Replication {
         let now = Instant::now();
         let mut steps = Vec::new();
         match done {
+            Done::Answered(events) => return vec![Step::Answered(account, events)],
+            Done::Unanswered(query) => return vec![Step::Ask(account, query.command)],
             Done::Opened(position) => {
                 follower.opened = true;
                 follower.need_snapshot = position.is_none();
@@ -892,6 +929,7 @@ mod tests {
         Position {
             applied,
             epoch: EPOCH.into(),
+            answers: true,
         }
     }
 

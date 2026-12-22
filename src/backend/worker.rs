@@ -56,6 +56,7 @@ use early_events::WaitingReaction;
 mod favorite_chats;
 mod group_admin;
 mod interactive;
+mod lens;
 mod link_preview;
 mod link_preview_setting;
 mod link_watch;
@@ -63,6 +64,8 @@ mod new_group;
 mod poll_history;
 mod polls;
 mod prefetch;
+#[cfg(all(test, feature = "server", feature = "remote"))]
+mod query_equivalence;
 #[cfg(all(test, feature = "server", feature = "remote"))]
 mod replica_sync;
 mod star_recovery;
@@ -82,7 +85,6 @@ use super::{
     read_sync::ReadSync,
 };
 use crate::archive::Archive;
-use crate::model::PAGE;
 use crate::model::UploadGate;
 use crate::model::{
     ATTACHMENT_DOWNLOAD_LIMIT, Chat, ChatId, ChatKind, Contact, Content, Delivery, Gif, GifError,
@@ -130,8 +132,6 @@ const STICKER_FETCH_LIMIT: usize = 40;
 /// stale for minutes; refreshing on every arrival reshuffled Recent under
 /// the reader (#165).
 const SHELF_REFRESH_EVERY: usize = 4;
-/// How many starred messages the list shows.
-const STARRED_LIMIT: usize = 200;
 const ATTACHMENT_LIMIT_ERROR: &str =
     "This attachment is larger than the 64 MiB automatic download limit";
 
@@ -2816,10 +2816,8 @@ impl Worker {
 
     /// Hands the starred list to the interface.
     fn emit_starred(&mut self) {
-        match self.archive.starred(STARRED_LIMIT) {
-            Ok(list) => self.emit(Event::StarredList(list)),
-            Err(error) => self.emit(Event::Error(error.to_string())),
-        }
+        let event = super::queries::starred(&self.archive);
+        self.emit(event);
     }
 
     fn emit_chat(&self, id: &str) {
@@ -2838,23 +2836,8 @@ impl Worker {
     /// Hands the chat's viewer album to the interface, centred on `around`
     /// when the viewer opened on a message rather than on the newest page.
     fn emit_chat_media(&mut self, chat: ChatId, around: Option<String>) {
-        let page = match around.as_deref() {
-            Some(message) => {
-                self.archive
-                    .gallery_around(&chat, message, crate::archive::GALLERY_PAGE)
-            }
-            None => self
-                .archive
-                .gallery_media(&chat, crate::archive::GALLERY_PAGE),
-        };
-        match page {
-            Ok(items) => self.emit(Event::ChatMedia {
-                chat,
-                around,
-                items,
-            }),
-            Err(error) => self.emit(Event::Error(error.to_string())),
-        }
+        let event = super::queries::chat_media(&self.archive, chat, around);
+        self.emit(event);
     }
 
     /// Resolves phone numbers in chat-row previews.
@@ -6814,73 +6797,12 @@ impl Worker {
     /// would show the bare number. Without metadata (WhatsApp often strips
     /// the quoted message's context), mentions come from the `@user` tokens.
     fn quote_mentions(&self, summary: &str, listed: Vec<MentionRef>) -> Vec<MentionRef> {
-        if listed.is_empty() {
-            return self.mention_tokens(summary);
-        }
-        listed
-            .into_iter()
-            .map(|mention| MentionRef {
-                user: self
-                    .lid_to_pn
-                    .get(&mention.user)
-                    .cloned()
-                    .unwrap_or(mention.user),
-                id: self.canonical_str(&mention.id),
-            })
-            .collect()
+        super::queries::quote_mentions(self, summary, listed)
     }
 
     /// Replaces known privacy ids in `@user` tokens with phone-number ids.
     fn pn_tokens(&self, text: &str) -> String {
-        let mut out = String::with_capacity(text.len());
-        let mut rest = text;
-        while let Some(at) = rest.find('@') {
-            out.push_str(&rest[..at]);
-            out.push('@');
-            let after = &rest[at + 1..];
-            let digits = after
-                .char_indices()
-                .find(|(_, c)| !c.is_ascii_digit())
-                .map_or(after.len(), |(index, _)| index);
-            match self.lid_to_pn.get(&after[..digits]) {
-                Some(pn) if digits > 0 => {
-                    out.push_str(pn);
-                    rest = &after[digits..];
-                }
-                _ => rest = after,
-            }
-        }
-        out.push_str(rest);
-        out
-    }
-
-    /// Infers canonical mention ids from `@user` tokens.
-    fn mention_tokens(&self, text: &str) -> Vec<MentionRef> {
-        let mut found = Vec::new();
-        let mut rest = text;
-        while let Some(at) = rest.find('@') {
-            let after = &rest[at + 1..];
-            let digits = after
-                .char_indices()
-                .find(|(_, c)| !c.is_ascii_digit())
-                .map_or(after.len(), |(index, _)| index);
-            let user = &after[..digits];
-            if digits >= 5 {
-                let id = match self.lid_to_pn.get(user) {
-                    Some(pn) => format!("{pn}@s.whatsapp.net"),
-                    None => format!("{user}@s.whatsapp.net"),
-                };
-                let id = self.canonical_str(&id);
-                if !found.iter().any(|known: &MentionRef| known.user == user) {
-                    found.push(MentionRef {
-                        user: user.to_owned(),
-                        id,
-                    });
-                }
-            }
-            rest = after;
-        }
-        found
+        super::queries::pn_tokens(self, text)
     }
 
     // --- history ---------------------------------------------------------
@@ -8225,6 +8147,7 @@ impl Worker {
                 }
             }
             Command::LoadChat { chat, before } => self.load_chat(chat, before),
+            Command::ChatOpened(chat) => self.chat_opened(&chat),
             Command::SetChatExportAllowed(allowed) => {
                 self.chat_export.allowed = allowed;
                 if !allowed {
@@ -11345,46 +11268,28 @@ impl Worker {
     /// Refreshes stored quote ids and names with current mappings.
     fn polish(&self, message: &mut Message) {
         self.polish_poll(message);
-        if let Some(quoted) = message.quoted.as_mut() {
-            if let Some(chat) = quoted.chat.as_mut() {
-                *chat = self.canonical_str(chat);
-            }
-            let sender = self.canonical_str(&quoted.sender);
-            // A currently known name replaces a stale label even when the
-            // canonical id did not change; an unresolvable one keeps what
-            // the archive already has.
-            if let Some(name) = self.name_for(&sender) {
-                quoted.sender_name = Some(name);
-            }
-            quoted.sender = sender;
-            quoted.summary = self.pn_tokens(&quoted.summary);
-            quoted.mentions =
-                self.quote_mentions(&quoted.summary, std::mem::take(&mut quoted.mentions));
-        }
-        for mention in &mut message.mentions {
-            mention.id = self.canonical_str(&mention.id);
-        }
+        super::queries::polish_people(self, message);
     }
 
     fn load_chat(&mut self, chat: ChatId, before: Option<super::PageKey>) {
         self.send_page(&chat, before.clone());
-        if before.is_none()
-            && let Ok(ids) = self.archive.starred_ids(&chat)
-        {
-            self.emit(Event::Stars {
-                chat: chat.clone(),
-                ids: ids.into_iter().collect(),
-            });
-        }
         if before.is_none() {
-            self.emit_pins(&chat);
+            for event in super::queries::opened(&self.archive, &chat) {
+                self.emit(event);
+            }
+            self.chat_opened(&chat);
         }
-        if before.is_none() && ChatKind::from_id(&chat) == ChatKind::Group {
+    }
+
+    /// What opening a chat asks of WhatsApp: a group's details again, and
+    /// a person's presence.
+    fn chat_opened(&mut self, chat: &ChatId) {
+        let chat = chat.clone();
+        if ChatKind::from_id(&chat) == ChatKind::Group {
             // Force group metadata when opening a group.
             self.request_group_info(&chat, false);
         }
-        if before.is_none()
-            && ChatKind::from_id(&chat) == ChatKind::Direct
+        if ChatKind::from_id(&chat) == ChatKind::Direct
             && chat != self.me()
             && self.presence_subscribed.insert(chat.clone())
             && let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat))
@@ -12201,32 +12106,16 @@ impl Worker {
         }
     }
 
-    /// How many in-chat matches the pane lists. One more is asked for, so a
-    /// full page can be told apart from a truncated one.
-    const CHAT_SEARCH_LIMIT: usize = 80;
-
     /// Answers the info panel with a chat's media, documents and links, or
     /// with why they could not be listed. A listing asked for while private
     /// content is withheld waits, as a transcript page does, so the panel is
     /// answered once content is shown instead of waiting forever.
     fn load_chat_media(&mut self, chat: ChatId, request: u64) {
-        use crate::model::{ChatMedia, MEDIA_LIST_LIMIT};
         if self.withhold(WithheldPage::Media(chat.clone(), request)) {
             return;
         }
-        let result = match self.archive.media_docs_links(&chat, MEDIA_LIST_LIMIT + 1) {
-            Ok(mut rows) => {
-                for row in &mut rows {
-                    self.polish(row);
-                }
-                Ok(ChatMedia::collect(chat, rows, MEDIA_LIST_LIMIT))
-            }
-            Err(error) => {
-                log::warn!("could not list a chat's media: {error}");
-                Err(error.to_string())
-            }
-        };
-        self.emit(Event::ChatShared { request, result });
+        let event = super::queries::chat_shared(&self.archive, self, chat, request);
+        self.emit(event);
     }
 
     /// Answers the in-chat search with its matches.
@@ -12237,51 +12126,14 @@ impl Worker {
         from: Option<i64>,
         until: Option<i64>,
     ) {
-        match self.archive.search_chat_messages(
-            &chat,
-            &query,
-            from,
-            until,
-            Self::CHAT_SEARCH_LIMIT + 1,
-        ) {
-            Ok(mut messages) => {
-                // The extra row is not shown: it is how the pane learns the
-                // archive held more, so it can say the list was cut.
-                let truncated = messages.len() > Self::CHAT_SEARCH_LIMIT;
-                messages.truncate(Self::CHAT_SEARCH_LIMIT);
-                for message in &mut messages {
-                    self.polish(message);
-                }
-                self.emit(Event::ChatHits {
-                    chat,
-                    query,
-                    from,
-                    until,
-                    messages,
-                    truncated,
-                });
-            }
-            Err(error) => self.emit(Event::Error(
-                crate::i18n::gettext(self.locale, "Could not search: {error}")
-                    .replace("{error}", &error.to_string()),
-            )),
-        }
+        let event = super::queries::search_chat(&self.archive, self, chat, query, from, until);
+        self.emit(event);
     }
 
     /// Loads archived messages needed to scroll to a quote.
     fn search_messages(&mut self, query: String) {
-        match self.archive.search_messages(&query, 50) {
-            Ok(mut messages) => {
-                for message in &mut messages {
-                    self.polish(message);
-                }
-                self.emit(Event::SearchHits { query, messages });
-            }
-            Err(error) => self.emit(Event::Error(
-                crate::i18n::gettext(self.locale, "Could not search: {error}")
-                    .replace("{error}", &error.to_string()),
-            )),
-        }
+        let event = super::queries::search(&self.archive, self, query);
+        self.emit(event);
     }
 
     /// Sends a page of the archive, the newest one or the one before `before`.
@@ -12289,31 +12141,8 @@ impl Worker {
         if self.withhold(WithheldPage::Page(chat.clone(), before.clone())) {
             return;
         }
-        match self.archive.messages(
-            chat,
-            before.as_ref().map(|(time, id)| (*time, id.as_str())),
-            PAGE + 1,
-        ) {
-            Ok(mut messages) => {
-                let complete = messages.len() <= PAGE;
-                if !complete {
-                    messages.remove(0);
-                }
-                for message in &mut messages {
-                    self.polish(message);
-                }
-                self.emit(Event::Messages {
-                    chat: chat.clone(),
-                    messages,
-                    older: before.is_some(),
-                    complete,
-                });
-            }
-            Err(error) => self.emit(Event::Error(
-                crate::i18n::gettext(self.locale, "Could not read the chat: {error}")
-                    .replace("{error}", &error.to_string()),
-            )),
-        }
+        let event = super::queries::page(&self.archive, self, chat, before.as_ref());
+        self.emit(event);
     }
 
     /// Keeps a transcript read for later while private content is withheld.
@@ -12338,41 +12167,8 @@ impl Worker {
         )) {
             return;
         }
-        let Ok(Some(target)) = self.archive.message(&chat, &id) else {
-            self.emit(Event::HistoryUnavailable {
-                chat: chat.clone(),
-                error: crate::i18n::gettext(
-                    self.locale,
-                    "This message is not stored on this computer",
-                )
-                .into_owned(),
-            });
-            return;
-        };
-        match self
-            .archive
-            .messages_range(&chat, target.timestamp, (before.0, &before.1), 2000)
-        {
-            Ok(mut messages) => {
-                for message in &mut messages {
-                    self.polish(message);
-                }
-                self.emit(Event::Messages {
-                    chat,
-                    messages,
-                    older: true,
-                    complete: false,
-                });
-            }
-            // As for a message not stored: the chat stops waiting for older
-            // history, and the replied-message jump (G) waiting on this
-            // request hears why.
-            Err(error) => self.emit(Event::HistoryUnavailable {
-                chat,
-                error: crate::i18n::gettext(self.locale, "Could not read the chat: {error}")
-                    .replace("{error}", &error.to_string()),
-            }),
-        }
+        let event = super::queries::until(&self.archive, self, chat, &id, &before);
+        self.emit(event);
     }
 
     /// Sends an edited body without notifying everyone for an existing mention.
@@ -13568,13 +13364,7 @@ impl Worker {
 
     /// Hands one chat's active pins to the interface.
     fn emit_pins(&self, chat: &str) {
-        match self.archive.chat_pins(chat, crate::util::now()) {
-            Ok(items) => self.emit(Event::Pins {
-                chat: chat.to_owned(),
-                items,
-            }),
-            Err(error) => self.emit(Event::Error(error.to_string())),
-        }
+        self.emit(super::queries::pins(&self.archive, chat));
     }
 }
 
@@ -19445,7 +19235,7 @@ mod tests {
     /// arm).
     #[test]
     fn every_toast_the_worker_writes_is_asked_for_in_its_language() {
-        const PASSED_ON: [&str; 15] = [
+        const PASSED_ON: [&str; 17] = [
             // An error passed on as WhatsApp wrote it.
             "error",
             "error.to_string()",
@@ -19456,6 +19246,8 @@ mod tests {
             "sticker_failure(self.locale,&error)",
             "group_edit_refusal_text(self.locale)",
             "group_refusal_text(self.locale,&refusal)",
+            "words(lens.locale(),Words::CouldNotReadChat).replace(\"{error}\",&error.to_string())",
+            "words(lens.locale(),Words::CouldNotSearch).replace(\"{error}\",&error.to_string())",
             // The window translates these where it receives them.
             "\"This chat already has three pinned messages\".to_owned()",
             "calls::CALL_LINKS_OFF.to_owned()",
