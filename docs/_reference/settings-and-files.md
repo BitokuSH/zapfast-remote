@@ -376,7 +376,10 @@ restart it, that file holds what happened.
 
 During a call the log also records the call's numbers every few seconds: the
 video rate, loss and keyframes in each direction, and the audio devices'
-health. They are counts and sizes only.
+health. They are counts and sizes only. On a server account the desktop and
+the server each add the numbers of the way between them: packets sent, received
+and dropped, what waits, the round trip, and whether the call uses UDP or the
+desktop's ordinary connection.
 
 ### Saving a call's video for diagnosis
 
@@ -387,6 +390,9 @@ video it sends and the video it receives there, as raw H.264
 players read. Nothing is written without the variable. The files are the
 picture of both people on the call, so only set it for a call whose other side
 agreed, and delete the files when you are done.
+
+Both this and the audio files below are written by the desktop you are at. The
+server of [remote mode](/remote-mode/) ignores the variables.
 
 ### Saving a call's audio for diagnosis
 

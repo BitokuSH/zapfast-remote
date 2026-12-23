@@ -31,6 +31,11 @@ the product boundaries below where they differ, and only there.
   combination a change touches.
 - New code goes in new modules (`src/remote/`, `src/bin/`). Keep edits to
   upstream files small and mechanical so upstream keeps merging.
+- A server account's call has its camera, encoder, `video_rate` and dumps
+  on the desktop; the server passes access units on unread. `media/hop.rs`
+  is one end of the way between them. What the engine tells the encoder is
+  an `EngineSignal` (`calls/signals.rs`), and what the way to the server
+  holds up reaches the rate control through `VideoPipeline::on_way`.
 - This fork develops on its own working branch and follows upstream `main`;
   the trunk rules under Branches describe upstream.
 
@@ -235,10 +240,10 @@ the product boundaries below where they differ, and only there.
   belongs to; a bare generation never crosses the wire. Its sound goes
   between `remote/server/media.rs` and `remote/client/voice.rs` as
   `remote/media/` packs it: Opus over QUIC datagrams on the server's port,
-  else over the WebSocket, and anything late is dropped, never queued. The
-  desktop opens its devices before it sends `AnswerCall` or `StartCall`.
-  Voice is on (`calls::REMOTE_VOICE_CALLS_ENABLED`); video is not yet
-  (`REMOTE_VIDEO_CALLS_ENABLED`), so a video offer rings on the phone only.
+  else over the WebSocket, and anything late is dropped, never queued. Video
+  goes the same ways, a QUIC stream per access unit. The desktop opens its
+  devices before it sends `AnswerCall` or `StartCall`. Voice and video are
+  on (`calls::REMOTE_VOICE_CALLS_ENABLED`, `REMOTE_VIDEO_CALLS_ENABLED`).
   `src/call_audio.rs` bridges the engine's 16 kHz frames to a
   fastframe-audio microphone and a speaker output of the call's own behind
   stable channels, so a device change rebinds a stream instead of the call;

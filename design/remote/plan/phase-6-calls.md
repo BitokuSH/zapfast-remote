@@ -254,6 +254,70 @@ Open points:
 - Group calls: frames keep their sender; the experimental status is
   unchanged.
 
+#### Step 6.4 outcome
+
+- A picture on the way (`media/video.rs`) is a 15-byte header (sequence
+  number, which camera, the encoder's timestamp, its age, keyframe,
+  orientation), a group member's id when it has one, and the access unit as
+  the encoder or the peer made it. Neither end takes one over 512 KiB, nor an
+  id over 96 bytes; an oversized one is counted, never sent on, and a keyframe
+  is asked for.
+- Over QUIC each picture is a stream of its own, at most 32 open at once
+  (`quic::UNITS`), sent below the sound and the control messages, and reset
+  when it is not through within 400 ms and two round trips, a keyframe twice
+  that. The receiver puts them back in order per sender, waits 300 ms at most
+  for one that is missing, then goes on from the next keyframe and asks for it.
+- On the connection a picture goes in pieces of 4 KiB, two pictures waiting at
+  most. TCP delivers in order, so what is under way at once is bounded by
+  delay (`media/pace.rs`): marks in the stream are answered by the other end,
+  and the window shrinks when they come back late. Sound and messages go in
+  front of whatever still waits.
+- Once a picture is let go, those that build on it are too, up to a keyframe,
+  which is asked of the encoder or the peer, at most twice a second.
+- Desktop (`client/video.rs`): the pipeline is a local call's, moved nowhere:
+  camera, openh264, `video_rate`, decoder thread. A task of its own owns it,
+  so a camera that opens slowly never holds up the sound. The server says what
+  it wants of the camera as one numbered state (`Control::Want`), repeats it
+  until it is answered, and gets the answer in `Control::Have`. No camera, or
+  one unplugged, leaves the call receive-only.
+- Rate control takes the engine's `EngineSignal`s as in a local call, and the
+  way to the server besides (`VideoPipeline::on_way`): pictures let go there
+  count as frames the engine did not take, and pictures standing in a queue
+  there for 250 ms cut the rate as the same delay to the peer does, from
+  100 ms on they keep it from rising. The two are judged apart, so neither
+  hides in the other's floor. A picture's age, half the round trip included,
+  goes to the engine with it.
+- The desktop says `Control::Seen` when it has drawn a picture the server does
+  not know of; the window shows the peer's video once the server's state says
+  so, as before. In a group a sender's tile comes from the server
+  (`EngineSignal::Tile`), and the ids are on no log.
+- `REMOTE_VIDEO_CALLS_ENABLED` is on: video buttons, incoming video calls,
+  the camera in the middle of a call and video call links. The refusing paths
+  stay, tested with the switch off. `PROTOCOL_VERSION` is 6.
+- Upstream's files: `calls.rs` lost the engine's own types to
+  `calls/frames.rs` and `calls/signals.rs`, so that a desktop built without
+  the engine has the same pipeline; `video_rate.rs` got `on_queue` out of
+  `on_round_trip`. Local calls behave as before, and their tests are unchanged.
+- Measured as in 6.3, with a camera of noise at 640x360 sent both ways, 28 s
+  each (`client::tests::video::call_video_bench`, ignored). A picture's delay
+  is over the quickest of its run. For the recovery three pictures of the peer
+  (120 ms) are thrown away, eight times a run: it is the pause between two
+  pictures drawn, those three included.
+
+  | Way | Sound down, median (p95) | Sound up | Our pictures | Drawn again after | Server |
+  | --- | --- | --- | --- | --- | --- |
+  | QUIC, clean | 44 (45) ms | 9 (9) ms | 1 (3) ms | 201 ms, worst 203 | 3.8% of a core |
+  | QUIC, 1% loss, 20 ms jitter | 51 (51) ms | 16 (28) ms | 15 (22) ms | 225 ms, worst 297 | 4.6% |
+  | QUIC, 3% loss, 20 ms jitter | 54 (55) ms | 22 (28) ms | 14 (30) ms | 244 ms, worst 265 | 4.4% |
+  | The connection, clean | 45 (46) ms | 7 (8) ms | 1 (2) ms | 202 ms, worst 203 | 2.6% |
+
+  All 25 pictures a second arrive in each row, at 420 to 430 kbit/s each
+  way.
+
+  Against 6.3's table the sound is no later with video beside it. The server
+  neither encodes nor decodes pictures; its share leaves the engine's own work
+  out, as there.
+
 ### 6.5 Failure handling
 
 - Media channel loss for more than a few seconds ends the call on the server
@@ -262,12 +326,90 @@ Open points:
 - Device selection, speaker mute and device changes stay entirely on the
   client.
 
+#### Step 6.5 outcome
+
+- Silence of five seconds ends the call at either end, whatever it carries.
+- A lost control connection: when the desktop was heard over QUIC within the
+  last two seconds, the hub keeps the call for eight (`media::GRACE`) and its
+  media goes on. The desktop reconnects and sends `Rejoin` with the call's
+  stream number before anything else; the hub gives the call to that
+  connection if the device is the one it belongs to, answers `Rejoined`, and
+  replays its state. Any other device gets `CallNotYours`. After the grace the
+  server hangs up and files the call, and the desktop ends it by itself two
+  seconds later at the latest. Hanging up meanwhile closes the media, which
+  the server takes as the end. A call on the connection itself, and one that
+  still opens or rings, has no grace; a revoked device's ends at once.
+- A server that stops ends its calls and closes the media, so the desktop
+  shows the call as dropped at once; one that is killed, after five seconds of
+  silence. A new process knows no old stream number and refuses the `Rejoin`.
+- UDP one way only: either end that hears nothing over QUIC for two seconds
+  moves to the connection, and its first packet there tells the other to
+  follow. A call does not go back.
+- After a failed dial or such a move the desktop skips QUIC for that server's
+  address for ten minutes, in memory only, so the next call has sound without
+  the 1.5 seconds.
+- Files beside a call: while a call is on the connection both ends send file
+  chunks in pieces of 8 KiB under the same pacing as pictures, behind them. No
+  call, or one over QUIC: files go as before. On a computer whose processor is
+  full the pacing takes late answers for a full network, and files slow down
+  (to about a sixth of an 8 Mbit/s link in a test); the sound does not.
+
 ### 6.6 Diagnostics
 
 - The heartbeat log gains the hop's numbers (packets sent, received, late,
   dropped, queue depth, round trip) on both sides, with no audio content.
 - `ZAPFAST_CALL_AUDIO_DUMP` and `ZAPFAST_CALL_VIDEO_DUMP` keep working on the
   client only.
+
+#### Step 6.6 outcome
+
+- Every five seconds, and once at the end, each side logs a line
+  `[CALL] hop end=desktop` or `end=server`: the way (QUIC or the connection),
+  round trip, sound and pictures sent, received and dropped, pictures late,
+  missing, useless and oversized, and what waits to go. The desktop adds its
+  playout's concealed, late and shed packets and its depth; the server its
+  uplink's, and how often the engine's queues were behind (`Fed::Behind`).
+  Counts, sizes and times only: no call id, no person, no address.
+- The desktop also logs the video's own heartbeat, with an empty call id.
+- The dumps are written by the devices' side, so a desktop has them for a
+  server account's call. `server::media::tests::the_server_writes_no_dump`
+  carries a call with sound and pictures in a process with both variables set
+  and finds the folder empty.
+
+## Phase 6 outcome
+
+Exit criteria:
+
+- **Success criterion 4 (comfortable voice and video calls on a desktop): not
+  shown.** Everything in between is tested over loopback with scripted
+  engines and measured with loss and jitter, but no real call was made on a
+  server account: not voice, not video, not in a group.
+- **Local-account calls unchanged: half met.** Their tests pass unchanged. The
+  real call the criterion asks for was not made.
+- **Known limits written down: met**, in `docs/_reference/remote-mode.md` and
+  below.
+
+What only a real call can show: that the engine accepts pictures that came
+this way and the peer's phone draws them; the rate control against a real
+peer's reports with the extra stretch; echo cancellation with real devices on
+a server account; the delay a person notices; QUIC through home routers and
+mobile networks, a change of network, bursty loss (FR-V3); a video call link
+and a group's tiles; a real camera on Windows and macOS.
+
+Known limits:
+
+- The way to the server adds its delay to the call's, and the server's network
+  carries the call twice.
+- On the connection (no UDP) lost packets hold up all behind them. The window
+  does not say that a call is on it; the log does.
+- A call that moved to the connection stays there, and has no grace.
+- The grace is for the control connection alone: when the network itself is
+  gone, the call ends after five seconds.
+- A server that restarts cannot resume a call.
+- A window in a call on another account still declines a server account's
+  offer for every desktop (6.2).
+- The library does not say who speaks in a group, and group video sends no
+  FEC, as on a local account.
 
 ## Tests
 

@@ -27,24 +27,38 @@ desktops type in one chat, the other person sees one typing indicator.
 
 ## Calls
 
-Voice calls work on a server account as on a local one, with the
-microphone and speaker of the computer you are at. The devices picked in
-Settings and on the call screen, a silenced speaker and the echo canceller
-are that computer's own. The call's sound goes through your server, which
-runs the call and stores none of it.
+Voice and video calls work on a server account as on a local one, with the
+microphone, speaker and camera of the computer you are at. The devices
+picked in Settings and on the call screen, a silenced speaker and the echo
+canceller are that computer's own. The call's sound and pictures go through
+your server, which runs the call and stores none of it.
 
 A call rings on every connected desktop. The first one to answer has it and
 the others stop ringing; declining on one declines it everywhere. If no
 desktop is connected, or the call comes while another is up on the same
 account, it rings on the phone only. A computer without a microphone or a
-speaker cannot take a call, and says so. When the desktop in a call loses
-its connection to the server, the call ends.
+speaker cannot take a call, and says so. One without a camera can take a
+video call, and only receives.
 
-Video calls on a server account happen on your phone for now. When someone
-makes one, each desktop shows a notification saying who it is and to answer
-on the phone, and the call appears in the history afterwards. The video
-buttons are hidden on a server account, and a video call link opens on the
-phone only.
+When the desktop in a call loses its connection to the server but the call's
+sound still gets through, the call goes on, and the desktop has a few
+seconds to connect again. No other desktop can take the call over. If it
+does not come back in time, or the sound is gone for more than a few
+seconds too, the call ends. It also ends when the server stops.
+
+What to expect of calls on a server account:
+
+- Everything travels one stretch further, between your desktop and the
+  server. The farther away the server is, the longer the delay. One near
+  you, or on your own network, is best for calls.
+- The server passes video on as it is, so it needs about as much bandwidth
+  in each direction as the call itself, and little processing power. On a
+  slow link between desktop and server the picture gets coarser before the
+  sound suffers.
+- Calls use UDP between the desktop and the server. Where a network blocks
+  it they use the desktop's ordinary connection instead, where a poor
+  network is noticed sooner: lost packets hold up everything behind them.
+- Group calls are as experimental as on a local account.
 
 ## Several desktops
 
@@ -83,8 +97,9 @@ docker compose -f contrib/server/compose.yaml up --build -d
 
 It listens on port 47130, over TCP and over UDP. Desktops must be able to
 reach that port over TCP. Open it for UDP as well, under the same number:
-calls send their sound that way. Without it calls still work, but take a
-moment longer to connect and suffer more from a poor network. The
+calls send their sound and pictures that way. Without it calls still work,
+but the first one takes a moment longer to connect, and all of them suffer
+more from a poor network. The
 connection is encrypted with a certificate the server makes on its first
 start, which each desktop checks by its fingerprint, so no certificate
 authority or domain name is needed.

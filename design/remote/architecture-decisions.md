@@ -276,7 +276,9 @@ Status: Accepted (spike 0.5, see [the write-up](plan/spike-0.5-call-media.md))
   flow from server to client, where `video_rate` runs.
 - **Ringing:** an offer is broadcast. The first `AnswerCall` wins; the hub
   binds the call's media to that connection and tells the others it was
-  answered elsewhere. If that connection drops, the hub hangs up.
+  answered elsewhere. If that connection drops while the call's media still
+  arrives over QUIC, the hub keeps the call eight seconds for the same device
+  to come back to; otherwise, and after that, it hangs up (step 6.5).
 - **No client connected:** the server sends WhatsApp nothing for the offer, so
   the phone rings as usual, as `ring_on_phone_only` does for group offers.
 - **Seam:** a `CallMedia` trait (spike 0.5, section 2). Local accounts use
@@ -293,8 +295,10 @@ Status: Accepted (spike 0.5, see [the write-up](plan/spike-0.5-call-media.md))
   past a deadline, and a reset unit counts as a dropped frame that asks the
   encoder for a keyframe. The connection uses a congestion controller that
   does not treat random loss as congestion, and audio is sent before video.
-  Where UDP is blocked, media falls back to a WebSocket on the control
-  listener with drop-oldest queues, and the call says it is degraded.
+  Where UDP is blocked, or gets through one way only, media uses the
+  desktop's own control connection with drop-oldest queues, and what is large
+  on it (pictures, file chunks) is held back so that sound is not stuck
+  behind it (steps 6.3 and 6.4). The log says so; the window does not yet.
 - **Evidence:** spike 0.5 measured TCP at 1% loss delivering 10 to 17% of
   audio more than 100 ms late with BBR, and shedding a fifth of it with Cubic,
   while QUIC datagrams with BBR delivered audio within 5 ms of the path delay

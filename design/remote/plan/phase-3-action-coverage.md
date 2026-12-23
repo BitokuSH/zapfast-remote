@@ -8,8 +8,7 @@ list. The section between the markers below is generated from the code by
 - **End to end**: the Action is named in a test that drives
   `Backend::remote` over a link to the Phase 2 hub, whose worker is a
   recording or sample engine: `src/remote/client/tests.rs`,
-  `src/remote/client/tests/calls.rs` (calls, whose video a build keeps
-  switched off until it has a channel, `calls::REMOTE_VIDEO_CALLS_ENABLED`),
+  `src/remote/client/tests/calls.rs` (calls),
   `src/remote/client/tests/desktops.rs` (two desktops on one server) or the
   demo's server account (`src/demo/remote.rs`). The column names the files.
 - **Round trip only**: the Action is converted from the window's `Command`
