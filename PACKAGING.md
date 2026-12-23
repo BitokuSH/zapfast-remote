@@ -58,6 +58,26 @@ for commands and supported formats.
 To upgrade the tool, change `tool.version` in `native-packages.yaml`, the matching immutable workflow reference, and any release-job gem installation
 pin together. Applications need no packaging Gemfile, lockfile or Ruby wrapper.
 
+## Remote releases (this fork)
+
+Everything else on this page is upstream's. The fork releases with
+`.github/workflows/remote-release.yml`, on a tag `remote-v<version>` or
+`remote-v<version>-<suffix>`. It builds the desktop with `--features remote`
+for Linux, Windows and macOS, and `zapfast-server` as a static Linux binary
+and a container image, starts what it can, pushes the image to the
+repository owner's `ghcr.io`, and leaves a draft release with
+`checksums.txt`. Run by hand it only keeps the files as artifacts.
+
+None of it is signed. Upstream's workflows that publish (`release.yml`,
+`docs.yml`, `released-fixes.yml`, and the publishing step of
+`packaging.yml`) run in `crmne/zapfast` only. A build with the `remote`
+feature has no updater (`updates::ENABLED`), since `updates::CONFIG` names
+upstream's releases.
+
+`packaging/test-server.sh` and `packaging/test-server-image.sh` check a
+binary and an image on any computer, and `packaging/test-no-updater.sh`
+checks that a desktop build has none.
+
 ## Package repositories
 
 Linux machines can install and update ZapFast with their own package manager

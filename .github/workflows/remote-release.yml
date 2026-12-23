@@ -1,0 +1,264 @@
+# This fork's release: the desktop with local and remote mode, and
+# zapfast-server as a static binary and a container image. Nothing here is
+# signed, and nothing goes to a channel of upstream's: release.yml, which
+# does that, runs only in upstream's repository.
+#
+# A tag `remote-v<version>`, or `remote-v<version>-<suffix>` for another
+# release on the same version, builds everything, pushes the image to this
+# repository owner's ghcr.io and makes a draft release, which a person
+# publishes. The version is the one in Cargo.toml. The prefix keeps the tags
+# apart from upstream's, which come along when the fork follows it. Run by
+# hand, the workflow keeps its files as artifacts and publishes nothing.
+name: Remote release
+
+on:
+  push:
+    tags: ['remote-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  source:
+    name: version
+    if: github.repository != 'crmne/zapfast'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      # What the files and the image are called: v0.22.1, v0.22.1-2, or
+      # v0.22.1-g<commit> for a run by hand.
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Name the version
+        id: version
+        run: |
+          crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=${GITHUB_REF_NAME#remote-}
+            if ! [[ "$version" == "v$crate" || "$version" =~ ^v"$crate"-[0-9A-Za-z.]+$ ]]; then
+              echo "::error::The tag must be remote-v$crate or remote-v$crate-<suffix>."
+              exit 1
+            fi
+            if [ -z "$(git branch --remotes --contains "$GITHUB_SHA")" ]; then
+              echo "::error::The tagged commit is on no branch of this repository."
+              exit 1
+            fi
+          else
+            version="v$crate-g${GITHUB_SHA:0:9}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # Each processor on a runner of its own: nothing is cross-compiled, and
+  # what ships has been started.
+  server:
+    name: server (${{ matrix.arch }})
+    needs: source
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Static binary
+        run: docker build -f Dockerfile.server --target binary --output dist/binary .
+      - name: Start the binary
+        run: bash packaging/test-server.sh dist/binary/zapfast-server
+      - name: Package
+        run: |
+          name="zapfast-server-$VERSION-$ARCH-linux"
+          mkdir "dist/$name"
+          cp dist/binary/zapfast-server LICENSE THIRD-PARTY-NOTICES.md \
+            contrib/server/zapfast-server.service "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+      - name: Container image
+        run: |
+          docker build -f Dockerfile.server \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=${VERSION#v}" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            -t "zapfast-server:$ARCH" .
+      - name: Start the image
+        run: bash packaging/test-server-image.sh "zapfast-server:$ARCH"
+      - name: Save the image
+        run: docker save "zapfast-server:$ARCH" | gzip > "dist/image-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zapfast-server-${{ matrix.arch }}
+          path: dist/zapfast-server-*.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: image-${{ matrix.arch }}
+          path: dist/image-*.tar.gz
+          if-no-files-found: error
+
+  # Without zapfast-portable.txt: a build with remote mode never updates
+  # itself (src/updates.rs), so it does not say it can.
+  desktop:
+    name: desktop (${{ matrix.target }})
+    needs: source
+    runs-on: ${{ matrix.os }}
+    # Debian 12 for its older glibc, as in release.yml.
+    container: ${{ matrix.container }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            container: debian:12
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            container: debian:12
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: windows-latest
+            target: aarch64-pc-windows-msvc
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config \
+            libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev \
+            libpipewire-0.3-dev clang libclang-dev cmake perl
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: rustup target add ${{ matrix.target }}
+      # bindgen, for SQLite's session extension.
+      - name: Find libclang
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+      - run: cargo build --locked --release --features remote --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          name="zapfast-remote-$VERSION-$TARGET"
+          mkdir -p "dist/$name"
+          cp README.md LICENSE THIRD-PARTY-NOTICES.md "dist/$name/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            bash packaging/test-no-updater.sh "target/$TARGET/release/zapfast.exe"
+            cp "target/$TARGET/release/zapfast.exe" "dist/$name/"
+            cd dist
+            7z a "$name.zip" "$name"
+          else
+            bash packaging/test-no-updater.sh "target/$TARGET/release/zapfast"
+            cp "target/$TARGET/release/zapfast" "dist/$name/"
+            "dist/$name/zapfast" --version
+            cp --parents packaging/applications/zapfast.desktop packaging/icons/zapfast.svg \
+              packaging/install-user.sh contrib/omarchy/zapfast.json.tpl \
+              contrib/omarchy/zapfast-theme "dist/$name/"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zapfast-remote-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  # Signed ad hoc only, as an Apple silicon Mac demands of any program: macOS
+  # asks before it opens a copy from the internet.
+  macos:
+    name: desktop (macOS universal)
+    needs: source
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo build --locked --release --features remote --target aarch64-apple-darwin
+      - run: cargo build --locked --release --features remote --target x86_64-apple-darwin
+      - name: App bundle
+        run: |
+          mkdir dist
+          lipo -create target/{aarch64,x86_64}-apple-darwin/release/zapfast -output dist/zapfast
+          bash packaging/test-no-updater.sh dist/zapfast
+          bash packaging/macos/bundle.sh dist/zapfast dist/ZapFast.app "${VERSION#v}"
+          dist/ZapFast.app/Contents/MacOS/zapfast --version
+          ditto -c -k --keepParent dist/ZapFast.app "dist/zapfast-remote-$VERSION-macos-universal.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zapfast-remote-macos-universal
+          path: dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    name: image and draft release
+    if: github.ref_type == 'tag'
+    needs: [source, server, desktop, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: zapfast-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: image-*
+          path: images
+          merge-multiple: true
+      # The images that were started, under one tag for both processors. No
+      # `latest`: a server and its desktops run the same version.
+      - name: Push the image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/zapfast-server"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          bash packaging/push-server-image.sh "$image" "${VERSION#v}" images
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > ../checksums.txt
+          mv ../checksums.txt .
+          cat checksums.txt
+      - name: Draft release
+        run: |
+          notes="packaging/release-notes/$GITHUB_REF_NAME.md"
+          if [ ! -f "$notes" ]; then
+            notes=$RUNNER_TEMP/notes.md
+            echo "Write the notes of ZapFast Remote $VERSION before publishing this draft." > "$notes"
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --title "ZapFast Remote $VERSION" --notes-file "$notes"
