@@ -1411,7 +1411,7 @@ pub(crate) fn rgb_image(
     )
 }
 
-#[cfg(any(test, feature = "engine"))]
+#[cfg(any(test, feature = "engine", feature = "remote"))]
 /// How many quarter turns clockwise a peer's `device_orientation` asks the picture to take.
 ///
 /// WhatsApp's low two bits are a counter-clockwise quarter-turn count, not a clockwise one: the

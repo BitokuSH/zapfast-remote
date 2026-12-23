@@ -23,8 +23,9 @@ use std::future::Future;
 use std::pin::Pin;
 
 use anyhow::Result;
-use whatsapp_rust::voip::{CallEvent, TimedVideoFrame, VideoFrame, VideoSink, VideoSource};
+use whatsapp_rust::voip::{TimedVideoFrame, VideoFrame, VideoSink, VideoSource};
 
+pub use super::signals::{EngineSignal, Feedback, PeerReport, ReportBlock};
 use super::{VIDEO_TS_STRIDE, VideoTick};
 
 /// What a device operation that has to wait answers with.
@@ -103,115 +104,6 @@ pub struct RemoteVideoSink {
 impl VideoSink for RemoteVideoSink {
     fn playout(&self) -> async_channel::Sender<VideoFrame> {
         self.tx.clone()
-    }
-}
-
-/// What the engine tells the encoder and the decoder, wherever they run.
-///
-/// The camera's rate follows the peer's own reports, and the rate control sits beside the encoder,
-/// so the reports are read here and the numbers handed over.
-#[derive(Clone, Debug, PartialEq)]
-pub enum EngineSignal {
-    /// Our video cannot go on the wire until a keyframe does.
-    KeyframeNeeded,
-    /// What one RTCP packet from the peer says about our video.
-    PeerReport(PeerReport),
-    /// The relay connection could not take all the video queued for it.
-    SendDrops,
-    /// All the FEC bytes sent so far in the call, which the encoder leaves room for.
-    FecSent { bytes: u64 },
-    /// The call has just become active: what the camera's queue lost while the peer's phone rang
-    /// says nothing about the path.
-    BecameActive,
-    /// The call's heartbeat, which counts the frames the camera could not hand over.
-    Heartbeat { active: bool },
-}
-
-/// One RTCP packet, reduced to what the rate control and the log read.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PeerReport {
-    pub audio: bool,
-    pub video: bool,
-    pub blocks: Vec<ReportBlock>,
-    /// The shortest round trip the packet's report blocks measure. Worked out where the packet
-    /// arrived, since it is that machine's clock the blocks answer.
-    pub round_trip: Option<std::time::Duration>,
-    pub feedback: Vec<Feedback>,
-}
-
-/// One report block's numbers.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ReportBlock {
-    pub ssrc: u32,
-    pub fraction_lost: u8,
-    pub jitter: u32,
-    /// WhatsApp's own extension to the block ([`crate::video_rate::peer_receiving`]).
-    pub extension: Vec<u8>,
-}
-
-/// One feedback message: a NACK, a picture lost, a receiver estimate.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Feedback {
-    pub packet_type: u8,
-    pub fmt: u8,
-    pub fci: Vec<u8>,
-}
-
-impl PeerReport {
-    /// Reads the report in `event`; `None` when it is some other event.
-    pub fn of(event: &CallEvent) -> Option<Self> {
-        let CallEvent::RtcpReceived {
-            reports_audio,
-            reports_video,
-            report_blocks,
-            feedback,
-            ..
-        } = event
-        else {
-            return None;
-        };
-        // Every block answering one of our sender reports measures the same path, audio's
-        // as well as video's; the shortest is the one least held up on the way.
-        let now = crate::video_rate::ntp_middle(std::time::SystemTime::now());
-        let round_trip = report_blocks
-            .iter()
-            .filter_map(|block| {
-                crate::video_rate::round_trip(
-                    block.last_sender_report,
-                    block.delay_since_last_sender_report,
-                    now,
-                )
-            })
-            .min();
-        Some(Self {
-            audio: *reports_audio,
-            video: *reports_video,
-            blocks: report_blocks
-                .iter()
-                .map(|block| ReportBlock {
-                    ssrc: block.ssrc,
-                    fraction_lost: block.fraction_lost,
-                    jitter: block.jitter,
-                    extension: block.profile_extension.clone(),
-                })
-                .collect(),
-            round_trip,
-            feedback: feedback
-                .iter()
-                .map(|item| Feedback {
-                    packet_type: item.packet_type,
-                    fmt: item.fmt,
-                    fci: item.fci.clone(),
-                })
-                .collect(),
-        })
-    }
-
-    /// The block about our video, when the report covers nothing else.
-    pub fn video_block(&self) -> Option<&ReportBlock> {
-        (self.video && !self.audio)
-            .then(|| self.blocks.first())
-            .flatten()
     }
 }
 

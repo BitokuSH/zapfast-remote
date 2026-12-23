@@ -1,18 +1,14 @@
 //! A call's devices on this computer: the microphone and speaker of [`super::media`], and the
 //! camera, encoder and decoder of [`VideoPipeline`].
 
-use std::time::Instant;
-
 use anyhow::anyhow;
 
 use super::media::FarEnd;
 use super::ports::{
-    AudioPath, AudioPorts, CallMedia, EngineSignal, MediaOpen, PeerReport, Pictures, VideoPorts,
-    Waiting,
+    AudioPath, AudioPorts, CallMedia, EngineSignal, MediaOpen, Pictures, VideoPorts, Waiting,
 };
 use super::{
-    AudioInput, AudioOutput, RTCP_PAYLOAD_SPECIFIC, VideoPipeline, log_rate_change,
-    missing_audio_device_off_thread, require_video,
+    AudioInput, AudioOutput, VideoPipeline, missing_audio_device_off_thread, require_video,
 };
 
 /// This computer's devices, for a call of an account linked here.
@@ -21,56 +17,6 @@ pub struct LocalMedia {
     pub(super) mic: Option<AudioInput>,
     pub(super) speaker: Option<AudioOutput>,
     pub(super) video_pipe: Option<VideoPipeline>,
-}
-
-impl LocalMedia {
-    /// What one of the peer's reports changes about the camera's rate.
-    fn on_peer_report(&mut self, call_id: &str, report: &PeerReport) {
-        let Some(pipe) = self.video_pipe.as_mut() else {
-            return;
-        };
-        for item in &report.feedback {
-            pipe.feedback.note(item.packet_type, item.fmt, &item.fci);
-            // A PLI or a FIR: a picture the peer could not rebuild.
-            if item.packet_type == 206 && matches!(item.fmt, 1 | 4) {
-                pipe.rate.on_picture_lost(Instant::now());
-            }
-        }
-        // The peer's native video report covers our video stream alone.
-        if let Some(block) = report.video_block() {
-            if !block.extension.is_empty() {
-                pipe.report_extension.clone_from(&block.extension);
-            }
-            pipe.peer_jitter = Some(block.jitter);
-        }
-        if let Some(round_trip) = report.round_trip
-            && let Some(change) = pipe.rate.on_round_trip(round_trip, Instant::now())
-        {
-            log_rate_change(call_id, change);
-        }
-        let blocks: Vec<(u32, u8)> = report
-            .blocks
-            .iter()
-            .map(|block| (block.ssrc, block.fraction_lost))
-            .collect();
-        let estimates: Vec<u32> = report
-            .feedback
-            .iter()
-            .filter(|item| item.packet_type == RTCP_PAYLOAD_SPECIFIC && item.fmt == 15)
-            .filter_map(|item| crate::video_rate::remb_bitrate(&item.fci))
-            .collect();
-        if let Some(change) = pipe.on_rtcp(report.audio, report.video, &blocks, &estimates) {
-            log_rate_change(call_id, change);
-        }
-        // After the estimates, so that a path falling short is capped at what it carries
-        // even when the same packet's REMB says more.
-        if let Some(block) = report.video_block()
-            && let Some(receiving) = crate::video_rate::peer_receiving(&block.extension)
-            && let Some(change) = pipe.on_peer_receiving(receiving)
-        {
-            log_rate_change(call_id, change);
-        }
-    }
 }
 
 impl CallMedia for LocalMedia {
@@ -163,40 +109,8 @@ impl CallMedia for LocalMedia {
     }
 
     fn signal(&mut self, call_id: &str, signal: EngineSignal) {
-        if let EngineSignal::PeerReport(report) = &signal {
-            self.on_peer_report(call_id, report);
-            return;
-        }
-        let Some(pipe) = self.video_pipe.as_mut() else {
-            return;
-        };
-        let change = match signal {
-            EngineSignal::KeyframeNeeded => {
-                pipe.force_keyframe();
-                None
-            }
-            EngineSignal::PeerReport(_) => None,
-            EngineSignal::SendDrops => pipe.on_send_drops(),
-            EngineSignal::FecSent { bytes } => {
-                pipe.on_fec_sent(bytes);
-                None
-            }
-            EngineSignal::BecameActive => {
-                pipe.rate_share.take_queue_drops();
-                None
-            }
-            // Only once the call is up: while the peer's phone rings nothing drains the queue
-            // yet, and what overflows then says nothing about the path.
-            EngineSignal::Heartbeat { active } => {
-                if pipe.rate_share.take_queue_drops() > 0 && active {
-                    pipe.on_capture_drops()
-                } else {
-                    None
-                }
-            }
-        };
-        if let Some(change) = change {
-            log_rate_change(call_id, change);
+        if let Some(pipe) = self.video_pipe.as_mut() {
+            pipe.signal(call_id, signal);
         }
     }
 
@@ -246,49 +160,9 @@ impl CallMedia for LocalMedia {
     }
 
     fn log_video(&self, call_id: &str, marker: &str, fec_packets: u32, fec_bytes: u64) {
-        let Some(pipe) = &self.video_pipe else {
-            return;
-        };
-        let rate = pipe.rate();
-        let feedback = pipe.feedback;
-        let (round_trip, floor) = pipe.rate.round_trips();
-        let counts = pipe.diag.counters.take();
-        let millis = |time: Option<std::time::Duration>| {
-            time.map_or_else(|| "none".to_owned(), |time| time.as_millis().to_string())
-        };
-        log::info!(
-            "[CALL] video send call_id={} at={} bitrate_kbps={} picture={} max_fps={} \
-             peer_nacked_packets={} peer_plis={} peer_firs={} peer_estimates={} \
-             peer_estimate_kbps={} rtt_ms={} rtt_floor_ms={} peer_jitter_ms={} \
-             peer_report_extension={} encoded_frames={} keyframes={} largest_keyframe_kb={} \
-             peer_frames_decoded={} peer_frames_undecodable={} encoder_kbps={} \
-             fec_packets_total={} fec_kb_total={}",
-            call_id,
-            marker,
-            rate.bitrate / 1000,
-            rate.tier().name,
-            rate.tier().fps,
-            feedback.nacked_packets,
-            feedback.picture_loss,
-            feedback.full_intra,
-            feedback.estimates,
-            feedback
-                .last_estimate
-                .map_or_else(|| "none".to_owned(), |bps| (bps / 1000).to_string()),
-            millis(round_trip),
-            millis(floor),
-            pipe.peer_jitter
-                .map_or_else(|| "none".to_owned(), |ticks| (ticks / 90).to_string()),
-            crate::settings::hex(&pipe.report_extension),
-            counts.sent_frames,
-            counts.sent_keyframes,
-            counts.largest_keyframe / 1024,
-            counts.decoded,
-            counts.undecodable,
-            pipe.rate_share.encoder_bitrate(rate) / 1000,
-            fec_packets,
-            fec_bytes / 1024,
-        );
+        if let Some(pipe) = &self.video_pipe {
+            pipe.log_send(call_id, marker, fec_packets, fec_bytes);
+        }
     }
 
     fn shutdown(&mut self) {

@@ -10,13 +10,15 @@
 /// call: offers ring on the phone only, and nothing goes back to WhatsApp about them.
 pub const AVAILABLE: bool = cfg!(feature = "gui");
 
+#[cfg(all(feature = "gui", test))]
+pub use super::fake_camera::{Read, Source, cameras};
 #[cfg(feature = "gui")]
 pub use crate::call_audio::{
     AudioInput, AudioOutput, FarEnd, RATE, microphones, speakers, unavailable,
 };
-#[cfg(feature = "gui")]
+#[cfg(all(feature = "gui", not(test)))]
 pub use crate::camera::{Read, Source, cameras};
-#[cfg(all(feature = "gui", feature = "engine"))]
+#[cfg(all(feature = "gui", any(feature = "engine", feature = "remote")))]
 pub(crate) use crate::video::{orientation_turns, rgb_image};
 
 #[cfg(not(feature = "gui"))]

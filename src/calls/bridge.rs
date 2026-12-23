@@ -70,10 +70,14 @@ pub struct Answer {
 
 impl Answer {
     /// The devices are open. `camera` says whether the camera runs: a computer without one still
-    /// takes part in a video call.
-    pub fn opened(self, camera: bool) {
-        self.camera.store(camera, Ordering::Relaxed);
-        let _ = self.reply.send(Ok(()));
+    /// takes part in a video call. `false` if the call no longer waits for it.
+    pub fn opened(self, camera: bool) -> bool {
+        let before = self.camera.swap(camera, Ordering::Relaxed);
+        let heard = self.reply.send(Ok(())).is_ok();
+        if !heard {
+            self.camera.store(before, Ordering::Relaxed);
+        }
+        heard
     }
 
     /// They cannot be opened, in words for the log and the person.

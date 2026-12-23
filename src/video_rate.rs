@@ -484,7 +484,12 @@ impl RateControl {
             .map_or(round_trip, |floor| floor.min(round_trip));
         self.round_trip_floor = Some(floor);
         self.round_trip = Some(round_trip);
-        let queued = round_trip.saturating_sub(floor);
+        self.on_queue(round_trip.saturating_sub(floor), now)
+    }
+
+    /// Video stands `queued` long in a queue somewhere on the way: to the peer, or to an engine on
+    /// another machine.
+    pub fn on_queue(&mut self, queued: Duration, now: Instant) -> Option<Change> {
         if queued < RISE_DELAY {
             return None;
         }
@@ -1111,6 +1116,19 @@ mod tests {
                 .is_some()
         );
         assert_eq!(control.round_trips().1, Some(floor));
+    }
+
+    #[test]
+    fn a_queue_before_the_engine_cuts_the_rate_and_is_no_round_trip() {
+        let (mut control, _) = control();
+        let now = Instant::now();
+        assert_eq!(control.on_queue(Duration::from_millis(60), now), None);
+        let change = control
+            .on_queue(Duration::from_millis(400), now)
+            .expect("a queue cuts the rate");
+        assert_eq!(change.reason, Reason::Delay(Duration::from_millis(400)));
+        assert_eq!(change.to.bitrate, 595_000);
+        assert_eq!(control.round_trips(), (None, None));
     }
 
     #[test]
