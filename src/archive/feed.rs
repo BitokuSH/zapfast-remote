@@ -57,6 +57,11 @@ pub fn existing_key(archive: &Path) -> Result<Zeroizing<[u8; 32]>> {
     Ok(key)
 }
 
+/// Whether `key` opens the encrypted archive at `archive`. Changes nothing.
+pub fn opens(archive: &Path, key: &[u8; 32]) -> bool {
+    super::encryption::read_only(archive, key).is_ok()
+}
+
 /// One piece of a change: all of it, or the part of a large one that fits
 /// a reply.
 #[derive(Clone, PartialEq, Eq)]

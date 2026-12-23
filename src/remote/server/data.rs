@@ -41,6 +41,36 @@ impl fmt::Display for DataDirError {
 
 impl std::error::Error for DataDirError {}
 
+/// The file a running server keeps locked, in the server's own folder.
+const RUNNING_FILE: &str = "running.lock";
+
+/// Why a server may not run on a data directory. Names no path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimError {
+    /// Another server runs on it.
+    Running,
+    Io(std::io::ErrorKind),
+}
+
+impl fmt::Display for ClaimError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Running => {
+                formatter.write_str("another zapfast-server is running on this data directory")
+            }
+            Self::Io(kind) => write!(formatter, "the data directory: {kind}"),
+        }
+    }
+}
+
+impl std::error::Error for ClaimError {}
+
+/// A data directory claimed for this process, for as long as it lives.
+#[derive(Debug)]
+pub struct Claim {
+    _lock: std::fs::File,
+}
+
 /// Where the server keeps its accounts.
 #[derive(Clone, Debug)]
 pub struct DataDir {
@@ -108,6 +138,35 @@ impl DataDir {
     /// ([`DeviceStore`](super::DeviceStore)).
     pub fn identity_dir(&self) -> PathBuf {
         self.dirs.state.join("server")
+    }
+
+    /// Claims the directory for a server: two on one would each hold the
+    /// accounts' WhatsApp sessions, which then fall out with WhatsApp. The
+    /// system lets go of it however the process ends.
+    pub fn claim(&self) -> Result<Claim, ClaimError> {
+        let io = |error: std::io::Error| ClaimError::Io(error.kind());
+        self.ensure().map_err(io)?;
+        let mut folder = std::fs::DirBuilder::new();
+        folder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+        folder.create(self.identity_dir()).map_err(io)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let lock = options
+            .open(self.identity_dir().join(RUNNING_FILE))
+            .map_err(io)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Err(ClaimError::Running),
+            // Some network folders have no locks.
+            Err(std::fs::TryLockError::Error(error)) => {
+                log::warn!("the data directory cannot be locked: {}", error.kind());
+            }
+        }
+        Ok(Claim { _lock: lock })
     }
 
     /// The folder of the files desktops upload ([`UploadStore`](super::uploads::UploadStore)),
@@ -198,6 +257,28 @@ mod tests {
         assert_eq!(chosen.root(), Path::new("/srv/eq"));
         let chosen = DataDir::choose(os(&[]), Some("/srv/variable".into())).unwrap();
         assert_eq!(chosen.root(), Path::new("/srv/variable"));
+    }
+
+    #[test]
+    fn a_directory_has_one_server_at_a_time() {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::at(root.path().join("data"));
+        let claim = data.claim().unwrap();
+        let again = DataDir::at(root.path().join("data"));
+        assert_eq!(again.claim().unwrap_err(), ClaimError::Running);
+        assert!(ClaimError::Running.to_string().contains("another"));
+        assert!(DataDir::at(root.path().join("other")).claim().is_ok());
+        drop(claim);
+        assert!(again.claim().is_ok());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(data.identity_dir())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
     }
 
     #[test]

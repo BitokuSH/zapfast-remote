@@ -532,3 +532,106 @@ fn the_engine_enables_an_archive_by_its_path() {
     super::disable(&path);
     assert!(super::clock(&path).is_none());
 }
+
+/// A copy of an archive, as a restored backup is, goes on under numbers the
+/// original cannot have given; the original does not, however often it opens.
+#[test]
+fn a_copy_of_an_archive_goes_on_far_ahead() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("archive.db");
+    let capture = |archive: &Archive, path: &Path| {
+        super::enable(path);
+        assert!(archive.capture_if_enabled(path));
+        super::disable(path);
+        archive.change_log_state().unwrap()
+    };
+    let archive = encrypted(&path, 7);
+    capture(&archive, &path);
+    turn(&archive, |archive| {
+        archive.ensure_chat("fixture", "Fixture").unwrap()
+    });
+    let left = archive.change_log_state().unwrap();
+    drop(archive);
+    let archive = encrypted(&path, 7);
+    assert_eq!(capture(&archive, &path), left, "the same file goes on");
+    drop(archive);
+
+    let copy = directory.path().join("copy.db");
+    std::fs::copy(&path, &copy).unwrap();
+    let archive = encrypted(&copy, 7);
+    let state = capture(&archive, &copy);
+    assert!(state.last > left.last + 1_000_000);
+    assert_eq!(state.snapshot_from, state.last);
+    // Wherever a replica of the original was, or gets to.
+    for applied in [0, left.last, left.last + 5_000, state.last - 1] {
+        assert!(state.must_snapshot(applied));
+    }
+    assert!(!state.must_snapshot(state.last));
+    // Even one ahead of everything here.
+    assert!(state.must_snapshot(state.last + 1));
+    turn(&archive, |archive| {
+        archive.ensure_chat("fixture-2", "Fixture").unwrap()
+    });
+    assert_eq!(archive.change_log_state().unwrap().last, state.last + 1);
+    drop(archive);
+    let archive = encrypted(&copy, 7);
+    assert_eq!(capture(&archive, &copy).last, state.last + 1);
+}
+
+/// A disk that fills up in the middle of a turn: whatever of the turn is
+/// kept is logged, so a replica still ends with the archive's rows.
+#[test]
+fn a_full_disk_loses_no_change_the_archive_kept() {
+    use crate::archive::replicated::assert_same_tables;
+    let directory = tempfile::tempdir().unwrap();
+    let archive = encrypted(&directory.path().join("archive.db"), 7);
+    let replica = encrypted(&directory.path().join("replica.db"), 9);
+    archive.start_capture_for_test();
+    let file = |archive: &Archive, from: usize, raw: usize| {
+        (from..from + 20)
+            .filter(|n| {
+                let row = message("fixture", &format!("M{n}"), *n as i64, false);
+                archive.insert_message(&row, Some(&vec![1; raw])).is_ok()
+            })
+            .count()
+    };
+    turn(&archive, |archive| {
+        archive.ensure_chat("fixture", "Fixture").unwrap();
+        assert_eq!(file(archive, 0, 100), 20);
+    });
+    let pages = |archive: &Archive, limit: i64| {
+        archive
+            .connection_for_test()
+            .query_row(&format!("PRAGMA max_page_count = {limit}"), [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    let used: i64 = archive
+        .connection_for_test()
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .unwrap();
+    pages(&archive, used + 8);
+    let mut failed = 0;
+    for n in 1..4 {
+        // As the worker does: a write or a commit that fails is logged and
+        // the next turn comes.
+        if archive.begin_batch().is_ok() {
+            failed += 20 - file(&archive, n * 20, 6_000);
+            failed += usize::from(archive.end_batch().is_err());
+        }
+        assert!(!archive.in_batch_for_test(), "no transaction is left open");
+    }
+    assert!(failed > 0, "the disk was full");
+    pages(&archive, 1_000_000);
+    turn(&archive, |archive| {
+        assert_eq!(file(archive, 200, 6_000), 20);
+    });
+    for (_, changeset) in log(&archive).into_iter().skip(1) {
+        apply(
+            replica.connection_for_test(),
+            &changeset.expect("a changeset"),
+        );
+    }
+    assert_same_tables(archive.connection_for_test(), replica.connection_for_test());
+}

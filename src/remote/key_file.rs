@@ -27,6 +27,9 @@ use zeroize::Zeroizing;
 /// The variable naming the key file.
 pub const KEY_FILE_VARIABLE: &str = "ZAPFAST_KEY_FILE";
 
+/// The service archive keys are filed under.
+const ARCHIVE_SERVICE: &str = "rocks.zapfast.ZapFast";
+
 /// First line of a new key file.
 const HEADER: &str = "# ZapFast archive keys. Keep this file private and backed up: without it the archives cannot be read.\n";
 
@@ -54,6 +57,47 @@ impl Store {
     /// The store in the file at `path`, which need not exist yet.
     pub fn at(path: PathBuf) -> Arc<Self> {
         Arc::new(Self { path })
+    }
+}
+
+impl Store {
+    /// Gives the archive at `archive` its key again when its folder has
+    /// another name than the one its key is filed under, as after a backup
+    /// was restored to another place: the name is a digest of the folder.
+    /// Every key in the file is tried, and the one that opens the archive is
+    /// filed under the new name too. Whether that was done; an archive whose
+    /// key is known, or whose key is not here at all, is left as it is.
+    pub fn adopt(&self, archive: &Path) -> anyhow::Result<bool> {
+        use crate::archive::{archive_key_identity, feed};
+        if !archive.try_exists()? {
+            return Ok(false);
+        }
+        let identity = archive_key_identity(archive)?;
+        let entry = self.build(ARCHIVE_SERVICE, &identity, None)?;
+        match entry.get_secret() {
+            Err(Error::NoEntry) => {}
+            Ok(_) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        }
+        let Some(text) = read(&self.path)? else {
+            return Ok(false);
+        };
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            if words.next() != Some(ARCHIVE_SERVICE) {
+                continue;
+            }
+            let Some(secret) = words.nth(1).and_then(decode).map(Zeroizing::new) else {
+                continue;
+            };
+            if let Ok(key) = <&[u8; 32]>::try_from(secret.as_slice())
+                && feed::opens(archive, key)
+            {
+                entry.set_secret(key)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -340,6 +384,51 @@ mod tests {
                 .is_err(),
             "a name with a space could not be read back"
         );
+    }
+
+    /// A backup of the data and the keys restored to another folder, whose
+    /// name the keys are not filed under.
+    #[test]
+    fn a_moved_archive_gets_its_own_key_back() {
+        use crate::archive::{Archive, archive_key_identity};
+        let dir = tempfile::tempdir().unwrap();
+        let (store, path) = store(&dir);
+        let archive = |place: &str, id: &str| {
+            let folder = dir.path().join(place).join("state/accounts").join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            folder.join("archive.db")
+        };
+        let keys = [("1", [21; 32]), ("2", [22; 32])];
+        for (id, key) in &keys {
+            let old = archive("old", id);
+            Archive::open_encrypted_for_test(&old, key).unwrap();
+            store
+                .build(ARCHIVE_SERVICE, &archive_key_identity(&old).unwrap(), None)
+                .unwrap()
+                .set_secret(key)
+                .unwrap();
+            std::fs::copy(&old, archive("new", id)).unwrap();
+        }
+        for (id, key) in &keys {
+            let new = archive("new", id);
+            assert!(store.adopt(&new).unwrap());
+            let entry = store
+                .build(ARCHIVE_SERVICE, &archive_key_identity(&new).unwrap(), None)
+                .unwrap();
+            assert_eq!(entry.get_secret().unwrap(), key);
+            assert!(!store.adopt(&new).unwrap(), "once is enough");
+            assert!(!store.adopt(&archive("old", id)).unwrap());
+        }
+
+        // Without its key the archive stays as it is, and gets no other.
+        let lost = archive("new", "3");
+        Archive::open_encrypted_for_test(&lost, &[23; 32]).unwrap();
+        let bytes = std::fs::read(&lost).unwrap();
+        let file = std::fs::read(&path).unwrap();
+        assert!(!store.adopt(&lost).unwrap());
+        assert_eq!(std::fs::read(&lost).unwrap(), bytes);
+        assert_eq!(std::fs::read(&path).unwrap(), file);
+        assert!(!store.adopt(&archive("new", "4")).unwrap(), "no archive");
     }
 
     #[test]

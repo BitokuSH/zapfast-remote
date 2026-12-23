@@ -21,6 +21,12 @@
 //! are dropped, and `low_water` records the oldest one still kept, so a
 //! client that would need a dropped entry knows to take a snapshot instead.
 //!
+//! A server restored from a backup gives numbers a second time, to other
+//! changes than its desktops already have under them. The log remembers when
+//! its file was made, which a copy does not keep: an archive that is a copy
+//! goes on [`COPY_GAP`] numbers further, with a marker, so each replica
+//! takes a snapshot whatever number it had reached.
+//!
 //! Only the server's engine turns capture on ([`enable`]), so a desktop
 //! built with every feature still writes its archive as upstream does.
 //! Nothing here logs a row's content: only counts and sizes.
@@ -42,6 +48,10 @@ pub const RETENTION_SECONDS: i64 = 30 * 24 * 60 * 60;
 /// default). The newest entry stays even when it alone is larger.
 pub const RETENTION_BYTES: u64 = 1 << 30;
 
+/// How many numbers a restored copy leaves out: more than the archive it
+/// was copied from can have given since.
+const COPY_GAP: i64 = 1_000_000_000;
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS change_log (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -60,6 +70,23 @@ const EPOCH: &str = "epoch";
 const SNAPSHOT_FROM: &str = "snapshot_from";
 const LOW_WATER: &str = "low_water";
 const DERIVED_PENDING: &str = "derived_pending";
+const FILE: &str = "file";
+
+/// What tells the archive's file from a copy of it: when it was made, or
+/// where that is not known, its number on the disk.
+fn file_mark(archive: &Path) -> Option<String> {
+    let file = std::fs::metadata(archive).ok()?;
+    let made = file.created().ok().and_then(|made| {
+        let made = made.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(format!("made {}", made.as_nanos()))
+    });
+    #[cfg(unix)]
+    let made = made.or_else(|| {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!("number {}", file.ino()))
+    });
+    made
+}
 
 /// The number of the newest change an account's archive committed, shared
 /// by its worker, which advances it, and the hub, which tags broadcasts
@@ -218,7 +245,7 @@ impl Archive {
         let Some(clock) = clock(archive) else {
             return false;
         };
-        match self.start_capture(clock) {
+        match self.start_capture(clock, file_mark(archive)) {
             Ok(()) => true,
             Err(error) => {
                 log::error!("archive changes are not captured: {error}");
@@ -232,8 +259,13 @@ impl Archive {
         self.capture.borrow().is_some()
     }
 
-    /// Starts capturing with `clock`, which learns the log's newest change.
-    fn start_capture(&self, clock: Arc<ChangeClock>) -> Result<()> {
+    /// Starts capturing with `clock`, which learns the log's newest change,
+    /// into the file `mark` tells from its copies.
+    pub(super) fn start_capture(
+        &self,
+        clock: Arc<ChangeClock>,
+        mark: Option<String>,
+    ) -> Result<()> {
         // Anything written since the connection opened (`prepare`'s fixups)
         // was not captured.
         let unseen = self.connection.total_changes() > 0;
@@ -249,7 +281,14 @@ impl Archive {
             [],
             |row| row.get(0),
         )?;
-        clock.set(last_seq(&self.connection)?);
+        let last = last_seq(&self.connection)?;
+        clock.set(last);
+        let marked = match state(&self.connection, FILE)? {
+            Some(rusqlite::types::Value::Text(marked)) => Some(marked),
+            _ => None,
+        };
+        // A log from before this was noted may be a copy as well.
+        let copied = last > 0 && mark.is_some() && marked != mark;
         let schema_changed = known.as_deref() != Some(epoch.as_str());
         *self.capture.borrow_mut() = Some(Capture {
             session: session(&self.connection)?,
@@ -259,15 +298,25 @@ impl Archive {
             bytes: bytes.max(0) as u64,
             snapshot: false,
         });
-        if schema_changed || unseen || pending {
+        if schema_changed || unseen || pending || copied {
             log::info!(
-                "archive change log: snapshot required (schema {}, opening writes {}, backfill {})",
+                "archive change log: snapshot required (schema {}, opening writes {}, backfill {}, file {})",
                 if schema_changed { "changed" } else { "same" },
                 if unseen { "yes" } else { "no" },
                 if pending { "interrupted" } else { "none" },
+                if copied { "copied" } else { "same" },
             );
             self.begin_batch()?;
             self.snapshot_required();
+            if copied {
+                self.connection.execute(
+                    "UPDATE sqlite_sequence SET seq = seq + ?1 WHERE name = 'change_log'",
+                    [COPY_GAP],
+                )?;
+            }
+            if let Some(mark) = &mark {
+                set_state(&self.connection, FILE, mark.as_str())?;
+            }
             self.connection.execute(
                 "DELETE FROM change_log_state WHERE key = ?1",
                 [DERIVED_PENDING],
@@ -442,7 +491,8 @@ impl Archive {
     #[cfg(test)]
     pub(crate) fn start_capture_for_test(&self) -> Arc<ChangeClock> {
         let clock = Arc::new(ChangeClock::default());
-        self.start_capture(clock.clone()).expect("start capture");
+        self.start_capture(clock.clone(), None)
+            .expect("start capture");
         clock
     }
 

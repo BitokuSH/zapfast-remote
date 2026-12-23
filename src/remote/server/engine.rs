@@ -37,6 +37,19 @@ impl Engine for WhatsApp {
     fn start(&self, dirs: &AccountDirs, waker: Waker) -> Backend {
         // Each turn of the worker commits with its changeset (ADR-007).
         crate::archive::capture::enable(&dirs.archive_db());
+        if let Ok(keys) = crate::remote::key_file::Store::from_env() {
+            match keys.adopt(&dirs.archive_db()) {
+                Ok(true) => log::info!(
+                    "account {}: its folder moved; its archive's key was found",
+                    dirs.id
+                ),
+                Ok(false) => {}
+                Err(_) => log::warn!(
+                    "account {}: the archive keys could not be read or written",
+                    dirs.id
+                ),
+            }
+        }
         // The worker words its errors in one language; each client keeps
         // its own for what it draws.
         let mut backend = Backend::spawn(dirs.clone(), crate::i18n::Locale::default(), waker);

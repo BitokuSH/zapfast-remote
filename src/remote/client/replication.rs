@@ -351,6 +351,9 @@ impl Replication {
         for account in accounts {
             if let Some(follower) = self.followers.get_mut(&account) {
                 follower.unsupported = false;
+                // A server restored from a backup has not got as far as the
+                // last connection said, and is not to be asked for it.
+                follower.server_last = 0;
                 follower.want_pull = true;
                 follower.pulled = false;
             }

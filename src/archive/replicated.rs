@@ -70,9 +70,12 @@ pub struct LogState {
 
 impl LogState {
     /// Whether a replica that reflects change `applied` must take a
-    /// snapshot rather than apply the changes after it.
+    /// snapshot rather than apply the changes after it. One further than
+    /// the log is of an archive that was since restored from a backup.
     pub fn must_snapshot(&self, applied: u64) -> bool {
-        applied < self.snapshot_from || applied.saturating_add(1) < self.low_water
+        applied < self.snapshot_from
+            || applied.saturating_add(1) < self.low_water
+            || applied > self.last
     }
 }
 

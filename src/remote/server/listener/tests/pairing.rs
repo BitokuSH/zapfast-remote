@@ -257,3 +257,44 @@ async fn a_pairing_session_logs_no_secret() {
         );
     }
 }
+
+/// The server's whole folder copied to another computer: the desktops know
+/// it by its certificate and it knows them, so nobody pairs again.
+#[tokio::test]
+async fn a_server_restored_elsewhere_keeps_its_desktops() {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &to.join(entry.file_name()));
+            } else {
+                std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+    let old = tempfile::tempdir().unwrap();
+    let data = DataDir::at(old.path());
+    let store = Arc::new(DeviceStore::open(&data.identity_dir()).unwrap());
+    let server = Server::on(data, ListenerConfig::default(), store.clone()).await;
+    let pinned = server.fingerprint;
+    let secret = store.create_code(&server.address(), pinned).unwrap();
+    let (mut link, welcome) = pair(&secret).await.unwrap();
+    let key = welcome.device_key.clone().expect("a key");
+    link.close().await;
+    server.stop().await;
+
+    let new = tempfile::tempdir().unwrap();
+    copy(old.path(), new.path());
+    drop(old);
+    let data = DataDir::at(new.path());
+    let store = Arc::new(DeviceStore::open(&data.identity_dir()).unwrap());
+    let server = Server::on(data, ListenerConfig::default(), store).await;
+    assert_eq!(server.fingerprint, pinned);
+    let hello = with_key(&welcome, &key);
+    let (mut link, _) = connector::connect(&server.address(), pinned, hello)
+        .await
+        .unwrap();
+    ping(&mut link).await;
+    server.stop().await;
+}

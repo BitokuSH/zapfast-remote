@@ -109,6 +109,13 @@ fn run(version: &'static str, args: Vec<OsString>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let _claim = match data.claim() {
+        Ok(claim) => claim,
+        Err(error) => {
+            eprintln!("zapfast-server: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let identity = match Identity::load_or_create(&data.identity_dir()) {
         Ok((identity, made)) => {
             if made {
