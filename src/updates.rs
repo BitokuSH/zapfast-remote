@@ -34,8 +34,17 @@ pub const CONFIG: UpdateConfig = UpdateConfig {
     )
 };
 
-/// An updater on the proxy-aware reqwest client.
+/// Whether this build looks for releases and installs them. `CONFIG` names
+/// upstream's releases, which have no remote mode: a build with it that took
+/// one would lose it, and with it every server account. So it asks nobody and
+/// replaces nothing, however it was installed, until the fork has a signing
+/// key and an update channel of its own.
+pub const ENABLED: bool = !cfg!(feature = "remote");
+
+/// An updater on the proxy-aware reqwest client. Every check, download and
+/// install starts here, so refusing here is enough.
 pub fn updater() -> anyhow::Result<Updater> {
+    anyhow::ensure!(ENABLED, "This build does not update itself.");
     crate::proxy::https_ready();
     let mut builder = reqwest::blocking::Client::builder();
     if let Some(proxy) = crate::proxy::reqwest_proxy() {
@@ -55,8 +64,17 @@ mod tests {
         assert_eq!(CONFIG.slug, "zapfast");
     }
 
+    #[cfg(not(feature = "remote"))]
     #[test]
     fn the_updater_starts_on_github() {
         assert!(updater().unwrap().source().is_github());
+    }
+
+    /// Upstream's releases have no remote mode, so a build with it must not
+    /// even ask for one.
+    #[cfg(feature = "remote")]
+    #[test]
+    fn a_build_with_remote_mode_has_no_updater() {
+        assert!(updater().is_err());
     }
 }

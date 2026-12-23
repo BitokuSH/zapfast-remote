@@ -31,11 +31,12 @@ jobs:
         env:
           # bindgen, for SQLite's session extension.
           LIBCLANG_PATH: C:\Program Files\LLVM\bin
-      # Without the portable marker, which would let the app update itself to
-      # upstream's builds: those have no remote mode.
+      # Without the portable marker: a build with remote mode never updates
+      # itself (src/updates.rs), so it does not say it can.
       - name: Package
         shell: bash
         run: |
+          bash packaging/test-no-updater.sh target/x86_64-pc-windows-msvc/release/zapfast.exe
           mkdir dist
           cp target/x86_64-pc-windows-msvc/release/zapfast.exe README.md LICENSE THIRD-PARTY-NOTICES.md dist/
       - uses: actions/upload-artifact@v7
