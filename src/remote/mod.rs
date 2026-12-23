@@ -30,6 +30,8 @@ pub mod server;
 pub mod tls;
 #[cfg(any(feature = "remote", feature = "server"))]
 pub mod transport;
+#[cfg(any(feature = "remote", feature = "server"))]
+pub mod upgrade;
 pub mod waker;
 #[cfg(any(feature = "remote", feature = "server"))]
 pub mod websocket;

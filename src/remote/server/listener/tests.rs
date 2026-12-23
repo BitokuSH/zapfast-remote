@@ -496,6 +496,7 @@ fn listen_errors_name_no_address() {
 }
 
 mod pairing;
+mod strangers;
 
 #[tokio::test]
 async fn blobs_cross_real_sockets_both_ways() {

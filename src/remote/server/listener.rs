@@ -32,6 +32,7 @@ use super::identity::{Identity, IdentityError};
 use crate::remote::PROTOCOL_VERSION;
 use crate::remote::codec::{Channel, Message};
 use crate::remote::transport::{Transport, TransportError};
+use crate::remote::upgrade;
 use crate::remote::websocket::{IDLE_TIMEOUT, WebSocket, limits};
 use crate::remote::wire::{Frame, FrameError, Hello, Refusal, Welcome};
 
@@ -249,8 +250,9 @@ async fn handshake(
             }
         };
         let builder = tokio_websockets::ServerBuilder::new().limits(limits());
-        match builder.accept(stream).await {
-            Ok((_request, stream)) => Some(WebSocket::new(stream, Some(config.idle))),
+        let mut stream = stream;
+        match upgrade::accept(&mut stream).await {
+            Ok(()) => Some(WebSocket::new(builder.serve(stream), Some(config.idle))),
             Err(_) => {
                 log::debug!("a connection failed the WebSocket upgrade");
                 None

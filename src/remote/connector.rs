@@ -19,16 +19,13 @@ use tokio::net::TcpStream;
 use super::codec::{Channel, Message};
 use super::tls::{self, Fingerprint};
 use super::transport::{Transport, TransportError};
+use super::upgrade;
 use super::websocket::{IDLE_TIMEOUT, WebSocket, limits};
 use super::wire::{Frame, Hello, Refusal, Welcome};
 
 /// How long dialing, TLS, the WebSocket upgrade and the handshake may take
 /// together.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// The path the client asks for. The server serves one connection kind and
-/// does not look at it.
-const URI: &str = "wss://zapfast-server/";
 
 /// A connection to a server, after its `Welcome`.
 pub type Connection = WebSocket<tokio_rustls::client::TlsStream<TcpStream>>;
@@ -98,17 +95,16 @@ async fn dial(
     let peer = tcp.peer_addr().ok();
     let config = tls::client_config(pinned).map_err(|_| ConnectError::Tls)?;
     let name = ServerName::try_from(tls::SERVER_NAME).map_err(|_| ConnectError::Tls)?;
-    let stream = tokio_rustls::TlsConnector::from(Arc::new(config))
+    let mut stream = tokio_rustls::TlsConnector::from(Arc::new(config))
         .connect(name, tcp)
         .await
         .map_err(|error| tls_failure(&error))?;
-    let (stream, _) = tokio_websockets::ClientBuilder::new()
-        .uri(URI)
-        .map_err(|_| ConnectError::WebSocket)?
-        .limits(limits())
-        .connect_on(stream)
+    upgrade::request(&mut stream)
         .await
         .map_err(|_| ConnectError::WebSocket)?;
+    let stream = tokio_websockets::ClientBuilder::new()
+        .limits(limits())
+        .take_over(stream);
     let mut link = WebSocket::new(stream, Some(IDLE_TIMEOUT)).reached_at(peer);
     let frame = Frame::Hello(hello);
     link.send(Message::Frame {
