@@ -24,7 +24,7 @@
 //! A server restored from a backup gives numbers a second time, to other
 //! changes than its desktops already have under them. The log remembers when
 //! its file was made, which a copy does not keep: an archive that is a copy
-//! goes on [`COPY_GAP`] numbers further, with a marker, so each replica
+//! goes on `COPY_GAP` numbers further, with a marker, so each replica
 //! takes a snapshot whatever number it had reached.
 //!
 //! Only the server's engine turns capture on ([`enable`]), so a desktop

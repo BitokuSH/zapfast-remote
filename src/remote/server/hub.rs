@@ -54,7 +54,7 @@
 //! answer by request id, and a `Cancel` stops either.
 //!
 //! What waits for a connection is bounded by its bytes
-//! ([`outgoing`](super::outgoing)), not by how many frames it is: a burst of
+//! ([`outgoing`]), not by how many frames it is: a burst of
 //! small events, as a first history sync is, drops nobody who reads.
 //!
 //! Logs name connections, devices and accounts by the hub's numbers, and

@@ -12,7 +12,7 @@
 //! shares those bytes ([`Encoded`]). Of whole lists (the chats, the labels,
 //! the number of the newest change), which say everything again each time,
 //! an older one that waits is let go for a newer one once a client is behind
-//! ([`BEHIND`]): it would only be drawn over.
+//! (`BEHIND`): it would only be drawn over.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
