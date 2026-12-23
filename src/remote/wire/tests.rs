@@ -240,6 +240,7 @@ fn handshake_frames_round_trip() {
                 name: Some("Me".into()),
                 linked: true,
             }],
+            voice_uploads: true,
         }),
         Frame::Ping(Ping { seq: 1 }),
         Frame::Pong(Pong { seq: 1 }),
@@ -515,6 +516,7 @@ fn messaging_round_trips() {
                 chat: chat(),
                 samples: vec![0.0, 0.5, -0.25],
                 quoting: None,
+                upload: None,
             },
         ),
         action(
@@ -1037,6 +1039,7 @@ fn debug_never_prints_a_secret() {
             device_id: DeviceId("d1".into()),
             device_key: Some(Secret::new(secrets[1])),
             accounts: Vec::new(),
+            voice_uploads: true,
         }),
         notice(Broadcast::Link(LinkState::Unlinked {
             qr: Some(Secret::new(secrets[2])),
@@ -1098,4 +1101,34 @@ fn debug_never_prints_a_secret() {
         let encoded = serde_json::to_string(frame).unwrap();
         assert!(secrets.iter().any(|secret| encoded.contains(secret)));
     }
+}
+
+/// Step 7.2 lets a voice message be an upload without a new protocol: a
+/// server that says nothing of it takes none, and one that does is read by
+/// a desktop that knows nothing of it.
+#[test]
+fn a_server_from_before_voice_uploads_is_told_apart() {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Before {
+        protocol: u32,
+        server_version: String,
+        device_id: DeviceId,
+        device_key: Option<Secret>,
+        accounts: Vec<AccountSummary>,
+    }
+    let before = Before {
+        protocol: 6,
+        server_version: "1.0.0".into(),
+        device_id: DeviceId("d1".into()),
+        device_key: None,
+        accounts: Vec::new(),
+    };
+    let read: Welcome = rmp_serde::from_slice(&rmp_serde::to_vec_named(&before).unwrap()).unwrap();
+    assert!(!read.voice_uploads);
+    let now = Welcome {
+        voice_uploads: true,
+        ..read
+    };
+    let read: Before = rmp_serde::from_slice(&rmp_serde::to_vec_named(&now).unwrap()).unwrap();
+    assert_eq!(read.protocol, 6);
 }

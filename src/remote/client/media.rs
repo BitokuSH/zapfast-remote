@@ -81,6 +81,12 @@ impl ClientMedia {
         &self.inner.account
     }
 
+    /// Where files are made of what a command carries in memory (the
+    /// [`made`](super::made) module).
+    pub(super) fn made_folder(&self) -> PathBuf {
+        self.inner.media.with_file_name(super::made::FOLDER)
+    }
+
     fn known(&self) -> std::sync::MutexGuard<'_, HashMap<BlobRef, PathBuf>> {
         self.inner
             .known

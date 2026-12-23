@@ -225,6 +225,8 @@ fn to_wire(
             chat,
             samples,
             quoting,
+            // The connection names it.
+            upload: None,
         }),
         Command::SendSticker {
             chat,
@@ -728,9 +730,21 @@ fn from_action(
             chat,
             samples,
             quoting,
+            upload,
         } => Command::SendVoice {
             chat,
-            samples,
+            samples: match upload {
+                Some(voice) => {
+                    let path = uploaded(files, voice.upload, "SendVoice")?;
+                    let samples = crate::remote::recording::read(&path)
+                        .map_err(|_| ConvertError::Refused { name: "SendVoice" })?;
+                    if samples.len() as u64 != voice.samples {
+                        return Err(ConvertError::Refused { name: "SendVoice" });
+                    }
+                    samples
+                }
+                None => samples,
+            },
             quoting,
         },
         Action::SendSticker {

@@ -89,6 +89,11 @@ pub trait Transport {
         None
     }
 
+    /// What the network said when the connection failed, for the log.
+    fn fault(&self) -> Option<std::io::ErrorKind> {
+        None
+    }
+
     /// The address of the other end, which a call's QUIC goes to as well
     /// (ADR-010); `None` where there is no network between.
     fn peer(&self) -> Option<std::net::SocketAddr> {

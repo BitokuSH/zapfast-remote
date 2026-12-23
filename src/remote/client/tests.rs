@@ -30,6 +30,7 @@ mod offline;
 mod queries;
 mod replica;
 mod robust;
+mod sending;
 mod sound;
 mod video;
 

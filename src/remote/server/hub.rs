@@ -97,7 +97,7 @@ use crate::remote::transport::Transport;
 use crate::remote::wire::{
     AccountSummary, Action, BlobRef, BlobRequest, Broadcast, CallMedia, CallName, CallState,
     ChangeSeq, DeviceId, Frame, FrameError, LinkState, Notice, Pong, Rejoin, RemoteAccountId,
-    Reply, ReplyBody, Request, RequestBody, RequestFailure, Unrequested,
+    Reply, ReplyBody, Request, RequestBody, RequestFailure, Unrequested, Unsent,
 };
 
 mod replication;
@@ -332,19 +332,22 @@ async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot:
     let connection = link.connection;
     // A chunk in smaller ones, while a call's sound shares the connection.
     let mut pieces: VecDeque<BlobChunk> = VecDeque::new();
+    let mut why = None;
     if started.await.is_ok() {
         'serving: loop {
             tokio::select! {
                 frame = link.outgoing.next() => match frame {
                     Some(frame) => {
-                        if transport.send_encoded(frame.bytes().to_vec()).await.is_err() {
+                        if let Err(error) = transport.send_encoded(frame.bytes().to_vec()).await {
+                            why = Some(error);
                             break;
                         }
                     }
                     None => break,
                 },
                 packet = link.media.next() => {
-                    if transport.send(Message::Media(packet)).await.is_err() {
+                    if let Err(error) = transport.send(Message::Media(packet)).await {
+                        why = Some(error);
                         break;
                     }
                 }
@@ -372,12 +375,16 @@ async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot:
                             }
                         }
                     },
-                    Err(_) => break,
+                    Err(error) => {
+                        why = Some(error);
+                        break;
+                    }
                 },
                 () = link.media.chunk_room(), if !pieces.is_empty() => {
                     if let Some(piece) = pieces.pop_front() {
                         link.media.chunk_sent(piece.bytes.len());
-                        if transport.send(Message::Blob(piece)).await.is_err() {
+                        if let Err(error) = transport.send(Message::Blob(piece)).await {
+                            why = Some(error);
                             break;
                         }
                     }
@@ -385,7 +392,8 @@ async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot:
                 chunk = link.chunks.recv(), if pieces.is_empty() => {
                     // Frames already waiting overtake the chunk.
                     while let Some(frame) = link.outgoing.try_next() {
-                        if transport.send_encoded(frame.bytes().to_vec()).await.is_err() {
+                        if let Err(error) = transport.send_encoded(frame.bytes().to_vec()).await {
+                            why = Some(error);
                             break 'serving;
                         }
                     }
@@ -394,7 +402,8 @@ async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot:
                             pieces.extend(split(chunk, CHUNK));
                         }
                         Some(chunk) => {
-                            if transport.send(chunk).await.is_err() {
+                            if let Err(error) = transport.send(chunk).await {
+                                why = Some(error);
                                 break;
                             }
                         }
@@ -402,6 +411,12 @@ async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot:
                     }
                 },
             }
+        }
+    }
+    if let Some(error) = why {
+        match transport.fault() {
+            Some(kind) => log::info!("connection {connection} ended: {error} ({kind})"),
+            None => log::info!("connection {connection} ended: {error}"),
         }
     }
     transport.close().await;
@@ -1624,6 +1639,16 @@ impl Hub {
                 };
                 match self.routes.route(&remote, &mut body) {
                     Routed::To(route) => {
+                        // A long recording is too much for a frame; its
+                        // desktop kept the file it came from.
+                        if let ReplyBody::SendRefused {
+                            unsent: Unsent::Voice(samples),
+                            ..
+                        } = &mut body
+                            && samples.len() > crate::remote::recording::IN_REQUEST
+                        {
+                            samples.clear();
+                        }
                         for (upload, gate) in gates {
                             let waiting = self.cancels.entry(route).or_default();
                             waiting.retain(|known| {

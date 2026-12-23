@@ -192,6 +192,7 @@ pub struct WebSocket<S> {
     /// This end is a desktop's: it takes a server's long frames, and hears
     /// the server while one arrives.
     desktop: bool,
+    fault: Option<std::io::ErrorKind>,
 }
 
 impl<S> std::fmt::Debug for WebSocket<S> {
@@ -219,6 +220,7 @@ where
             control_frames: 0,
             activity: None,
             desktop: false,
+            fault: None,
         }
     }
 
@@ -271,6 +273,13 @@ where
     }
 }
 
+fn fault_of(error: &tokio_websockets::Error) -> Option<std::io::ErrorKind> {
+    match error {
+        tokio_websockets::Error::Io(error) => Some(error.kind()),
+        _ => None,
+    }
+}
+
 impl<S> Transport for WebSocket<S>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
@@ -281,11 +290,11 @@ where
 
     async fn send_encoded(&mut self, message: Vec<u8>) -> Result<(), TransportError> {
         let sending = self.stream.send(tokio_websockets::Message::binary(message));
-        tokio::pin!(sending);
+        let mut sending = Box::pin(sending);
         let mut taken = Instant::now();
         let sent = loop {
             let Some(idle) = self.idle else {
-                break sending.await;
+                break sending.as_mut().await;
             };
             if let Ok(sent) = tokio::time::timeout_at(taken + idle, &mut sending).await {
                 break sent;
@@ -295,7 +304,11 @@ where
                 _ => return Err(TransportError::Idle),
             }
         };
-        sent.map_err(|_| TransportError::Closed)
+        drop(sending);
+        sent.map_err(|error| {
+            self.fault = fault_of(&error);
+            TransportError::Closed
+        })
     }
 
     async fn receive(&mut self) -> Result<Message, TransportError> {
@@ -326,7 +339,10 @@ where
                         max: max_len,
                     }));
                 }
-                Some(Err(_)) => return Err(TransportError::Closed),
+                Some(Err(error)) => {
+                    self.fault = fault_of(&error);
+                    return Err(TransportError::Closed);
+                }
                 Some(Ok(message)) => message,
             };
             if message.is_binary() {
@@ -350,6 +366,10 @@ where
                 return Err(TransportError::Codec(CodecError::Malformed));
             }
         }
+    }
+
+    fn fault(&self) -> Option<std::io::ErrorKind> {
+        self.fault
     }
 
     fn heard(&self) -> Option<std::time::Instant> {

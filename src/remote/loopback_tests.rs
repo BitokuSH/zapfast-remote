@@ -196,6 +196,7 @@ impl TestServer {
             device_id: DeviceId("test-device".into()),
             device_key: None,
             accounts: self.accounts(),
+            voice_uploads: true,
         };
         self.send(connection, Frame::Welcome(welcome)).await;
         Served::Welcomed

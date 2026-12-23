@@ -237,8 +237,13 @@ Status: Proposed
 - Upload: the client streams the file to the server and gets an upload id;
   the action (`SendFiles`, `SendImage`, `SendVoice`, `SetGroupPicture`, ...)
   names that id. Uploads expire if unused.
-- Picking, editing, cropping, sticker making and voice encoding stay on the
-  client, as they are local work on local files.
+- Picking, editing, cropping and sticker making stay on the client, as they
+  are local work on local files.
+- A pasted picture becomes on the client the JPEG the worker would make of it
+  and goes as a picked photo, so any server takes it. A voice message longer
+  than four seconds goes as a file of samples that the server's worker
+  encodes; `Welcome.voice_uploads` says whether the server takes one
+  (step 7.2).
 - Default: fetch on demand plus the existing automatic rule (pictures on
   arrival, 64 MiB limit).
 - As built (step 2.5): a fetch serves only a file the server already has;

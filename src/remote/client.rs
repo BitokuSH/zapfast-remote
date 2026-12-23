@@ -73,22 +73,23 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
 use super::classify::{CommandClass, command_class, command_name};
-use super::codec::{BlobChunk, Channel, Message, split};
+use super::codec::{self, BlobChunk, Message, split};
 use super::connector::{self, ConnectError};
 use super::convert::{
-    ClientFiles, ConvertError, MediaCache, Wiring, event_from_broadcast, event_from_reply,
+    ClientFiles, ConvertError, MediaCache, Uploads, Wiring, event_from_broadcast, event_from_reply,
     request_body,
 };
 use super::media::queue::CHUNK;
+use super::recording;
 use super::tls::Fingerprint;
 use super::transport::{Transport, TransportError};
 use super::websocket::{HEARTBEAT, IDLE_TIMEOUT};
 use super::wire::{
     AccountSummary, Action, BlobRef, Broadcast, CallName, CallState, Cancel, DeviceAuth, DeviceId,
     Frame, Hello, Notice, Ping, Pong, Refusal, Rejoin, RemoteAccountId, Reply, ReplyBody, Request,
-    RequestBody, RequestFailure, RequestId, Secret, Side, Unrequested, UploadId,
+    RequestBody, RequestFailure, RequestId, Secret, Side, Unrequested, UploadId, VoiceUpload,
 };
-use crate::backend::{Command, Event, Waker};
+use crate::backend::{Command, Event, Refusal as NotSent, Unsent, Waker};
 use crate::i18n::Locale;
 use crate::model::{ChatId, UploadGate};
 use crate::paths::AccountDirs;
@@ -97,6 +98,7 @@ use crate::util::{Words, words};
 mod calls;
 mod fetch;
 mod local;
+mod made;
 mod media;
 mod offline;
 pub mod pair;
@@ -468,6 +470,7 @@ impl RemoteLink {
         let (reads_tx, reads) = mpsc::channel(upload::READ_AHEAD);
         let (replica_tx, replica_done) = mpsc::unbounded_channel();
         let (voice_tx, voice_told) = mpsc::unbounded_channel();
+        let (made_tx, made_done) = mpsc::unbounded_channel();
         let voice = voice::Voice::new(
             voice_tx,
             config.credentials.device_id.clone(),
@@ -505,6 +508,11 @@ impl RemoteLink {
             voice,
             voice_told,
             chunks: VecDeque::new(),
+            recordings: false,
+            made: made_tx,
+            made_done,
+            sent_files: HashMap::new(),
+            sent_voices: HashMap::new(),
             next_request: 1,
             next_ping: 1,
             dialer: std::marker::PhantomData,
@@ -732,6 +740,7 @@ impl Dial for InProcess {
             device_id: self.device.clone(),
             device_key: None,
             accounts,
+            voice_uploads: true,
         };
         Ok((client, welcome))
     }
@@ -806,7 +815,7 @@ fn backoff(attempt: u32, timing: &Timing) -> Duration {
 /// Why serving one connection ended.
 enum Ended {
     /// Gone: dial again after a wait.
-    Lost,
+    Lost(TransportError),
     /// Asked to reconnect: dial again now.
     Again,
     /// Closed here: stop.
@@ -922,14 +931,32 @@ struct Connection<D: Dial> {
     voice_told: mpsc::UnboundedReceiver<voice::Told>,
     /// Chunks of files waiting for room beside a call's sound.
     chunks: VecDeque<BlobChunk>,
+    /// Whether this server takes a recording as a file.
+    recordings: bool,
+    /// What came of making files of what commands carry.
+    made: mpsc::UnboundedSender<made::Made>,
+    made_done: mpsc::UnboundedReceiver<made::Made>,
+    /// Files made here that were sent, and what deletes each in a while.
+    sent_files: HashMap<PathBuf, tokio::task::AbortHandle>,
+    /// The recordings sent as files on this connection, to hand back.
+    sent_voices: HashMap<RequestId, SentVoice>,
     next_request: u64,
     next_ping: u64,
     /// The dialer's link type, which `serve` takes.
     dialer: std::marker::PhantomData<fn() -> D>,
 }
 
-/// What a call has to say beside what the server says.
+/// A recording sent as a file, should the server refuse it.
+struct SentVoice {
+    file: PathBuf,
+    chat: ChatId,
+    quoting: Option<crate::model::ReplyTarget>,
+}
+
+/// What this computer has to say beside what the server says: a call, or a
+/// file that was made to be sent.
 enum Aside {
+    Made(Box<made::Made>),
     Told(voice::Told),
     Picture(u64, crate::calls::VideoTick),
     /// Nobody took the call back in time.
@@ -937,7 +964,11 @@ enum Aside {
 }
 
 /// The next of it. Dropping the future loses nothing.
-async fn aside(told: &mut mpsc::UnboundedReceiver<voice::Told>, voice: &voice::Voice) -> Aside {
+async fn aside(
+    made: &mut mpsc::UnboundedReceiver<made::Made>,
+    told: &mut mpsc::UnboundedReceiver<voice::Told>,
+    voice: &voice::Voice,
+) -> Aside {
     let given_up = async {
         match voice.gives_up() {
             Some(at) => tokio::time::sleep_until(at.into()).await,
@@ -945,6 +976,7 @@ async fn aside(told: &mut mpsc::UnboundedReceiver<voice::Told>, voice: &voice::V
         }
     };
     tokio::select! {
+        Some(made) = made.recv() => Aside::Made(Box::new(made)),
         Some(told) = told.recv() => Aside::Told(told),
         Ok((session, tick)) = voice.pictures.recv() => Aside::Picture(session, tick),
         () = given_up => Aside::GiveUp,
@@ -992,7 +1024,7 @@ impl<D: Dial> Connection<D> {
                             }
                         }
                         Some((tag, done)) = self.replica_done.recv() => self.replica_offline(tag, done),
-                        aside = aside(&mut self.voice_told, &self.voice) => self.aside(aside),
+                        aside = aside(&mut self.made_done, &mut self.voice_told, &self.voice) => self.aside(aside),
                     }
                 }
             };
@@ -1008,6 +1040,7 @@ impl<D: Dial> Connection<D> {
                     );
                     attempt = 1;
                     outdated = false;
+                    self.recordings = welcome.voice_uploads;
                     self.set_state(ServerState::Connected {
                         accounts: welcome.accounts,
                     });
@@ -1017,10 +1050,7 @@ impl<D: Dial> Connection<D> {
                             return;
                         }
                         Ended::Again => continue,
-                        Ended::Lost => {
-                            log::info!("lost the connection to the server");
-                            backoff(attempt, &self.timing)
-                        }
+                        Ended::Lost(_) => backoff(attempt, &self.timing),
                     }
                 }
                 Err(error) => match after_failure(&error) {
@@ -1068,7 +1098,7 @@ impl<D: Dial> Connection<D> {
                         }
                     }
                     Some((tag, done)) = self.replica_done.recv() => self.replica_offline(tag, done),
-                    aside = aside(&mut self.voice_told, &self.voice) => self.aside(aside),
+                    aside = aside(&mut self.made_done, &mut self.voice_told, &self.voice) => self.aside(aside),
                 }
             }
         }
@@ -1133,7 +1163,7 @@ impl<D: Dial> Connection<D> {
                     }
                 }
                 Some((tag, done)) = self.replica_done.recv() => self.replica_offline(tag, done),
-                aside = aside(&mut self.voice_told, &self.voice) => self.aside(aside),
+                aside = aside(&mut self.made_done, &mut self.voice_told, &self.voice) => self.aside(aside),
             }
         }
     }
@@ -1311,7 +1341,17 @@ impl<D: Dial> Connection<D> {
                     "remote account {}: {name} refused, the account is read-only",
                     account.0
                 );
-                target.emit(Event::Error(words(self.locale, Words::ServerReadOnly)));
+                let read_only = Event::Error(words(self.locale, Words::ServerReadOnly));
+                // What was typed as the connection went is not lost with it.
+                let command = match upload::hand_back(command, NotSent::Offline) {
+                    Ok(refused) => {
+                        target.emit(refused);
+                        target.emit(read_only);
+                        return;
+                    }
+                    Err(command) => *command,
+                };
+                target.emit(read_only);
                 // The window drew the call it asked for.
                 let state = match command {
                     Command::StartCall {
@@ -1363,6 +1403,146 @@ impl<D: Dial> Connection<D> {
             Aside::Told(told) => self.voice_offline(told),
             Aside::Picture(session, tick) => self.picture(session, tick),
             Aside::GiveUp => self.give_up_call(None),
+            Aside::Made(made) => {
+                self.made(*made);
+                self.settle_offline();
+            }
+        }
+    }
+
+    /// Has the file made of what `command` carries, off this task.
+    fn make(&mut self, account: RemoteAccountId, command: Command) {
+        let Some(target) = self.accounts.get(&account) else {
+            return;
+        };
+        let folder = target.files.media.made_folder();
+        let slot = self.sending.hold(&account, &command);
+        let done = self.made.clone();
+        tokio::task::spawn_blocking(move || {
+            let made = made::make(&folder, &command);
+            let _ = done.send(made::Made {
+                account,
+                slot,
+                original: command,
+                made,
+            });
+        });
+    }
+
+    /// A command's file was made: it is uploaded, or the command handed back
+    /// if it could not be made or the connection went meanwhile.
+    fn made(&mut self, made: made::Made) {
+        let made::Made {
+            account,
+            slot,
+            original,
+            made,
+        } = made;
+        match made {
+            Some((command, path)) if self.sending.holds(slot) => {
+                let effects = self.sending.start(
+                    &account,
+                    Some(slot),
+                    command,
+                    vec![path],
+                    self.locale,
+                    &mut self.next_request,
+                );
+                self.outbox.extend(effects);
+            }
+            made => {
+                if let Some((_, path)) = &made {
+                    made::remove(path);
+                }
+                let effects = self.sending.let_go(slot);
+                self.outbox.extend(effects);
+                self.refused(&account, original, NotSent::NotUploaded);
+            }
+        }
+    }
+
+    /// Hands a command that was not sent back to the window.
+    fn refused(&self, account: &RemoteAccountId, command: Command, reason: NotSent) {
+        let Some(sink) = self.accounts.get(account) else {
+            return;
+        };
+        sink.emit(match upload::hand_back(command, reason) {
+            // Pixels that are no picture would be none in the composer.
+            Ok(Event::SendRefused {
+                unsent:
+                    Unsent::Image {
+                        width,
+                        height,
+                        rgba,
+                        ..
+                    },
+                ..
+            }) if u64::from(width) * u64::from(height) * 4 != rgba.len() as u64 => {
+                Event::Error(words(self.locale, Words::UploadFailed))
+            }
+            Ok(event) => event,
+            Err(_) => Event::Error(words(self.locale, Words::UploadFailed)),
+        });
+    }
+
+    /// Files made here went out: each is deleted once the server had time to
+    /// refuse the send.
+    fn sent(&mut self, uploads: &HashMap<PathBuf, UploadId>) {
+        self.sent_files
+            .retain(|_, deleting| !deleting.is_finished());
+        for path in uploads.keys().filter(|path| made::is_made(path)) {
+            let file = path.clone();
+            let deleting = tokio::spawn(async move {
+                tokio::time::sleep(made::KEEP).await;
+                made::remove(&file);
+            });
+            self.sent_files
+                .insert(path.clone(), deleting.abort_handle());
+        }
+    }
+
+    /// Puts back what a refusal names but does not carry: a recording's
+    /// samples. A picture's file stays, since the composer has it again.
+    fn take_back(&mut self, id: Option<RequestId>, body: &mut ReplyBody) {
+        let voice = id.and_then(|id| self.sent_voices.remove(&id));
+        match body {
+            ReplyBody::SendRefused {
+                unsent: super::wire::Unsent::Files { uploads, .. },
+                ..
+            } => {
+                for upload in uploads {
+                    let path = self
+                        .accounts
+                        .values()
+                        .find_map(|sink| sink.files.uploads.path_of(*upload));
+                    if let Some(deleting) = path.and_then(|path| self.sent_files.remove(&path)) {
+                        deleting.abort();
+                    }
+                }
+            }
+            ReplyBody::SendRefused {
+                unsent: super::wire::Unsent::Voice(samples),
+                ..
+            } => {
+                if let Some(voice) = voice {
+                    *samples = recording::read(&voice.file).unwrap_or_default();
+                    made::remove(&voice.file);
+                }
+            }
+            ReplyBody::Failed(_) => {
+                if let Some(voice) = voice {
+                    *body = ReplyBody::SendRefused {
+                        chat: voice.chat,
+                        quoting: voice.quoting,
+                        unsent: super::wire::Unsent::Voice(
+                            recording::read(&voice.file).unwrap_or_default(),
+                        ),
+                        reason: NotSent::NotUploaded,
+                    };
+                    made::remove(&voice.file);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1497,6 +1677,12 @@ impl<D: Dial> Connection<D> {
 
     async fn serve(&mut self, mut link: D::Link) -> Ended {
         let ended = self.serving(&mut link).await;
+        if let Ended::Lost(error) = &ended {
+            match link.fault() {
+                Some(kind) => log::info!("lost the connection to the server: {error} ({kind})"),
+                None => log::info!("lost the connection to the server: {error}"),
+            }
+        }
         // Read-only from this moment: nothing more can be sent (ADR-009).
         self.catching.clear();
         for sink in self.accounts.values() {
@@ -1505,6 +1691,7 @@ impl<D: Dial> Connection<D> {
         link.close().await;
         self.requests.clear();
         self.watches.clear();
+        self.sent_voices.clear();
         // Fetches start again on the next connection; uploads do not
         // (ADR-009), and what they were sending is handed back.
         self.fetches.lost();
@@ -1561,8 +1748,8 @@ impl<D: Dial> Connection<D> {
     }
 
     async fn serving(&mut self, link: &mut D::Link) -> Ended {
-        if self.rejoin(link).await.is_err() {
-            return Ended::Lost;
+        if let Err(error) = self.rejoin(link).await {
+            return Ended::Lost(error);
         }
         let replay: Vec<RemoteAccountId> = self
             .online
@@ -1572,12 +1759,11 @@ impl<D: Dial> Connection<D> {
             .collect();
         for account in replay {
             let sink = self.accounts[&account].id;
-            if self
+            if let Err(error) = self
                 .send_command(link, account, sink, Command::SetOnline(true))
                 .await
-                .is_err()
             {
-                return Ended::Lost;
+                return Ended::Lost(error);
             }
         }
         let followed: Vec<(RemoteAccountId, (ChatId, String))> = self
@@ -1589,12 +1775,8 @@ impl<D: Dial> Connection<D> {
         for (account, watched) in followed {
             let sink = self.accounts[&account].id;
             let command = Command::WatchReceipts(Some(watched));
-            if self
-                .send_command(link, account, sink, command)
-                .await
-                .is_err()
-            {
-                return Ended::Lost;
+            if let Err(error) = self.send_command(link, account, sink, command).await {
+                return Ended::Lost(error);
             }
         }
         // Whatever changed while away, each account starts again from the
@@ -1606,22 +1788,21 @@ impl<D: Dial> Connection<D> {
             .collect();
         for (account, sink) in attached {
             self.catch_up(&account);
-            if self
+            if let Err(error) = self
                 .send_command(link, account, sink, Command::ReplayState)
                 .await
-                .is_err()
             {
-                return Ended::Lost;
+                return Ended::Lost(error);
             }
         }
         // Fetches cut short by the last connection start again.
-        if self.flush(link).await.is_err() {
-            return Ended::Lost;
+        if let Err(error) = self.flush(link).await {
+            return Ended::Lost(error);
         }
         // Each replica asks what it lacks.
         let steps = self.replication.connected(&mut self.next_request);
-        if self.steps(link, steps).await.is_err() {
-            return Ended::Lost;
+        if let Err(error) = self.steps(link, steps).await {
+            return Ended::Lost(error);
         }
         let mut heartbeat = tokio::time::interval(self.timing.heartbeat);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1636,13 +1817,12 @@ impl<D: Dial> Connection<D> {
                 received = link.receive() => match received {
                     Ok(message) => {
                         heard = Instant::now();
-                        if self.receive(link, message).await.is_err() {
-                            return Ended::Lost;
+                        if let Err(error) = self.receive(link, message).await {
+                            return Ended::Lost(error);
                         }
                     }
                     Err(error) => {
-                        log::debug!("the server's connection ended: {error}");
-                        return Ended::Lost;
+                        return Ended::Lost(error);
                     }
                 },
                 control = self.inbox.recv() => match control {
@@ -1652,46 +1832,52 @@ impl<D: Dial> Connection<D> {
                         let id = sink.id;
                         self.register(account.clone(), sink, replica);
                         self.catch_up(&account);
-                        if self.send_command(link, account, id, Command::ReplayState).await.is_err() {
-                            return Ended::Lost;
+                        if let Err(error) = self.send_command(link, account, id, Command::ReplayState).await {
+                            return Ended::Lost(error);
                         }
                     }
                     Some(Control::Unregister { account, sink }) => {
                         self.unregister(&account, sink);
-                        if self.flush(link).await.is_err() {
-                            return Ended::Lost;
+                        if let Err(error) = self.flush(link).await {
+                            return Ended::Lost(error);
                         }
                     }
                     Some(Control::SetLocale(locale)) => self.locale = locale,
                     Some(Control::Devices { account, command }) => self.devices(&account, *command),
                     Some(Control::Request { account, action, answer }) => {
-                        if self.send_own(link, account, action, answer).await.is_err() {
-                            return Ended::Lost;
+                        if let Err(error) = self.send_own(link, account, action, answer).await {
+                            return Ended::Lost(error);
                         }
                     }
                     Some(Control::Send { account, sink, command }) => {
-                        if self.send_command(link, account, sink, *command).await.is_err() {
-                            return Ended::Lost;
+                        if let Err(error) = self.send_command(link, account, sink, *command).await {
+                            return Ended::Lost(error);
                         }
                     }
                 },
                 packet = media.next() => {
-                    if link.send(Message::Media(packet)).await.is_err() {
-                        return Ended::Lost;
+                    if let Err(error) = link.send(Message::Media(packet)).await {
+                        return Ended::Lost(error);
                     }
                 }
                 () = media.chunk_room(), if !self.chunks.is_empty() => {
                     if let Some(chunk) = self.chunks.pop_front() {
                         media.chunk_sent(chunk.bytes.len());
-                        if link.send(Message::Blob(chunk)).await.is_err() {
-                            return Ended::Lost;
+                        if let Err(error) = link.send(Message::Blob(chunk)).await {
+                            return Ended::Lost(error);
                         }
                     }
                 }
-                aside = aside(&mut self.voice_told, &self.voice) => match aside {
+                aside = aside(&mut self.made_done, &mut self.voice_told, &self.voice) => match aside {
                     Aside::Told(told) => {
-                        if self.voice_told(link, told).await.is_err() {
-                            return Ended::Lost;
+                        if let Err(error) = self.voice_told(link, told).await {
+                            return Ended::Lost(error);
+                        }
+                    }
+                    Aside::Made(made) => {
+                        self.made(*made);
+                        if let Err(error) = self.flush(link).await {
+                            return Ended::Lost(error);
                         }
                     }
                     aside => self.aside(aside),
@@ -1700,26 +1886,25 @@ impl<D: Dial> Connection<D> {
                     // A part of a long message is a sign of the server too.
                     let heard = link.heard().map_or(heard, |part| part.max(heard));
                     if heard.elapsed() >= self.timing.idle {
-                        log::info!("the server went silent");
-                        return Ended::Lost;
+                        return Ended::Lost(TransportError::Idle);
                     }
                     let seq = self.next_ping;
                     self.next_ping += 1;
-                    if send_frame(link, Frame::Ping(Ping { seq })).await.is_err() {
-                        return Ended::Lost;
+                    if let Err(error) = send_frame(link, Frame::Ping(Ping { seq })).await {
+                        return Ended::Lost(error);
                     }
                 }
                 Some(read) = self.reads.recv(), if self.chunks.is_empty() => {
                     let effects = self.sending.read_done(read, self.locale);
                     self.outbox.extend(effects);
-                    if self.flush(link).await.is_err() {
-                        return Ended::Lost;
+                    if let Err(error) = self.flush(link).await {
+                        return Ended::Lost(error);
                     }
                 }
                 Some((tag, done)) = self.replica_done.recv() => {
                     let steps = self.replication.done(tag, done, &mut self.next_request);
-                    if self.steps(link, steps).await.is_err() {
-                        return Ended::Lost;
+                    if let Err(error) = self.steps(link, steps).await {
+                        return Ended::Lost(error);
                     }
                 }
                 _ = watching.tick(), if !self.watches.is_empty()
@@ -1731,17 +1916,17 @@ impl<D: Dial> Connection<D> {
                     if let Some((account, update)) = self.voice.tick() {
                         self.redraw_call(&account, update);
                     }
-                    if self.cancel_watched(link).await.is_err() {
-                        return Ended::Lost;
+                    if let Err(error) = self.cancel_watched(link).await {
+                        return Ended::Lost(error);
                     }
                     let steps = self.replication.tick(&mut self.next_request);
-                    if self.steps(link, steps).await.is_err() {
-                        return Ended::Lost;
+                    if let Err(error) = self.steps(link, steps).await {
+                        return Ended::Lost(error);
                     }
                     let cancelled = self.sending.watch(self.locale);
                     self.outbox.extend(cancelled);
-                    if self.flush(link).await.is_err() {
-                        return Ended::Lost;
+                    if let Err(error) = self.flush(link).await {
+                        return Ended::Lost(error);
                     }
                 }
             }
@@ -1812,11 +1997,34 @@ impl<D: Dial> Connection<D> {
             self.voice.open(account, call, video, command);
             return Ok(());
         }
+        match made::plan(&command, self.recordings) {
+            made::Plan::AsItIs => {}
+            made::Plan::File => {
+                self.make(account, command);
+                return Ok(());
+            }
+            made::Plan::ServerTooOld => {
+                log::info!("a long recording was not sent: the server takes none as a file");
+                self.refused(&account, command, NotSent::NotUploaded);
+                if let Some(target) = self.accounts.get(&account) {
+                    target.emit(Event::Error(words(locale, Words::ServerOlder)));
+                }
+                return Ok(());
+            }
+        }
+        let Some(target) = self.accounts.get(&account) else {
+            return Ok(());
+        };
         let paths = upload::files_to_upload(&command, &target.files.media);
         if !paths.is_empty() {
-            let effects =
-                self.sending
-                    .start(&account, command, paths, locale, &mut self.next_request);
+            let effects = self.sending.start(
+                &account,
+                None,
+                command,
+                paths,
+                locale,
+                &mut self.next_request,
+            );
             self.outbox.extend(effects);
             return self.flush(link).await;
         }
@@ -1901,6 +2109,19 @@ impl<D: Dial> Connection<D> {
             return Ok(());
         };
         let name = command_name(&command);
+        let recorded = match &command {
+            Command::SendVoice { chat, quoting, .. } => {
+                uploads.iter().next().map(|(file, upload)| {
+                    let voice = SentVoice {
+                        file: file.clone(),
+                        chat: chat.clone(),
+                        quoting: quoting.clone(),
+                    };
+                    (*upload, voice)
+                })
+            }
+            _ => None,
+        };
         target.files.uploads.prepare(uploads);
         let converted = request_body(command, &mut target.files.client(&account));
         target.files.uploads.settle();
@@ -1927,15 +2148,38 @@ impl<D: Dial> Connection<D> {
         log::debug!("remote account {}: request {} {name}", account.0, id.0);
         self.requests.insert(id, account.clone());
         self.calls.sending(&account, id, &mut converted.value);
-        send_frame(
-            link,
-            Frame::Request(Request {
-                id,
-                account: Some(account),
-                body: converted.value,
-            }),
-        )
-        .await
+        if let Some((upload, voice)) = recorded {
+            if let RequestBody::Action(Action::SendVoice { upload: named, .. }) =
+                &mut converted.value
+            {
+                let bytes = std::fs::metadata(&voice.file).map_or(0, |file| file.len());
+                *named = Some(VoiceUpload {
+                    upload,
+                    samples: bytes / 2,
+                });
+            }
+            self.sent_voices.insert(id, voice);
+        }
+        let frame = Frame::Request(Request {
+            id,
+            account: Some(account.clone()),
+            body: converted.value,
+        });
+        match codec::encode_frame(&frame) {
+            Ok(bytes) => link.send_encoded(bytes).await,
+            Err(error) => {
+                // This send is refused; the connection is as good as before.
+                log::warn!("remote account {}: {name} was not sent: {error}", account.0);
+                if let Some(state) = self.calls.refused(&account, id) {
+                    self.tell_call(&account, state);
+                }
+                if let (Some(sink), Frame::Request(request)) = (self.accounts.get(&account), frame)
+                {
+                    sink.emit(too_large(self.locale, request.body));
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Carries out what the media steps decided, then starts the fetches
@@ -1961,6 +2205,7 @@ impl<D: Dial> Connection<D> {
                         command,
                         uploads,
                     } => {
+                        self.sent(&uploads);
                         self.convert_and_send(link, account, *command, uploads)
                             .await?;
                     }
@@ -2150,16 +2395,22 @@ impl<D: Dial> Connection<D> {
         let id = RequestId(self.next_request);
         self.next_request += 1;
         log::debug!("link request {}", id.0);
-        self.answers.insert(id, (answer, Instant::now()));
-        send_frame(
-            link,
-            Frame::Request(Request {
-                id,
-                account,
-                body: RequestBody::Action(action),
-            }),
-        )
-        .await
+        let frame = Frame::Request(Request {
+            id,
+            account,
+            body: RequestBody::Action(action),
+        });
+        match codec::encode_frame(&frame) {
+            Ok(bytes) => {
+                self.answers.insert(id, (answer, Instant::now()));
+                link.send_encoded(bytes).await
+            }
+            Err(error) => {
+                log::warn!("link request {} was not sent: {error}", id.0);
+                answer(Err(RequestError::Failed(RequestFailure::TooLarge)));
+                Ok(())
+            }
+        }
     }
 
     fn watch(&mut self, id: RequestId, watch: Watch) {
@@ -2290,6 +2541,7 @@ impl<D: Dial> Connection<D> {
     /// that names files the cache lacks waits for them.
     fn reply(&mut self, id: Option<RequestId>, account: RemoteAccountId, mut body: ReplyBody) {
         let locale = self.locale;
+        self.take_back(id, &mut body);
         if let ReplyBody::StateReplay(bodies) = &mut body {
             for body in bodies {
                 if let Broadcast::Call(state) = body {
@@ -2397,7 +2649,40 @@ fn no_device(locale: Locale, command: &Command, missing: &str) -> String {
     )
 }
 
+/// What the window hears of a request too long for a frame: its content
+/// back where the composer takes it.
+fn too_large(locale: Locale, body: RequestBody) -> Event {
+    let (chat, quoting, unsent) = match body {
+        RequestBody::Action(Action::SendText {
+            chat,
+            text,
+            quoting,
+            ..
+        }) => (chat, quoting, Unsent::Text(text)),
+        RequestBody::Action(Action::SendVoice {
+            chat,
+            samples,
+            quoting,
+            ..
+        }) => (chat, quoting, Unsent::Voice(samples)),
+        _ => return Event::Error(words(locale, Words::UploadTooLarge)),
+    };
+    Event::SendRefused {
+        chat,
+        quoting,
+        unsent,
+        reason: NotSent::TooLargeForServer,
+    }
+}
+
+/// Sends one of the connection's own frames. One that does not encode is
+/// left out: that is no fault of the connection's.
 async fn send_frame<T: Transport>(link: &mut T, frame: Frame) -> Result<(), TransportError> {
-    let channel = Channel::of(&frame);
-    link.send(Message::Frame { channel, frame }).await
+    match codec::encode_frame(&frame) {
+        Ok(bytes) => link.send_encoded(bytes).await,
+        Err(error) => {
+            log::warn!("a frame was not sent: {error}");
+            Ok(())
+        }
+    }
 }

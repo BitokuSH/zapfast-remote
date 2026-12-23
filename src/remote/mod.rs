@@ -22,6 +22,7 @@ pub mod key_file;
 pub mod media;
 #[cfg(any(feature = "remote", feature = "server"))]
 pub mod pairing;
+pub mod recording;
 #[cfg(feature = "remote")]
 pub mod replica;
 #[cfg(feature = "server")]

@@ -332,6 +332,7 @@ where
                 device_id: admitted.device.clone(),
                 device_key: admitted.issued_key,
                 accounts: hub.accounts().await,
+                voice_uploads: true,
             };
             link.widen().lift();
             say(&mut link, Frame::Welcome(welcome), config).await.ok()?;

@@ -345,5 +345,7 @@ only; the server keeps its own.
 A file you send is first copied to the server, with its own progress strip
 that you can cancel, and then sent to WhatsApp by the server. A file larger
 than the server accepts (2 GiB) is not sent, and
-the window says so. Sending a whole sticker pack from a desktop is not
+the window says so. A pasted picture and a voice message go the same way. A
+send that does not get through, because the connection went or the server
+refused it, puts what you were sending back in the message field. Sending a whole sticker pack from a desktop is not
 available yet.

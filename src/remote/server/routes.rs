@@ -276,8 +276,14 @@ impl Routes {
                 } => {
                     keys.push((refused(chat, &location(*latitude, *longitude)), None, 0));
                 }
-                Action::SendVoice { chat, samples, .. } => {
-                    let carried = format!("voice{SEP}{}", samples.len());
+                Action::SendVoice {
+                    chat,
+                    samples,
+                    upload,
+                    ..
+                } => {
+                    let length = upload.map_or(samples.len() as u64, |voice| voice.samples);
+                    let carried = format!("voice{SEP}{length}");
                     keys.push((refused(chat, &carried), None, 0));
                 }
                 Action::SendFiles {

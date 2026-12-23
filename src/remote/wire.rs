@@ -61,7 +61,7 @@ mod notices;
 mod replica;
 mod replies;
 
-pub use actions::{Action, GifChoice, QueryBody};
+pub use actions::{Action, GifChoice, QueryBody, VoiceUpload};
 pub use notices::{Broadcast, CallName, CallState, LinkState};
 pub use replica::{
     CHANGES_BUDGET, ChangeBatch, ChangePiece, Changed, ReplicaRequest, SnapshotId, SnapshotReady,
@@ -234,6 +234,10 @@ pub struct Welcome {
     /// The device key issued to a client that paired; `None` otherwise.
     pub device_key: Option<Secret>,
     pub accounts: Vec<AccountSummary>,
+    /// Whether the server takes a voice message as an upload
+    /// ([`VoiceUpload`]). One from before that says nothing.
+    #[serde(default)]
+    pub voice_uploads: bool,
 }
 
 /// One account the server runs, as the account switcher lists it.

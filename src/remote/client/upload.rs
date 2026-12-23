@@ -8,6 +8,11 @@
 //! in memory. When every file is `Uploaded`, the command is converted with
 //! the upload ids and sent as the action it is.
 //!
+//! What a command carries in memory is made into a file first (the `made`
+//! module), and has its place among the chat's sends from the start
+//! ([`Sending::hold`]): whatever of a chat's is ready first, it goes in the
+//! order it was sent here.
+//!
 //! Each attachment of a `SendFiles` has a strip above the composer while it
 //! goes to the server, with the strip's own gate: cancelling it cancels the
 //! uploads and the send, as a local upload's cancel does. The server's own
@@ -29,12 +34,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::mpsc;
 
 use super::fetch::Effect;
+use super::made;
 use crate::backend::{Command, Event, Refusal, Unsent};
 use crate::i18n::Locale;
 use crate::model::{ChatId, UploadGate};
 use crate::new_group::CreateFailure;
 use crate::remote::codec::{BLOB_CHUNK, BlobChunk};
 use crate::remote::convert::{MediaCache, Uploads};
+use crate::remote::recording;
 use crate::remote::wire::{
     BlobRequest, Cancel, Frame, RemoteAccountId, ReplyBody, Request, RequestBody, RequestFailure,
     RequestId, UploadId,
@@ -155,14 +162,37 @@ struct Strip {
 /// A command waiting for its files.
 struct Outgoing {
     account: RemoteAccountId,
+    /// The chat it sends to, which later ones to the same wait for.
+    chat: Option<ChatId>,
     command: Command,
+    /// None while its file is being made.
     files: Vec<File>,
+    /// Which one is being made.
+    slot: Option<u64>,
+}
+
+impl Outgoing {
+    fn is_ready(&self) -> bool {
+        !self.files.is_empty() && self.files.iter().all(|file| file.stored)
+    }
+}
+
+/// The chat `command` sends to, for the ones that keep their order.
+fn chat_of(command: &Command) -> Option<ChatId> {
+    match command {
+        Command::SendFiles { chat, .. }
+        | Command::SendImage { chat, .. }
+        | Command::SendVoice { chat, .. }
+        | Command::SendSticker { chat, .. } => Some(chat.clone()),
+        _ => None,
+    }
 }
 
 /// Every command waiting for its uploads on one link.
 pub(super) struct Sending {
     outgoing: Vec<Outgoing>,
     reads: mpsc::Sender<ReadChunk>,
+    next_slot: u64,
 }
 
 impl Sending {
@@ -171,6 +201,7 @@ impl Sending {
         Self {
             outgoing: Vec::new(),
             reads,
+            next_slot: 0,
         }
     }
 
@@ -179,10 +210,78 @@ impl Sending {
         !self.outgoing.is_empty()
     }
 
-    /// Starts uploading `paths` for `command`.
+    /// Keeps a place for `command`, whose file is being made.
+    pub(super) fn hold(&mut self, account: &RemoteAccountId, command: &Command) -> u64 {
+        self.next_slot += 1;
+        self.outgoing.push(Outgoing {
+            account: account.clone(),
+            chat: chat_of(command),
+            command: Command::Shutdown,
+            files: Vec::new(),
+            slot: Some(self.next_slot),
+        });
+        self.next_slot
+    }
+
+    /// Whether the place `slot` is still kept: the connection did not go.
+    pub(super) fn holds(&self, slot: u64) -> bool {
+        self.outgoing
+            .iter()
+            .any(|outgoing| outgoing.slot == Some(slot))
+    }
+
+    /// Gives up the place `slot`.
+    pub(super) fn let_go(&mut self, slot: u64) -> Vec<Effect> {
+        self.outgoing.retain(|outgoing| outgoing.slot != Some(slot));
+        self.release()
+    }
+
+    /// Sends the commands whose files are all stored and that no earlier
+    /// one to the same chat is before.
+    fn release(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        while let Some(at) = (0..self.outgoing.len()).find(|at| {
+            let outgoing = &self.outgoing[*at];
+            outgoing.is_ready()
+                && !self.outgoing[..*at].iter().any(|before| {
+                    before.chat.is_some()
+                        && before.chat == outgoing.chat
+                        && before.account == outgoing.account
+                })
+        }) {
+            let outgoing = self.outgoing.remove(at);
+            effects.extend(
+                outgoing
+                    .files
+                    .iter()
+                    .filter_map(|file| file.strip.as_ref())
+                    .map(|strip| {
+                        Effect::Emit(
+                            outgoing.account.clone(),
+                            Event::UploadEnded { id: strip.id },
+                        )
+                    }),
+            );
+            let uploads = outgoing
+                .files
+                .iter()
+                .filter_map(|file| Some((file.path.clone(), file.upload?)))
+                .collect();
+            effects.push(Effect::Send {
+                account: outgoing.account,
+                command: Box::new(outgoing.command),
+                uploads,
+            });
+        }
+        effects
+    }
+
+    /// Starts uploading `paths` for `command`, in the place `slot` if one
+    /// was kept for it.
     pub(super) fn start(
         &mut self,
         account: &RemoteAccountId,
+        slot: Option<u64>,
         command: Command,
         paths: Vec<PathBuf>,
         locale: Locale,
@@ -203,11 +302,16 @@ impl Sending {
             let Some(size) = size else {
                 let mut outgoing = Outgoing {
                     account: account.clone(),
+                    chat: None,
                     command,
                     files,
+                    slot: None,
                 };
                 // Nothing was asked yet for this file; the others stop.
                 effects.extend(end(&mut outgoing, Ended::Unreadable, locale, true));
+                if let Some(slot) = slot {
+                    effects.extend(self.let_go(slot));
+                }
                 return effects;
             };
             let name = file_name(&path);
@@ -226,7 +330,12 @@ impl Sending {
                 id: NEXT_STRIP.fetch_add(1, Ordering::Relaxed),
                 gate: UploadGate::default(),
                 chat: chat.clone(),
-                name,
+                // A pasted picture has no name; the strip calls it a picture.
+                name: if made::is_made(&path) {
+                    String::new()
+                } else {
+                    name
+                },
                 percent: 0,
             });
             if let Some(strip) = &strip {
@@ -243,11 +352,21 @@ impl Sending {
                 strip,
             });
         }
-        self.outgoing.push(Outgoing {
+        let outgoing = Outgoing {
             account: account.clone(),
+            chat: chat_of(&command),
             command,
             files,
-        });
+            slot: None,
+        };
+        let place = self
+            .outgoing
+            .iter_mut()
+            .find(|held| slot.is_some() && held.slot == slot);
+        match place {
+            Some(place) => *place = outgoing,
+            None => self.outgoing.push(outgoing),
+        }
         effects
     }
 
@@ -281,33 +400,7 @@ impl Sending {
                 let file = &mut self.outgoing[at].files[index];
                 file.stored = true;
                 file.upload = Some(*upload);
-                if self.outgoing[at].files.iter().all(|file| file.stored) {
-                    let outgoing = self.outgoing.remove(at);
-                    let mut effects: Vec<Effect> = outgoing
-                        .files
-                        .iter()
-                        .filter_map(|file| file.strip.as_ref())
-                        .map(|strip| {
-                            Effect::Emit(
-                                outgoing.account.clone(),
-                                Event::UploadEnded { id: strip.id },
-                            )
-                        })
-                        .collect();
-                    let uploads = outgoing
-                        .files
-                        .iter()
-                        .filter_map(|file| Some((file.path.clone(), file.upload?)))
-                        .collect();
-                    effects.push(Effect::Send {
-                        account: outgoing.account,
-                        command: Box::new(outgoing.command),
-                        uploads,
-                    });
-                    effects
-                } else {
-                    Vec::new()
-                }
+                self.release()
             }
             // Cancelled here: already ended.
             ReplyBody::Cancelled => Vec::new(),
@@ -315,7 +408,9 @@ impl Sending {
                 log::debug!("request {}: an upload failed: {failure:?}", id.0);
                 let mut outgoing = self.outgoing.remove(at);
                 outgoing.files[index].request = RequestId(0);
-                end(&mut outgoing, Ended::Server(*failure), locale, true)
+                let mut effects = end(&mut outgoing, Ended::Server(*failure), locale, true);
+                effects.extend(self.release());
+                effects
             }
             _ => Vec::new(),
         };
@@ -330,7 +425,9 @@ impl Sending {
         let Some(chunk) = read.chunk else {
             log::debug!("request {}: the file could not be read", read.request.0);
             let mut outgoing = self.outgoing.remove(at);
-            return end(&mut outgoing, Ended::Unreadable, locale, true);
+            let mut effects = end(&mut outgoing, Ended::Unreadable, locale, true);
+            effects.extend(self.release());
+            return effects;
         };
         // A cancel is heard at the next chunk, before it goes.
         let cancelled = self.outgoing[at].files.iter().any(|file| {
@@ -341,7 +438,9 @@ impl Sending {
         if cancelled {
             let mut outgoing = self.outgoing.remove(at);
             log::debug!("an upload was cancelled");
-            return end(&mut outgoing, Ended::Cancelled, locale, true);
+            let mut effects = end(&mut outgoing, Ended::Cancelled, locale, true);
+            effects.extend(self.release());
+            return effects;
         }
         let account = self.outgoing[at].account.clone();
         let file = &mut self.outgoing[at].files[index];
@@ -380,6 +479,9 @@ impl Sending {
                 index += 1;
             }
         }
+        if !effects.is_empty() {
+            effects.extend(self.release());
+        }
         effects
     }
 
@@ -388,6 +490,8 @@ impl Sending {
     pub(super) fn lost(&mut self, locale: Locale) -> Vec<Effect> {
         std::mem::take(&mut self.outgoing)
             .into_iter()
+            // One whose file is still being made is handed back once it is.
+            .filter(|outgoing| outgoing.slot.is_none())
             .flat_map(|mut outgoing| end(&mut outgoing, Ended::NotConnected, locale, false))
             .collect()
     }
@@ -494,6 +598,9 @@ fn end(outgoing: &mut Outgoing, ended: Ended, locale: Locale, connected: bool) -
         }
     }
     if ended == Ended::Cancelled {
+        for file in &outgoing.files {
+            made::remove(&file.path);
+        }
         return effects;
     }
     let text = match ended {
@@ -502,33 +609,14 @@ fn end(outgoing: &mut Outgoing, ended: Ended, locale: Locale, connected: bool) -
         Ended::NotConnected => words(locale, Words::ServerNotConnected),
         _ => words(locale, Words::UploadFailed),
     };
-    let command = std::mem::replace(&mut outgoing.command, Command::Shutdown);
-    let event = match command {
-        Command::SendFiles {
-            chat,
-            paths,
-            documents,
-            view_once,
-            caption,
-            quoting,
-            ..
-        } => Event::SendRefused {
-            chat,
-            quoting,
-            unsent: Unsent::Files {
-                paths,
-                documents,
-                view_once,
-                caption,
-            },
-            reason: refusal(ended),
-        },
-        Command::SendSticker { chat, quoting, .. } => Event::SendRefused {
-            chat,
-            quoting,
-            unsent: Unsent::Sticker,
-            reason: refusal(ended),
-        },
+    let mut command = std::mem::replace(&mut outgoing.command, Command::Shutdown);
+    if let Command::SendVoice { samples, .. } = &mut command
+        && let Some(file) = outgoing.files.first()
+    {
+        *samples = recording::read(&file.path).unwrap_or_default();
+        made::remove(&file.path);
+    }
+    let event = hand_back(command, refusal(ended)).unwrap_or_else(|command| match *command {
         Command::SendStatusImage { attempt, .. } => Event::StatusFailed {
             attempt,
             error: text,
@@ -541,9 +629,87 @@ fn end(outgoing: &mut Outgoing, ended: Ended, locale: Locale, connected: bool) -
             }),
         },
         _ => Event::Error(text),
-    };
+    });
     effects.push(Effect::Emit(account, event));
     effects
+}
+
+/// The refusal that hands back what `command` was to send, or the command
+/// if the composer takes back nothing of it.
+pub(super) fn hand_back(command: Command, reason: Refusal) -> Result<Event, Box<Command>> {
+    let (chat, quoting, unsent) = match command {
+        Command::SendText {
+            chat,
+            text,
+            quoting,
+            ..
+        } => (chat, quoting, Unsent::Text(text)),
+        Command::SendLocation {
+            chat,
+            latitude,
+            longitude,
+            quoting,
+        } => (
+            chat,
+            quoting,
+            Unsent::Location {
+                latitude,
+                longitude,
+            },
+        ),
+        Command::SendFiles {
+            chat,
+            paths,
+            documents,
+            view_once,
+            caption,
+            quoting,
+            ..
+        } => (
+            chat,
+            quoting,
+            Unsent::Files {
+                paths,
+                documents,
+                view_once,
+                caption,
+            },
+        ),
+        Command::SendImage {
+            chat,
+            width,
+            height,
+            rgba,
+            view_once,
+            caption,
+            quoting,
+            ..
+        } => (
+            chat,
+            quoting,
+            Unsent::Image {
+                width,
+                height,
+                rgba,
+                view_once,
+                caption,
+            },
+        ),
+        Command::SendVoice {
+            chat,
+            samples,
+            quoting,
+        } => (chat, quoting, Unsent::Voice(samples)),
+        Command::SendSticker { chat, quoting, .. } => (chat, quoting, Unsent::Sticker),
+        Command::SendGif { chat, quoting, .. } => (chat, quoting, Unsent::Gif),
+        command => return Err(Box::new(command)),
+    };
+    Ok(Event::SendRefused {
+        chat,
+        quoting,
+        unsent,
+        reason,
+    })
 }
 
 /// How a refused send names the failure.

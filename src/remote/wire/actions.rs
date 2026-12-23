@@ -20,6 +20,14 @@ pub struct GifChoice {
     pub height: u32,
 }
 
+/// A voice message uploaded first ([`recording`](crate::remote::recording)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceUpload {
+    pub upload: UploadId,
+    /// How many samples it has.
+    pub samples: u64,
+}
+
 wire_enum! {
     /// A change a person asked for at a window, run by the server.
     #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -81,8 +89,12 @@ wire_enum! {
         },
         SendVoice {
             chat: ChatId,
+            /// Empty with an `upload`.
             samples: Vec<f32>,
             quoting: Option<ReplyTarget>,
+            /// The samples as a file, for more than a frame holds.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            upload: Option<VoiceUpload>,
         },
         SendSticker {
             chat: ChatId,
