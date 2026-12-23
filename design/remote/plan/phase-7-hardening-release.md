@@ -104,6 +104,84 @@ second. rusqlite 0.43 expects a table name to be text in its changeset filter
 - Server upgrade path: stop, replace, start; clients reconnect and resync;
   a protocol bump gives the clear update message (NFR-3).
 
+#### Step 7.2 outcome
+
+A server on a Raspberry Pi 5 with two desktops was tried while this step was
+worked on, and what went wrong there came first. Everything below was tried
+in process, over the real TLS listener, with workers replaced by fixtures. No
+WhatsApp account, and nothing on that server, was touched.
+
+What was wrong and is fixed, each with a test unless noted. The tests of the
+bursts, the long lists, the slow frames, the sends, the restored numbers and
+the version mismatch were also run without their fix, and fail there:
+
+| Side | What | Fix |
+| --- | --- | --- |
+| Server | Ten seconds after linking, both desktops were "too slow" in the same second. A connection's queue held 256 frames, and one turn of a first history sync brings thousands of small events, one for each contact, before any connection's task has run | The queue is bounded by bytes, 32 MiB (`server/outgoing.rs`). A frame is encoded once for all desktops, and one that is behind gets only the newest of the whole lists |
+| Both | An account whose chat list is over 1 MiB (80 groups of 700 people are two) could not be sent at all: the connection ended, again after each reconnect | A server's frames may have 16 MiB. A desktop's stay at 1 MiB |
+| Both | A frame that takes longer than 30 seconds on a slow way counted as silence | A send counts from when any of it was last taken, and a desktop hears a server while part of a frame arrives |
+| Desktop | A pasted picture over 1 MiB of pixels or a voice message over about four seconds ended the connection, and was lost | Both go as uploads (ADR-008); a request that does not fit is a refused send; what a lost connection cuts short is handed back |
+| Both | After the server was restored from a backup, a desktop that was ahead kept rows the server no longer had and skipped new ones, without an error where the rows did not conflict | A copied archive goes on far ahead with a marker, and a desktop ahead of the log takes a snapshot |
+| Desktop | One that stayed open while its server was restored could ask forever for changes the server never had (seen in the code; the test looks at the traffic, but does not reach that state without the fix) | What the last connection said of the newest change is forgotten |
+| Server | An archive restored to another folder did not open: its key is filed under a digest of the path | The key that opens it is looked for in the key file and filed under the new name |
+| Server | A second server on the same data started its accounts before it noticed that the port was taken | One server for a data folder (`running.lock`) |
+| Desktop | One updated before its server stopped for good and had to be started again | It still says which side to update, and asks again every minute |
+| Desktop | Documents downloaded by themselves; on a server account so did whatever the server held, whatever the setting said (the user's request) | Documents wait for a click; server accounts follow **Download files automatically** |
+
+The tests are `client/tests/robust.rs`, `burst.rs`, `sending.rs` and
+`copying.rs`, and beside the archive's, the server's and the key file's own.
+`a_week_in_small` puts two desktops and a server through cut, stalled and slow
+networks, killed desktops, clean restarts and kills in the middle of a turn,
+in an order that depends only on `ZAPFAST_SOAK_SEED`, and then compares every
+replicated table of both desktops with the archive's, row for row. It runs a
+few seconds with the other tests, for `ZAPFAST_SOAK_SECONDS` when that is set,
+and two minutes in CI with another seed each time.
+
+Measured here (release build, x86_64, four cores; clients and server share
+the one process):
+
+| What | Result |
+| --- | --- |
+| 18,000 events in three turns to two desktops | all arrive once and in the same connection, in under 0.2 s |
+| Desktops coming and going for 25 minutes, each leaving in the middle of an upload, typing and online | 91,000 times at the last reading; memory 57.5 MiB after 9,600 and 59.9 MiB at the end, 21 to 24 open files throughout; presence and typing let go every time |
+| `a_week_in_small` for 41 minutes, seed 2 | 4,956 steps, 44,527 messages, 510 cuts, 253 stalls, 251 restarts, 259 kills, 464 desktops started or killed; replicas equal, no message lost or double; 110 MiB after a minute, 129 MiB after 39 (the comparison at the end reads both archives into memory and takes 1 GiB) |
+| A client that reads nothing | given up at 32 MiB waiting; the others notice nothing |
+
+Decisions taken with the design's default: a restored server's desktops all
+take a snapshot rather than being told of a lineage on the wire, which would
+have needed a new protocol; the first start of a server from this step on
+does the same once, since an older log cannot say whether its file is a copy;
+voice uploads are announced by a field of `Welcome` that older desktops skip,
+so `PROTOCOL_VERSION` stays 6.
+
+Left open:
+
+- A server put back by rolling back a disk or virtual machine snapshot is not
+  told from one that never stopped, since its file is the same one. Desktops
+  that connect while they are ahead of it are helped; one that comes back
+  after the numbers passed its own is not. The docs say to restore by copying.
+- A frame of megabytes holds up a call's sound on the same connection while
+  it crosses a slow way. Only calls without UDP are concerned.
+- A desktop whose disk is full downloads the snapshot again every minute at
+  most until there is room.
+- A paired client can still fill its shares, as step 7.1 says.
+
+Not run: a day or a week without a pause; real accounts; a real disk that is
+full (SQLite's page limit and folders in the way stood in for it); a power
+cut (kills were simulated by dropping an open transaction); Docker, so
+neither the backup commands in the guide nor the image; ARM; Windows and
+macOS. A clock that jumps was only read for: the link counts with a clock
+that does not jump, pairing codes and the log's 30 days use the server's own.
+
+For the user to try:
+
+1. Update the server first, then both desktops, and see them come back.
+2. Send a screenshot, a photo and a voice message of a minute from each.
+3. Leave the server and both desktops on for a day, one laptop sleeping in
+   between, and compare `docker stats` (or `ps`) at the start and the end.
+4. A call and a large upload while the phone is still syncing.
+5. A backup and a restore as the guide describes, the old server stopped.
+
 ### 7.3 Packaging
 
 - `zapfast-server`: a container image and a static Linux binary (x86_64 and
