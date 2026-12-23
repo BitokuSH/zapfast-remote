@@ -22,6 +22,7 @@ permissions:
 
 jobs:
   settle:
+    if: github.repository == 'crmne/zapfast'
     uses: crmne/copilot-triage/.github/workflows/settle.yml@v0
     secrets: inherit
     with:

@@ -16,6 +16,10 @@ env:
 jobs:
   release-source:
     name: tag is on main
+    # Every other job waits for this one. A fork releases with
+    # remote-release.yml: an upstream tag pushed there must not build or
+    # publish anything in upstream's name.
+    if: github.repository == 'crmne/zapfast'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

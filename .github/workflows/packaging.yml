@@ -58,7 +58,7 @@ jobs:
     with:
       targets: linux-amd64,linux-arm64
       version: ${{ inputs.version || 'v0.13.1' }}
-      publish: ${{ inputs.publish == true && inputs.version != '' }}
+      publish: ${{ github.repository == 'crmne/zapfast' && inputs.publish == true && inputs.version != '' }}
     secrets: inherit
 
   # The Windows package, installed for real with stand-in program files: an

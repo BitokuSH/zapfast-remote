@@ -30,4 +30,6 @@ jobs:
   # (docs/_includes/jekyll_vitepress/head_end.html), so a local
   # `jekyll serve` does not report visits.
   docs:
+    # zapfast.rocks, its analytics and its search submissions are upstream's.
+    if: github.repository == 'crmne/zapfast'
     uses: crmne/jekyll-vitepress-theme/.github/workflows/publish-docs.yml@v1
