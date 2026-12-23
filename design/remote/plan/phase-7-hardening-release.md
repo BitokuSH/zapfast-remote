@@ -196,6 +196,85 @@ For the user to try:
   name and update channel, so it never updates itself to upstream builds.
 - Dependency source check and review-evidence check still pass.
 
+#### Step 7.3 outcome
+
+One workflow of the fork's own, `remote-release.yml`, builds a release. It has
+not run: it was linted, and its steps were run here one by one as far as the
+table below says. Nothing was tagged, pushed to a registry or released.
+
+What it makes, on a tag `remote-v<version>` or `remote-v<version>-<suffix>`:
+
+| What | How |
+| --- | --- |
+| `zapfast-server`, x86_64 and aarch64, `.tar.gz` | One static file (musl), with the systemd unit and the licences. Built by `Dockerfile.server --target binary`, each on a runner of its own processor |
+| `ghcr.io/<owner>/zapfast-server:<version>` | The image of `Dockerfile.server`, for both processors under one tag. No `latest`, since server and desktops run the same version |
+| Desktop for Linux (both), Windows (both), macOS (universal) | One build with local and remote mode (`--features remote`), named `zapfast-remote-v<version>-<target>`. Unsigned |
+| `checksums.txt` and a draft release | A person writes the notes and publishes it (step 7.5) |
+
+Run by hand, the workflow keeps the files as artifacts and publishes nothing.
+
+What was wrong and is fixed:
+
+| What | Fix |
+| --- | --- |
+| The image could not be built since step 5.2: SQLite's session extension needs bindgen, and `Dockerfile.server` had no libclang. Nobody had built it | libclang added; the image is built and started by the workflow |
+| A build with remote mode asked GitHub for upstream's releases and said "ZapFast ... is available", with a link to a build without remote mode. Only the missing `zapfast-portable.txt` kept it from installing one: a copy in the Windows installer's folder, in place of an upstream copy, or in a macOS bundle would have replaced itself | A build with the `remote` feature has no updater (`updates::ENABLED`): it does not ask, and Settings shows no switches for it. Both workflows that build a desktop check the file (`packaging/test-no-updater.sh`) |
+| An upstream tag pushed to the fork would have started upstream's release: builds in its name, its signing steps, its package recipes. `docs.yml` would have published the site with upstream's domain, analytics and search submissions, from a push to `main` too | `release.yml`, `docs.yml`, `released-fixes.yml` and the publishing step of `packaging.yml` run in `crmne/zapfast` only |
+
+The other channels (winget, Flathub) are submitted by hand, and no workflow
+reaches them. The fork's tags start with `remote-`, so that upstream's, which
+come along when the fork follows it, start nothing here. Its files have other
+names than upstream's updater looks for.
+
+Verified here:
+
+| What | Result |
+| --- | --- |
+| Static binary, x86_64, by the Dockerfile | `static-pie linked`, 46 MB; starts on Alpine 3.20 and Debian 11; `packaging/test-server.sh` passes (version, start, pair, status, clean stop) |
+| Static binary, aarch64 | Built from the same source with clang on x86_64, not by the Dockerfile, which needs an ARM computer or a slow emulation. `statically linked`, 38 MB; the same script passes under qemu |
+| Image, x86_64 | Built, and started by `packaging/test-server-image.sh` (ordinary user, read-only, no capabilities) and by `compose.yaml`. The server in it needs glibc 2.34, measured from its symbols, and libstdc++ |
+| Pushing both processors under one tag | To a registry on this computer |
+| systemd unit | Installed as its comment says in a Debian 12 container with systemd 252, with the static binary: starts, pairs, stops, starts again. `systemd-analyze verify` says nothing, `security` 1.5 |
+| Desktop with remote mode, Linux x86_64 | Built, `--version` answers; `test-no-updater.sh` passes, and refuses a build with default features |
+| Naming of versions and refused tags | Run with seven refs |
+| Clippy | Default, `remote`, all features, `gui,remote` |
+| Server tests on musl, x86_64 | All 1,489 of the library in the server build pass, linked statically as the binary is |
+| Tests of what changed in the app | Settings, updates and every demo screen with all features (643), settings and updates with default features (98) and with `gui,remote` (13), the update flags with the first two |
+| Dependency sources, review evidence | Pass |
+
+Decisions taken with the plan's default:
+
+- musl for the static binary: glibc linked statically loses name resolution
+  without its own shared files. The image stays on glibc, as the server that
+  runs already does.
+- One desktop build with both modes. Default features still build upstream's
+  app, updater included, so a person who builds those from this repository
+  gets upstream's updates.
+- The key file has a folder of its own in the unit (`/var/lib/zapfast-keys`),
+  as in the compose example.
+
+Not run: the workflow itself; the ARM image and the Dockerfile on ARM; the
+Windows and macOS builds of it (`windows-remote.yml` builds the same Windows
+x86_64 desktop on every push); a real account under the systemd unit's
+restrictions or with the static binary; its speed against the glibc one; the
+full test suites of the desktop builds, since only the updater and its two
+switches changed there.
+
+Open, for the maintainer of the fork:
+
+- **The fork's name.** The desktop still calls itself ZapFast, with upstream's
+  bundle id, icon, folders and links. It takes the place of an upstream copy
+  and shares its accounts. Another name means moving people's data once.
+- **An update channel.** It needs a signing key that only the maintainer
+  holds, and `updates::CONFIG` pointed at the fork. Until then updating is by
+  hand, and nothing in the app says that there is a new release.
+- **A version of the fork's own.** `--version` gives upstream's number, so two
+  fork releases on the same one differ only in their file names.
+- **Signing.** Windows and macOS warn about unsigned programs.
+- **Packages.** No DEB, RPM, AppImage, Flatpak or Windows installer.
+- **The image's visibility.** GitHub makes a new package private; the owner
+  has to make it public once.
+
 ### 7.4 Documentation
 
 - A "Remote server" guide in `docs/`: what it is, the trust model in plain
