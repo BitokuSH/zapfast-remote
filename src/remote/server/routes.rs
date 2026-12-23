@@ -31,6 +31,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
+use sha2::Digest;
+
 use super::ConnectionId;
 use crate::remote::wire::{
     Action, QueryBody, RemoteAccountId, ReplyBody, RequestBody, RequestId, Unsent,
@@ -132,8 +134,28 @@ fn join(fields: &[&str]) -> String {
     out
 }
 
+/// The longest field a key holds as it is.
+const LONG: usize = 128;
+
+/// `field` as keys hold it. A long one, such as a message's text, is its
+/// digest: requests waiting for replies then take little room, and keep no
+/// copy of what was sent.
+fn short(field: &str) -> String {
+    if field.len() <= LONG {
+        return field.to_owned();
+    }
+    crate::settings::hex(&sha2::Sha256::digest(field.as_bytes()))
+}
+
 fn fields(family: Family, values: &[&str]) -> Key {
-    Key::Fields(family, join(values))
+    let values: Vec<String> = values.iter().map(|value| short(value)).collect();
+    let values: Vec<&str> = values.iter().map(String::as_str).collect();
+    let joined = join(&values);
+    // A refused send is also looked for by its chat alone.
+    if family == Family::Refused {
+        return Key::Fields(family, joined);
+    }
+    Key::Fields(family, short(&joined))
 }
 
 fn optional<T: ToString>(value: &Option<T>) -> String {
@@ -593,7 +615,7 @@ impl Routes {
                 }
                 // The worker may hand back what it carried changed (a
                 // mention rewritten): any send to the chat, oldest first.
-                let prefix = format!("{chat}{SEP}");
+                let prefix = format!("{}{SEP}", short(chat));
                 match self.take(
                     account,
                     |pending| {
@@ -702,6 +724,27 @@ mod tests {
         let mut reply = refused_text("c", "first");
         assert_eq!(routes.route(&account(), &mut reply), Routed::Everyone);
         assert_eq!(routes.waiting(), 0);
+    }
+
+    #[test]
+    fn a_long_text_waits_as_its_digest_and_still_finds_its_sender() {
+        let mut routes = Routes::default();
+        let now = Instant::now();
+        let long = "fixture ".repeat(10_000);
+        routes.expect(&account(), route(1, 1), &mut send_text("c", &long), now);
+        let kept = &routes.pending[&account()][0].key;
+        assert!(matches!(kept, Key::Fields(_, fields) if fields.len() < 100));
+        assert_eq!(
+            routes.route(&account(), &mut refused_text("c", &long)),
+            Routed::To(route(1, 1))
+        );
+        // A chat of any length is found by itself too.
+        let chat = "c".repeat(10_000);
+        routes.expect(&account(), route(2, 1), &mut send_text(&chat, "one"), now);
+        assert_eq!(
+            routes.route(&account(), &mut refused_text(&chat, "rewritten")),
+            Routed::To(route(2, 1))
+        );
     }
 
     #[test]
