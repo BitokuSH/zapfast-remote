@@ -147,6 +147,11 @@ the one process):
 | `a_week_in_small` for 41 minutes, seed 2 | 4,956 steps, 44,527 messages, 510 cuts, 253 stalls, 251 restarts, 259 kills, 464 desktops started or killed; replicas equal, no message lost or double; 110 MiB after a minute, 129 MiB after 39 (the comparison at the end reads both archives into memory and takes 1 GiB) |
 | A client that reads nothing | given up at 32 MiB waiting; the others notice nothing |
 
+The real `zapfast-server`, without an account, was also killed and started
+again, stopped by a signal, refused a second time on the same data, and
+started from an unpacked `tar` of its data in another folder, with the same
+certificate and devices.
+
 Decisions taken with the design's default: a restored server's desktops all
 take a snapshot rather than being told of a lineage on the wire, which would
 have needed a new protocol; the first start of a server from this step on
