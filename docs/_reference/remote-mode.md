@@ -115,7 +115,10 @@ paired desktop may use every account on the server, of which there can be
 32.
 
 Back up the `data` and `keys` volumes separately: the archives in `data`
-cannot be opened without the keys.
+cannot be opened without the keys. See
+[Backing up and restoring](#backing-up-and-restoring).
+
+Only one server may run on a data folder. A second one says so and stops.
 
 Each account's archive on the server also keeps a log of its recent
 changes, for the desktops that follow it: at most 30 days of changes and
@@ -146,6 +149,76 @@ start each with
 A pairing secret works once, for ten minutes. Treat it like a password
 until then. Repeated wrong secrets from one address are held back for a
 while.
+
+## Backing up and restoring
+
+The backup is two folders: the data folder and the one with the key file.
+The two together are your server: whoever has both can read everything and
+act as your account, so encrypt the backup and keep the two apart.
+
+Stop the server first. A copy of a running server's files can be broken.
+With the compose example:
+
+```sh
+docker compose -f contrib/server/compose.yaml stop
+mkdir -p backup
+docker run --rm --volumes-from "$(docker compose \
+    -f contrib/server/compose.yaml ps -aq zapfast-server)" \
+    -v "$PWD/backup:/backup" debian:bookworm-slim \
+    sh -c 'tar -C /data -czpf /backup/data.tar.gz . &&
+           tar -C /run/zapfast -czpf /backup/keys.tar.gz .'
+docker compose -f contrib/server/compose.yaml start
+```
+
+`cache` in the data folder holds downloaded media and temporary copies. A
+backup without it is smaller; the server then downloads media from WhatsApp
+again when it is asked for, as far as WhatsApp still has it.
+
+To restore, unpack both into empty folders or volumes, keeping owners and
+modes (`tar -xzpf`; the container's user is 10001), and start the server.
+Another computer or another folder is fine: the server finds each archive's
+key even when the folder's path changed. The certificate and the paired
+desktops are in the backup, so nobody pairs again as long as the address
+stays the same. If the address changes, pair each desktop with a new secret.
+
+- **Never run the old and the restored server at the same time.** Both are
+  the same linked device to WhatsApp, which then closes one or both. Make
+  sure the old one is stopped for good first.
+- Restore the newest backup you have. The WhatsApp session goes on changing
+  after the backup, so after an old one some messages of the time between
+  may be missing or arrive late, and WhatsApp may unlink the server. Then
+  link again with the QR code; the archive stays.
+- Each desktop downloads its copy of the archive again after a restore, and
+  shows what the restored server has. Messages the backup lacks disappear
+  from the desktops too.
+- Restore by copying the files. If you roll back a disk or virtual machine
+  snapshot instead, the server cannot tell, and a desktop that was away
+  during the rollback may miss messages; remove the account from that desktop
+  and add it again.
+
+Without the key file the archives cannot be opened: the accounts then do not
+start, and nothing in them is changed.
+
+## Updating
+
+The server and the desktops run the same version, so update them together:
+
+1. Stop the server, replace it, start it. With the compose example, get the
+   new source and run `docker compose -f contrib/server/compose.yaml up
+   --build -d`, which does all three. Stopping takes up to 25 seconds, and a
+   call that is up ends.
+2. Update ZapFast on each desktop.
+
+Desktops reconnect by themselves, usually within seconds, and fetch what
+changed. Where the update changed the archive's layout they download their
+copy again, and show the old one until it is there.
+
+If the versions do not match, the desktop says which side to update and is
+read-only from its own copy. It asks again every minute, so once a server that was behind is
+updated the desktop goes on by itself.
+
+Make a backup before an update. Going back to an older version on the data
+of a newer one is not supported: restore that backup instead.
 
 ## The first start
 
