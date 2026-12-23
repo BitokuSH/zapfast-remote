@@ -742,6 +742,9 @@ fn from_action(
             path: sticker_path(files, sticker, "SendSticker")?,
             quoting,
         },
+        Action::SendGif { gif, .. } if !super::gif::may_download(&gif.mp4) => {
+            return Err(ConvertError::Refused { name: "SendGif" });
+        }
         Action::SendGif { chat, gif, quoting } => Command::SendGif {
             chat,
             // The tiles are the client's own; the server needs the MP4 only.

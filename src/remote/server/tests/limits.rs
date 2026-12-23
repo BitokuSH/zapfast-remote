@@ -1,9 +1,10 @@
 //! What a paired device that is broken, or in the wrong hands, can make the
 //! hub hold and do. It is the person's own device, so it may do to the
-//! accounts whatever a window may; it may not take the server down.
+//! accounts whatever a window may; it may not take the server down or use it
+//! to reach other machines.
 
 use super::*;
-use crate::remote::wire::{BlobRequest, RequestFailure};
+use crate::remote::wire::{BlobRequest, GifChoice, RequestFailure};
 
 #[tokio::test]
 async fn a_device_that_opens_connection_after_connection_loses_the_oldest() {
@@ -34,6 +35,34 @@ async fn a_server_holds_a_bounded_number_of_accounts() {
         ReplyBody::Failed(RequestFailure::StoreFull)
     ));
     assert!(!hub.data.account(&AccountId("33".into())).state.exists());
+}
+
+#[tokio::test]
+async fn a_gif_is_downloaded_from_where_gifs_are_only() {
+    let hub = Harness::new(&["1"]);
+    let mut client = hub.client().await;
+    let gif = |mp4: &str| Action::SendGif {
+        chat: "fixture-chat".into(),
+        gif: GifChoice {
+            id: "fixture".into(),
+            mp4: mp4.into(),
+            width: 1,
+            height: 1,
+        },
+        quoting: None,
+    };
+    client
+        .action(Some("1"), gif("http://169.254.169.254/latest/meta-data/"))
+        .await;
+    assert!(matches!(
+        client.reply().await.body,
+        ReplyBody::Failed(RequestFailure::Unsupported)
+    ));
+    assert!(hub.no_command("1").await, "the worker never hears of it");
+    client
+        .action(Some("1"), gif("https://media.giphy.com/fixture.mp4"))
+        .await;
+    assert!(matches!(hub.command("1").await, Command::SendGif { .. }));
 }
 
 #[tokio::test]

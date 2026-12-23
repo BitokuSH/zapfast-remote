@@ -606,6 +606,7 @@ fn failure(error: &ConvertError) -> RequestFailure {
         ConvertError::WrongClass { .. }
         | ConvertError::Misclassified { .. }
         | ConvertError::Unmapped { .. }
+        | ConvertError::Refused { .. }
         | ConvertError::NotCached { .. } => RequestFailure::Unsupported,
     }
 }

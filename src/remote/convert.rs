@@ -59,6 +59,7 @@ use crate::remote::wire::{
 
 mod commands;
 mod events;
+mod gif;
 pub(crate) mod rows;
 
 #[cfg(test)]
@@ -200,6 +201,8 @@ pub enum ConvertError {
     UnknownUpload { name: &'static str },
     /// A blob the body names is not one the server holds.
     UnknownBlob { name: &'static str },
+    /// The body asks for something no desktop's window does.
+    Refused { name: &'static str },
     /// Blobs the event needs are not in the client's cache yet: fetch them
     /// and convert the event again.
     NotCached {
@@ -218,6 +221,7 @@ impl ConvertError {
             | Self::Unmapped { name }
             | Self::UnknownUpload { name }
             | Self::UnknownBlob { name }
+            | Self::Refused { name }
             | Self::NotCached { name, .. } => name,
         }
     }
@@ -240,6 +244,7 @@ impl fmt::Display for ConvertError {
             }
             Self::UnknownUpload { name } => write!(formatter, "{name} names an unknown upload"),
             Self::UnknownBlob { name } => write!(formatter, "{name} names an unknown blob"),
+            Self::Refused { name } => write!(formatter, "{name} asks for what no window does"),
             // The blobs name chats and messages, which stay out of logs.
             Self::NotCached { name, blobs } => {
                 write!(
