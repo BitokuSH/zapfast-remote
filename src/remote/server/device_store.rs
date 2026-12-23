@@ -311,7 +311,7 @@ impl DeviceStore {
             .unwrap_or_else(PoisonError::into_inner)
             .check(address, instant)
         {
-            log::info!("a handshake was held back after repeated failures");
+            log::debug!("a handshake was held back after repeated failures");
             return Err(Refusal::RateLimited {
                 retry_after_secs: u32::try_from(wait.as_secs().max(1)).unwrap_or(u32::MAX),
             });
@@ -488,12 +488,13 @@ pub fn watch_revocations(
     })
 }
 
-/// A device name as it is kept: trimmed, without control characters, at
+/// A device name as it is kept: trimmed, without control characters or
+/// those that disguise the text around them in the operator's terminal, at
 /// most [`MAX_NAME`] characters; `None` when nothing is left.
 fn clean_name(name: &str) -> Option<String> {
     let cleaned: String = name
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !crate::safety::disguises(*c))
         .collect::<String>()
         .trim()
         .chars()

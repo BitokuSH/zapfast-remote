@@ -339,6 +339,7 @@ fn writers_in_parallel_lose_nothing() {
 fn names_are_cleaned() {
     assert_eq!(clean_name("  Desk  "), Some("Desk".into()));
     assert_eq!(clean_name("a\nb\u{1b}[31m"), Some("ab[31m".into()));
+    assert_eq!(clean_name("a\u{202e}b\u{200b}"), Some("ab".into()));
     assert_eq!(clean_name(" \t "), None);
     assert_eq!(
         clean_name(&"é".repeat(100)).unwrap().chars().count(),

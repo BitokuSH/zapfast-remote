@@ -13,6 +13,7 @@ pub mod calls;
 pub mod data;
 pub mod device_store;
 pub mod devices;
+pub mod doorway;
 pub mod engine;
 pub mod files;
 pub mod hub;

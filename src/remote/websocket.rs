@@ -50,12 +50,18 @@ pub fn limits() -> tokio_websockets::Limits {
     tokio_websockets::Limits::default().max_payload_len(Some(MAX_MESSAGE))
 }
 
+/// How many WebSocket-level pings and pongs a connection may carry in all.
+/// ZapFast sends none; the library answers each ping from a queue without a
+/// bound, which an end that never reads would let grow.
+const MAX_CONTROL_FRAMES: usize = 64;
+
 /// One end of a remote connection over a WebSocket on `S`.
 pub struct WebSocket<S> {
     stream: tokio_websockets::WebSocketStream<S>,
     idle: Option<Duration>,
     deadline: Option<Instant>,
     peer: Option<std::net::SocketAddr>,
+    control_frames: usize,
 }
 
 impl<S> std::fmt::Debug for WebSocket<S> {
@@ -80,7 +86,17 @@ where
             idle,
             deadline: idle.map(|idle| Instant::now() + idle),
             peer: None,
+            control_frames: 0,
         }
+    }
+
+    /// Takes messages of any size either side may send from here on, once the
+    /// other end proved who it is, and hands out the stream under the
+    /// WebSocket, whose own limit goes as well.
+    #[cfg(feature = "server")]
+    pub fn widen(&mut self) -> &mut S {
+        *self.stream.limits_mut() = limits();
+        self.stream.get_mut()
     }
 
     /// Remembers the address the other end was reached at.
@@ -147,6 +163,10 @@ where
                 return Err(TransportError::Closed);
             }
             // A WebSocket ping or pong, which the library has answered.
+            self.control_frames += 1;
+            if self.control_frames > MAX_CONTROL_FRAMES {
+                return Err(TransportError::Codec(CodecError::Malformed));
+            }
         }
     }
 
@@ -227,6 +247,26 @@ mod tests {
         );
         drop(server);
         let _ = sending.await;
+    }
+
+    #[tokio::test]
+    async fn a_flood_of_websocket_pings_ends_the_connection() {
+        let (mut client, mut server) = pair(None);
+        let flood = tokio::spawn(async move {
+            for _ in 0..2 * MAX_CONTROL_FRAMES {
+                let ping = tokio_websockets::Message::ping("fixture");
+                if client.stream.send(ping).await.is_err() {
+                    break;
+                }
+            }
+            client
+        });
+        assert_eq!(
+            server.receive().await.unwrap_err(),
+            TransportError::Codec(CodecError::Malformed)
+        );
+        drop(server);
+        let _ = flood.await;
     }
 
     #[tokio::test]

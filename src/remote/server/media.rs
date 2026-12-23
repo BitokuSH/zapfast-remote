@@ -37,9 +37,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::mpsc;
 
 use super::ConnectionId;
+use super::doorway::Doorway;
 use super::rate_limit::RateLimiter;
 use crate::calls::VideoTick;
 use crate::calls::bridge::{ANSWER_LIMIT, Answer, DesktopEnd, DeviceRequest, Fed};
@@ -59,8 +60,9 @@ use crate::remote::wire::{DeviceId, Secret};
 /// waits for the desktop.
 pub const TOKEN_LIFE: Duration = ANSWER_LIMIT;
 
-/// How many QUIC handshakes may wait at once.
+/// How many QUIC handshakes may wait at once, and how many from one address.
 const PENDING: usize = 16;
+const PENDING_PER_ADDRESS: usize = 4;
 /// How long one has, its token included.
 const HANDSHAKE: Duration = Duration::from_secs(5);
 /// Packets from the desktop's own connection waiting for the call's task: a
@@ -313,7 +315,7 @@ impl MediaDesk {
 /// Takes the QUIC connections of the desktops that calls wait for. Runs
 /// until the endpoint closes.
 pub async fn accept(endpoint: quinn::Endpoint, desk: Arc<MediaDesk>) {
-    let pending = Arc::new(Semaphore::new(PENDING));
+    let doorway = Doorway::new(PENDING, PENDING_PER_ADDRESS);
     let limits = Arc::new(Mutex::new(RateLimiter::default()));
     while let Some(incoming) = endpoint.accept().await {
         if !desk.expects() {
@@ -330,7 +332,7 @@ pub async fn accept(endpoint: quinn::Endpoint, desk: Arc<MediaDesk>) {
             .unwrap_or_else(|poison| poison.into_inner())
             .check(address, Instant::now())
             .is_some();
-        let Ok(permit) = pending.clone().try_acquire_owned() else {
+        let Some(place) = doorway.enter(address) else {
             incoming.refuse();
             continue;
         };
@@ -340,7 +342,7 @@ pub async fn accept(endpoint: quinn::Endpoint, desk: Arc<MediaDesk>) {
         }
         let (desk, limits) = (desk.clone(), limits.clone());
         tokio::spawn(async move {
-            let _permit = permit;
+            let _place = place;
             let Ok(Some(connection)) =
                 tokio::time::timeout(HANDSHAKE, async { incoming.await.ok() }).await
             else {

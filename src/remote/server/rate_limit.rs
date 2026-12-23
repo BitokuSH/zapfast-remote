@@ -2,13 +2,17 @@
 //!
 //! An address that fails [`MAX_FAILURES`] times within [`WINDOW`] is refused
 //! without its code or key being looked at until the oldest of those failures
-//! is a window old. Other addresses are not affected. The count lives in
+//! is a window old. Other addresses are not affected; an IPv6 network of 64
+//! bits counts as one ([`caller`]), since whoever has one address of it has
+//! them all. The count lives in
 //! memory: a restart forgets it, which a guesser gains nothing from, since a
 //! 128-bit code or a 256-bit key cannot be guessed in a few tries.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
+
+use super::doorway::caller;
 
 /// How many failures an address may have within [`WINDOW`].
 pub const MAX_FAILURES: usize = 5;
@@ -45,6 +49,7 @@ impl RateLimiter {
 
     /// `None` when `address` may try now, else how long until it may.
     pub fn check(&mut self, address: IpAddr, now: Instant) -> Option<Duration> {
+        let address = caller(address);
         let failures = self.failures.get_mut(&address)?;
         expire(failures, now, self.window);
         if failures.is_empty() {
@@ -60,6 +65,7 @@ impl RateLimiter {
 
     /// Counts a failed code or key from `address`.
     pub fn fail(&mut self, address: IpAddr, now: Instant) {
+        let address = caller(address);
         if !self.failures.contains_key(&address) && self.failures.len() >= MAX_ADDRESSES {
             self.prune(now);
         }
@@ -136,6 +142,36 @@ mod tests {
             None
         );
         assert!(limiter.failures.is_empty(), "forgotten once quiet");
+    }
+
+    #[test]
+    fn a_guesser_does_not_start_over_with_the_next_address_of_its_network() {
+        let mut limiter = RateLimiter::new(3, WINDOW);
+        let now = Instant::now();
+        for n in 1..=3_u16 {
+            let address: IpAddr = format!("2001:db8:0:7::{n:x}").parse().unwrap();
+            assert_eq!(limiter.check(address, now), None);
+            limiter.fail(address, now);
+        }
+        assert!(
+            limiter
+                .check("2001:db8:0:7:aaaa::9".parse().unwrap(), now)
+                .is_some()
+        );
+        assert_eq!(
+            limiter.check("2001:db8:0:8::1".parse().unwrap(), now),
+            None,
+            "another network is another caller"
+        );
+        // Two IPv4 callers of a dual-stack socket are not one network.
+        for _ in 0..3 {
+            limiter.fail("::ffff:192.0.2.1".parse().unwrap(), now);
+        }
+        assert!(limiter.check([192, 0, 2, 1].into(), now).is_some());
+        assert_eq!(
+            limiter.check("::ffff:192.0.2.2".parse().unwrap(), now),
+            None
+        );
     }
 
     #[test]

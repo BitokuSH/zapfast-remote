@@ -8,8 +8,10 @@
 //! and hands the connection to the hub, or answers a [`Refusal`] (another
 //! protocol version, an unknown or revoked device, a wrong pairing code) and
 //! closes. A connection that does not finish TLS, the upgrade and its
-//! `Hello` within [`HANDSHAKE_TIMEOUT`] is dropped, and at most
-//! [`PENDING_HANDSHAKES`] wait at once. Once attached, a connection silent
+//! `Hello` within [`HANDSHAKE_TIMEOUT`] is dropped, at most
+//! [`PENDING_HANDSHAKES`] wait at once and only a share of them from one
+//! address, and until its device is admitted a connection may send no more
+//! than those take ([`doorway`](super::doorway)). Once attached, a connection silent
 //! for [`IDLE_TIMEOUT`] is closed;
 //! the hub answers each `Ping` with a `Pong`.
 //!
@@ -22,19 +24,20 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 use super::devices::DeviceVerifier;
+use super::doorway::{Doorway, MAX_HELLO, Metered, PENDING_PER_ADDRESS, UNPROVEN_BYTES};
 use super::hub::HubHandle;
 use super::identity::{Identity, IdentityError};
 use crate::remote::PROTOCOL_VERSION;
 use crate::remote::codec::{Channel, Message};
 use crate::remote::transport::{Transport, TransportError};
 use crate::remote::upgrade;
-use crate::remote::websocket::{IDLE_TIMEOUT, WebSocket, limits};
-use crate::remote::wire::{Frame, FrameError, Hello, Refusal, Welcome};
+use crate::remote::websocket::{IDLE_TIMEOUT, WebSocket};
+use crate::remote::wire::{DeviceId, Frame, FrameError, Hello, Refusal, Welcome};
 
 /// The port the server listens on when `--listen` names none.
 pub const DEFAULT_PORT: u16 = 47130;
@@ -48,6 +51,9 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How many connections may be in their handshake at once; more are
 /// dropped as they arrive.
 pub const PENDING_HANDSHAKES: usize = 64;
+
+/// How often the log says that connections were dropped as they arrived.
+const SAY_DROPPED_EVERY: Duration = Duration::from_secs(10);
 
 /// The address to listen on when `--listen` is not given: every IPv4
 /// interface, on [`DEFAULT_PORT`].
@@ -181,8 +187,11 @@ pub async fn listen(
             None
         }
     };
-    let pending = Arc::new(Semaphore::new(PENDING_HANDSHAKES));
+    let doorway = Doorway::new(PENDING_HANDSHAKES, PENDING_PER_ADDRESS);
     let task = tokio::spawn(async move {
+        // Dropped since that was last said: a flood must not fill the log.
+        let mut dropped: u64 = 0;
+        let mut said: Option<tokio::time::Instant> = None;
         loop {
             let (stream, peer) = match listener.accept().await {
                 Ok(accepted) => accepted,
@@ -193,8 +202,13 @@ pub async fn listen(
                     continue;
                 }
             };
-            let Ok(permit) = pending.clone().try_acquire_owned() else {
-                log::warn!("too many connections in their handshake; one was dropped");
+            let Some(place) = doorway.enter(peer.ip()) else {
+                dropped += 1;
+                if said.is_none_or(|at| at.elapsed() >= SAY_DROPPED_EVERY) {
+                    log::warn!("too many connections in their handshake; {dropped} were dropped");
+                    said = Some(tokio::time::Instant::now());
+                    dropped = 0;
+                }
                 continue;
             };
             let _ = stream.set_nodelay(true);
@@ -203,7 +217,7 @@ pub async fn listen(
             let verifier = verifier.clone();
             tokio::spawn(async move {
                 let link = handshake(stream, peer, &acceptor, &hub, verifier, config).await;
-                drop(permit);
+                drop(place);
                 if let Some((link, device)) = link
                     && hub.attach(link, device).await.is_none()
                 {
@@ -229,7 +243,7 @@ fn listen_quic(
     quinn::Endpoint::server(config, address).map_err(|error| error.kind())
 }
 
-type ServerLink = WebSocket<tokio_rustls::server::TlsStream<TcpStream>>;
+type ServerLink<S> = WebSocket<Metered<S>>;
 
 /// TLS, the upgrade and the `Hello`: the connection and its device once it
 /// is welcomed, `None` once it is refused or gone.
@@ -240,17 +254,42 @@ async fn handshake(
     hub: &HubHandle,
     verifier: Arc<dyn DeviceVerifier>,
     config: ListenerConfig,
-) -> Option<(ServerLink, crate::remote::wire::DeviceId)> {
-    let opened = tokio::time::timeout(config.handshake, async {
-        let stream = match acceptor.accept(stream).await {
-            Ok(stream) => stream,
-            Err(error) => {
-                log::debug!("a connection failed TLS: {}", error.kind());
-                return None;
-            }
-        };
-        let builder = tokio_websockets::ServerBuilder::new().limits(limits());
-        let mut stream = stream;
+) -> Option<(
+    ServerLink<tokio_rustls::server::TlsStream<TcpStream>>,
+    DeviceId,
+)> {
+    // One time for all of it, or a slow caller holds its place twice as long.
+    let deadline = tokio::time::Instant::now() + config.handshake;
+    let stream = match tokio::time::timeout_at(deadline, acceptor.accept(stream)).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) => {
+            log::debug!("a connection failed TLS: {}", error.kind());
+            return None;
+        }
+        Err(_) => {
+            log::debug!("a connection took too long to open");
+            return None;
+        }
+    };
+    greet(stream, peer, hub, verifier, config, deadline).await
+}
+
+/// What follows inside TLS, on `stream`, until `deadline`.
+async fn greet<S>(
+    stream: S,
+    peer: SocketAddr,
+    hub: &HubHandle,
+    verifier: Arc<dyn DeviceVerifier>,
+    config: ListenerConfig,
+    deadline: tokio::time::Instant,
+) -> Option<(ServerLink<S>, DeviceId)>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let opened = tokio::time::timeout_at(deadline, async {
+        let limits = tokio_websockets::Limits::default().max_payload_len(Some(MAX_HELLO));
+        let builder = tokio_websockets::ServerBuilder::new().limits(limits);
+        let mut stream = Metered::new(stream, UNPROVEN_BYTES);
         match upgrade::accept(&mut stream).await {
             Ok(()) => Some(WebSocket::new(builder.serve(stream), Some(config.idle))),
             Err(_) => {
@@ -267,13 +306,15 @@ async fn handshake(
             return None;
         }
     };
-    let hello = match tokio::time::timeout(config.handshake, link.receive()).await {
+    let hello = match tokio::time::timeout_at(deadline, link.receive()).await {
         Ok(Ok(Message::Frame {
             frame: Frame::Hello(hello),
             ..
         })) => hello,
-        Ok(Ok(_)) => return abandon(link, FrameError::Unexpected).await,
-        Ok(Err(TransportError::Codec(_))) => return abandon(link, FrameError::Malformed).await,
+        Ok(Ok(_)) => return abandon(link, FrameError::Unexpected, config).await,
+        Ok(Err(TransportError::Codec(_))) => {
+            return abandon(link, FrameError::Malformed, config).await;
+        }
         Ok(Err(_)) | Err(_) => {
             log::debug!("a connection closed before its hello");
             link.close().await;
@@ -289,12 +330,19 @@ async fn handshake(
                 device_key: admitted.issued_key,
                 accounts: hub.accounts().await,
             };
-            link.send(frame(Frame::Welcome(welcome))).await.ok()?;
+            link.widen().lift();
+            say(&mut link, Frame::Welcome(welcome), config).await.ok()?;
             Some((link, admitted.device))
         }
         Err(refusal) => {
-            log::info!("a connection was refused: {refusal:?}");
-            let _ = link.send(frame(Frame::Refused(refusal))).await;
+            // One held back tries as often as it likes, which the log need not
+            // show each time.
+            let level = match refusal {
+                Refusal::RateLimited { .. } => log::Level::Debug,
+                _ => log::Level::Info,
+            };
+            log::log!(level, "a connection was refused: {refusal:?}");
+            let _ = say(&mut link, Frame::Refused(refusal), config).await;
             link.close().await;
             None
         }
@@ -315,11 +363,33 @@ async fn admit(
 }
 
 /// Says why the first frame was not taken, then closes.
-async fn abandon<T>(mut link: ServerLink, error: FrameError) -> Option<T> {
+async fn abandon<S, T>(
+    mut link: ServerLink<S>,
+    error: FrameError,
+    config: ListenerConfig,
+) -> Option<T>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
     log::debug!("a connection's first frame was not a hello: {error:?}");
-    let _ = link.send(frame(Frame::Error(error))).await;
+    let _ = say(&mut link, Frame::Error(error), config).await;
     link.close().await;
     None
+}
+
+/// Sends the handshake's answer, for which a caller that does not read has no
+/// longer than it had to say hello.
+async fn say<S>(
+    link: &mut ServerLink<S>,
+    answer: Frame,
+    config: ListenerConfig,
+) -> Result<(), TransportError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    tokio::time::timeout(config.handshake, link.send(frame(answer)))
+        .await
+        .unwrap_or(Err(TransportError::Idle))
 }
 
 fn frame(frame: Frame) -> Message {
