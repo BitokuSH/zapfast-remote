@@ -1764,7 +1764,8 @@ fn the_media_cache_is_measured_and_emptied_here() {
     ));
     assert!(!local.exists());
     assert!(replica.exists(), "clearing the media keeps the replica");
-    // Named again, it is fetched again rather than taken as cached.
+    // Asked for again, it is fetched again rather than taken as cached.
+    asks_for(&server, &backend, "m1");
     server.emit("1", media_event("m1", &on_server));
     let again = media_path(&event(&backend, is_media("m1")));
     assert!(again.exists());
