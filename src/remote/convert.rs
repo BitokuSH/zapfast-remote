@@ -88,6 +88,17 @@ pub struct Converted<T> {
     pub wiring: Vec<Wiring>,
 }
 
+/// Whether a desktop copies a file the server holds without being asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Copying {
+    /// Never: a document, or a file over the automatic limit.
+    Asked,
+    /// With **Download files automatically** on.
+    Automatic,
+    /// Always: a sticker, or a status post's file.
+    Always,
+}
+
 /// A cancel flag or gate a conversion took from, or made for, a value, which
 /// only the link can connect to a [`Cancel`](wire::Cancel).
 #[derive(Clone, Debug)]
@@ -107,9 +118,9 @@ pub enum Wiring {
     UploadGate { upload: u64, gate: UploadGate },
     /// On the client, a file a row of the event names that the server holds
     /// and the cache lacks: the row went to the window without its path.
-    /// Fetch it now when `automatic` (within the automatic download rule),
-    /// or once the person asks for it, and hand the window the path then.
-    RowBlob { blob: BlobRef, automatic: bool },
+    /// Fetch it now if `copying` says so, or once the window asks for it,
+    /// and hand the window the path then.
+    RowBlob { blob: BlobRef, copying: Copying },
     /// On the client, a broadcast of a state replay that names files the
     /// cache lacks, left out of the replay: fetch `blobs`, then convert
     /// `body` again and deliver it on its own.

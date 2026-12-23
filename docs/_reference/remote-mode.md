@@ -336,9 +336,11 @@ for it. The server keeps the account for other desktops.
 The server downloads attachments from WhatsApp as a local account would,
 then each desktop copies the ones it shows from the server into its own
 cache, under `server` in the account's media, picture and sticker caches.
-Files within the automatic download limit come as soon as their message
-shows; larger ones when you click them, and a file already copied is not
-copied again. A file the server no longer has is downloaded from WhatsApp
+With **Download files automatically** on, photos, videos and audio within the
+64 MiB limit come as soon as their message shows; documents and larger files
+come when you click them, also when another desktop had the server download
+them already or you sent them from this one. With it off only stickers and
+status updates come by themselves. A file already copied is not copied again. A file the server no longer has is downloaded from WhatsApp
 again. **Settings > Storage** measures and empties this desktop's copies
 only; the server keeps its own.
 

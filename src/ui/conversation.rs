@@ -11615,11 +11615,13 @@ fn corner_badge(
 }
 
 /// Whether this content downloads on its own once drawn, as the bubbles decide
-/// with `auto_download_allowed`: stickers always load, other media and
-/// documents follow the setting, and nothing over the size limit starts.
+/// with `auto_download_allowed`: stickers always load, documents never do,
+/// other media follows the setting, and nothing over the size limit starts.
 fn download_starts_by_itself(content: &Content, auto_download: bool) -> bool {
     match content {
         Content::Sticker { media, .. } => auto_download_allowed(media, true, auto_download),
+        // A file downloads when the reader asks for it.
+        Content::Document { .. } => false,
         other => other
             .media()
             .is_some_and(|media| auto_download_allowed(media, false, auto_download)),
@@ -12381,18 +12383,6 @@ fn attachment(
             );
         })
         .response;
-    let auto = ui.is_rect_visible(response.rect)
-        && media.path.is_none()
-        && matches!(media.state, MediaState::Idle)
-        && auto_download_allowed(media, false, view.auto_download);
-    if auto {
-        actions.push(Action::Download {
-            manual: false,
-            card: None,
-            chat: view.chat.id.clone(),
-            message: message.id.clone(),
-        });
-    }
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             bubble_id(&view.chat.id, &message.id).with("card"),
@@ -12411,7 +12401,7 @@ fn attachment(
     } else {
         response
     };
-    if response.clicked() && !auto {
+    if response.clicked() {
         match &media.path {
             Some(path) => actions.push(Action::OpenFile(path.clone())),
             None if !matches!(media.state, MediaState::Downloading) => {
@@ -14919,10 +14909,10 @@ END:VCARD"
         assert_eq!(page_count(locale, Some(12)).as_deref(), Some("12 pages"));
     }
 
-    /// A document reads as not downloaded only when its card will not fetch
-    /// it by itself: with auto-download on and within the size limit it will.
+    /// A document waits for a click whatever the setting and its size, and
+    /// reads as not downloaded until then.
     #[test]
-    fn a_document_reads_as_not_downloaded_only_when_its_card_waits() {
+    fn a_document_reads_as_not_downloaded_until_it_is_asked_for() {
         let document = |size: u64| Content::Document {
             media: Media {
                 mime: "application/pdf".into(),
@@ -14942,7 +14932,7 @@ END:VCARD"
         };
         let within = document(482_113);
         let over = document(crate::model::ATTACHMENT_DOWNLOAD_LIMIT + 1);
-        assert_eq!(state(&within, true), None);
+        assert_eq!(state(&within, true).as_deref(), Some("not downloaded"));
         assert_eq!(state(&within, false).as_deref(), Some("not downloaded"));
         assert_eq!(state(&over, true).as_deref(), Some("not downloaded"));
         assert_eq!(state(&over, false).as_deref(), Some("not downloaded"));

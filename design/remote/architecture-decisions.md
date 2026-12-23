@@ -244,6 +244,7 @@ Status: Proposed
   than four seconds goes as a file of samples that the server's worker
   encodes; `Welcome.voice_uploads` says whether the server takes one
   (step 7.2).
+- A document is copied to a desktop only when a person there asks for it.
 - Default: fetch on demand plus the existing automatic rule (pictures on
   arrival, 64 MiB limit).
 - As built (step 2.5): a fetch serves only a file the server already has;

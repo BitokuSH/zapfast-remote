@@ -2185,6 +2185,16 @@ impl Backend {
         false
     }
 
+    /// Tells a server account the window's **Download files automatically**,
+    /// which its copies of the server's files follow. A local account's
+    /// downloads are all asked for by the window.
+    #[cfg(feature = "remote")]
+    pub fn copy_by_itself(&self, automatic: bool) {
+        if let Some(remote) = &self.remote {
+            remote.copy_by_itself(automatic);
+        }
+    }
+
     /// Queue runtime work, or handle local preview work in an offline demo.
     pub fn send(&self, command: Command) {
         if self.offline && !matches!(command, Command::Shutdown) {

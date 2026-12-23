@@ -427,8 +427,8 @@ fn rows_paths_stay_empty_until_the_client_has_the_blob() {
         .wiring
         .iter()
         .map(|wiring| match wiring {
-            Wiring::RowBlob { blob, automatic } => {
-                assert!(automatic, "the scene's photos are small");
+            Wiring::RowBlob { blob, copying } => {
+                assert_eq!(*copying, Copying::Automatic, "the scene's photos are small");
                 blob.clone()
             }
             other => panic!("only rows' files are listed: {other:?}"),

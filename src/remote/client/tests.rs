@@ -23,6 +23,7 @@ use crate::remote::server::{
 
 mod burst;
 mod calls;
+mod copying;
 mod desktops;
 mod grace;
 mod hop;
@@ -1182,6 +1183,26 @@ fn is_media(message: &str) -> impl Fn(&Event) -> bool + '_ {
     move |event| matches!(event, Event::Media { message: id, .. } if id == message)
 }
 
+fn download(message: &str, manual: bool) -> Command {
+    Command::Download {
+        manual,
+        card: None,
+        chat: CHAT.into(),
+        message: message.into(),
+    }
+}
+
+/// `backend`'s window asks for the file of `message`, which the server's
+/// worker hears of.
+#[track_caller]
+fn asks_for(server: &Server, backend: &Backend, message: &str) {
+    backend.send(download(message, true));
+    server.command(
+        "1",
+        |command| matches!(command, Command::Download { message: id, .. } if id == message),
+    );
+}
+
 /// The local path a `Media` event hands the window.
 fn media_path(event: &Event) -> PathBuf {
     match event {
@@ -1212,6 +1233,7 @@ fn a_downloaded_attachment_is_fetched_and_the_window_gets_a_local_copy() {
     let on_server = server_dirs(&server, "1").media_cache_dir().join("m1.jpg");
     let bytes = fixture(&on_server, 600 * 1024);
 
+    asks_for(&server, &backend, "m1");
     server.emit("1", media_event("m1", &on_server));
     let seen = events_until(&backend, is_media("m1"));
     let local = media_path(seen.last().unwrap());
@@ -1268,6 +1290,7 @@ fn more_fetches_than_the_server_runs_at_once_all_arrive() {
         let id = format!("m{index}");
         let path = cache.join(format!("{id}.png"));
         expected.insert(id.clone(), fixture(&path, 300 * 1024 + index));
+        asks_for(&server, &backend, &id);
         server.emit("1", media_event(&id, &path));
     }
     let mut arrived = HashMap::new();
@@ -1291,6 +1314,7 @@ fn a_file_gone_from_the_server_fails_for_the_bubble_to_retry() {
     let (_link, backend) = desktop(&server, folders.path());
     let gone = server_dirs(&server, "1").media_cache_dir().join("gone.jpg");
 
+    asks_for(&server, &backend, "m1");
     server.emit("1", media_event("m1", &gone));
     let failed = event(&backend, is_media("m1"));
     let Event::Media {
@@ -1312,6 +1336,7 @@ fn a_message_deleted_mid_fetch_cancels_it() {
     let on_server = server_dirs(&server, "1").media_cache_dir().join("big.mp4");
     fixture(&on_server, 8 * 1024 * 1024);
 
+    asks_for(&server, &backend, "m1");
     server.emit("1", media_event("m1", &on_server));
     server.emit(
         "1",
@@ -1389,6 +1414,7 @@ fn a_page_of_messages_fetches_small_files_and_big_ones_when_asked() {
     let server = Server::start(&["1"]);
     let folders = tempfile::tempdir().unwrap();
     let (_link, backend) = desktop(&server, folders.path());
+    backend.copy_by_itself(true);
     let cache = server_dirs(&server, "1").media_cache_dir();
     let small = cache.join("small.png");
     let small_bytes = fixture(&small, 1000);
@@ -1698,6 +1724,7 @@ fn the_media_cache_is_measured_and_emptied_here() {
     let (_link, backend) = desktop(&server, folders.path());
     let on_server = server_dirs(&server, "1").media_cache_dir().join("m1.jpg");
     fixture(&on_server, 5000);
+    asks_for(&server, &backend, "m1");
     server.emit("1", media_event("m1", &on_server));
     let local = media_path(&event(&backend, is_media("m1")));
     // The replica counts too, and clearing leaves it (step 5.7).

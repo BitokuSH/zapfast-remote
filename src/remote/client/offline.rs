@@ -50,14 +50,30 @@ impl Access {
 #[derive(Debug)]
 pub struct RemoteHandle {
     access: Access,
+    /// The window's **Download files automatically**.
+    copies: Arc<AtomicBool>,
     /// Disconnected once the replica's thread ended (at once for an
     /// account without a replica).
     closed: std::sync::mpsc::Receiver<()>,
 }
 
 impl RemoteHandle {
-    pub(super) fn new(access: Access, closed: std::sync::mpsc::Receiver<()>) -> Self {
-        Self { access, closed }
+    pub(super) fn new(
+        access: Access,
+        copies: Arc<AtomicBool>,
+        closed: std::sync::mpsc::Receiver<()>,
+    ) -> Self {
+        Self {
+            access,
+            copies,
+            closed,
+        }
+    }
+
+    /// Whether files of the server's are copied without being asked for.
+    /// Until this is said, none is but stickers.
+    pub fn copy_by_itself(&self, automatic: bool) {
+        self.copies.store(automatic, Ordering::Relaxed);
     }
 
     /// Whether the account is read-only now (ADR-009).

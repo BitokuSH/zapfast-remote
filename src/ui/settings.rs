@@ -472,7 +472,7 @@ fn sections(app: &App) -> Vec<Section> {
         translated(locale, "Download files automatically"),
         translated(
             locale,
-            "Files up to 64 MiB download as they come into view.",
+            "Media up to 64 MiB downloads as it comes into view. Documents wait for a click.",
         ),
         |settings| &mut settings.auto_download,
     );

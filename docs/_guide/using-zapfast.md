@@ -389,10 +389,10 @@ A document shows its name on up to two lines, so files whose long names start
 alike can be told apart. A name longer than that is cut at the end of the
 second line; point at the document to see it whole.
 
-Incoming attachments up to 64 MiB download when they enter view if automatic
-downloads are on, or on click. Visible stickers download automatically even
-when that setting is off. Larger attachments never download on their own:
-click one, or choose **Download** in its right-click menu, and it downloads
+Photos, videos and audio up to 64 MiB download when they enter view if
+automatic downloads are on, or on click. Visible stickers download
+automatically even when that setting is off. Documents, whatever their size,
+and larger attachments never download on their own: click one, or choose **Download** in its right-click menu, and it downloads
 whatever its size. While it downloads, the ring over it fills as the file
 arrives. A download may take longer the larger the file is, at
 least two minutes plus one second for every 128 KiB, before it gives up and

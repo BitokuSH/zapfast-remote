@@ -5,10 +5,11 @@
 //! its blobs are fetched; once every one is here (or has failed) the link
 //! converts it again and the window gets it with local paths, as a local
 //! account's event. A row that names a file the server holds goes to the
-//! window at once without its path; within the automatic download rule its
-//! copy is fetched by itself, and the window gets the path through the
-//! same `Media`, `Motion` or `Statuses` event a download ends with. Bigger
-//! ones wait until the person asks: the `Download` the window then sends is
+//! window at once without its path; within the automatic download rule, with
+//! the window's setting on, its copy is fetched by itself, and the window
+//! gets the path through the same `Media`, `Motion` or `Statuses` event a
+//! download ends with. Documents and bigger ones wait until the person asks,
+//! also when another desktop's click brought them to the server: the `Download` the window then sends is
 //! answered here from the server's copy, and goes to the server only when
 //! that copy is gone.
 //!

@@ -15887,6 +15887,83 @@ mod tests {
         }
     }
 
+    /// A document in view starts no download, whatever the setting: its card
+    /// offers one, and a click asks for it.
+    #[test]
+    fn a_document_downloads_only_with_a_click() {
+        use crate::model::{Content, MediaState};
+        for auto_download in [true, false] {
+            let mut app = app();
+            media_album_sample(&mut app, true);
+            app.account_mut().settings.auto_download = auto_download;
+            let chat = app.open_chat.clone().unwrap();
+            let messages = &mut app.conversations.get_mut(&chat).unwrap().messages;
+            messages.truncate(1);
+            let mut media = messages[0].content.media().unwrap().clone();
+            media.mime = "application/vnd.android.package-archive".into();
+            media.path = None;
+            media.state = MediaState::Idle;
+            messages[0].content = Content::Document {
+                media,
+                file_name: "Fixture.apk".into(),
+                caption: None,
+                pages: None,
+            };
+            let id = messages[0].id.clone();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            app.backend.record_demo_commands();
+            render(&mut app, &ctx);
+            render(&mut app, &ctx);
+            let downloads = |app: &mut App| -> Vec<(String, bool)> {
+                app.backend
+                    .take_demo_commands()
+                    .into_iter()
+                    .filter_map(|command| match command {
+                        crate::backend::Command::Download {
+                            message, manual, ..
+                        } => Some((message, manual)),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            assert_eq!(downloads(&mut app), [], "auto_download {auto_download}");
+            let card = crate::ui::conversation::bubble_id(&chat, &id).with("card");
+            let pos = ctx
+                .data(|data| data.get_temp::<egui::Rect>(card))
+                .expect("its card is drawn")
+                .center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            for events in [
+                vec![egui::Event::PointerMoved(pos)],
+                vec![button(true)],
+                vec![button(false)],
+            ] {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 780.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                });
+                output.textures_delta.clear();
+            }
+            render(&mut app, &ctx);
+            assert_eq!(downloads(&mut app), [(id, true)]);
+        }
+    }
+
     /// Album buttons expose their media kind and download state, including failures.
     #[test]
     fn album_tiles_name_each_download_state_for_screen_readers() {

@@ -63,7 +63,7 @@
 //! [`classify`]: super::classify
 //! [`convert`]: super::convert
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -76,8 +76,8 @@ use super::classify::{CommandClass, command_class, command_name};
 use super::codec::{self, BlobChunk, Message, split};
 use super::connector::{self, ConnectError};
 use super::convert::{
-    ClientFiles, ConvertError, MediaCache, Uploads, Wiring, event_from_broadcast, event_from_reply,
-    request_body,
+    ClientFiles, ConvertError, Copying, MediaCache, Uploads, Wiring, event_from_broadcast,
+    event_from_reply, request_body,
 };
 use super::media::queue::CHUNK;
 use super::recording;
@@ -85,9 +85,10 @@ use super::tls::Fingerprint;
 use super::transport::{Transport, TransportError};
 use super::websocket::{HEARTBEAT, IDLE_TIMEOUT};
 use super::wire::{
-    AccountSummary, Action, BlobRef, Broadcast, CallName, CallState, Cancel, DeviceAuth, DeviceId,
-    Frame, Hello, Notice, Ping, Pong, Refusal, Rejoin, RemoteAccountId, Reply, ReplyBody, Request,
-    RequestBody, RequestFailure, RequestId, Secret, Side, Unrequested, UploadId, VoiceUpload,
+    AccountSummary, Action, BlobKind, BlobRef, Broadcast, CallName, CallState, Cancel, DeviceAuth,
+    DeviceId, Frame, Hello, Notice, Ping, Pong, Refusal, Rejoin, RemoteAccountId, Reply, ReplyBody,
+    Request, RequestBody, RequestFailure, RequestId, Secret, Side, Unrequested, UploadId,
+    VoiceUpload,
 };
 use crate::backend::{Command, Event, Refusal as NotSent, Unsent, Waker};
 use crate::i18n::Locale;
@@ -126,6 +127,8 @@ const REQUEST_MEMORY: Duration = Duration::from_secs(10 * 60);
 const MAX_REQUESTS: usize = 1024;
 /// The most cancel flags and upload gates watched at once.
 const MAX_WATCHES: usize = 256;
+/// The most downloads asked of the server remembered at once.
+const MAX_DOWNLOADS: usize = 4096;
 
 /// A paired device's id and key. The key never leaves through `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -431,6 +434,9 @@ struct Sink {
     files: AccountFiles,
     /// Whether the account may send (step 5.6).
     access: Access,
+    /// Whether files are copied without being asked for, as the window's
+    /// setting says.
+    copies: Arc<AtomicBool>,
 }
 
 impl Sink {
@@ -494,6 +500,7 @@ impl RemoteLink {
             online: HashMap::new(),
             receipts: HashMap::new(),
             requests: Requests::default(),
+            downloads: HashSet::new(),
             answers: HashMap::new(),
             watches: Vec::new(),
             fetches: Fetches::default(),
@@ -589,6 +596,7 @@ impl RemoteLink {
         let files = AccountFiles::new(&account);
         let media = files.media.clone();
         let access = Access::default();
+        let copies = Arc::new(AtomicBool::new(false));
         // Without a replica nothing holds it, and the wait ends at once.
         let (closed, closed_rx) = std::sync::mpsc::channel();
         let replica = account
@@ -603,6 +611,7 @@ impl RemoteLink {
                 waker: waker.clone(),
                 files,
                 access: access.clone(),
+                copies: copies.clone(),
             },
             replica,
         });
@@ -622,7 +631,11 @@ impl RemoteLink {
             },
         };
         self.shared.runtime.spawn(router.run(command_rx));
-        (commands, event_rx, RemoteHandle::new(access, closed_rx))
+        (
+            commands,
+            event_rx,
+            RemoteHandle::new(access, copies, closed_rx),
+        )
     }
 }
 
@@ -903,6 +916,9 @@ struct Connection<D: Dial> {
     /// every connection.
     receipts: HashMap<RemoteAccountId, (ChatId, String)>,
     requests: Requests,
+    /// The files whose download this window asked the server for. What the
+    /// server says of others' is not this window's to show or copy.
+    downloads: HashSet<BlobRef>,
     /// The link's own requests in flight, by id, and when each was sent.
     answers: HashMap<RequestId, (Answer, Instant)>,
     watches: Vec<(RequestId, Watch)>,
@@ -2109,6 +2125,12 @@ impl<D: Dial> Connection<D> {
             return Ok(());
         };
         let name = command_name(&command);
+        if let Some((blob, _)) = fetch::asked_blob(&account, &command) {
+            if self.downloads.len() >= MAX_DOWNLOADS {
+                self.downloads.clear();
+            }
+            self.downloads.insert(blob);
+        }
         let recorded = match &command {
             Command::SendVoice { chat, quoting, .. } => {
                 uploads.iter().next().map(|(file, upload)| {
@@ -2291,6 +2313,9 @@ impl<D: Dial> Connection<D> {
             }
             _ => {}
         }
+        if self.is_others_download(&account, &body) {
+            return;
+        }
         // A message or chat gone takes its fetches with it.
         let gone: Option<BlobFilter> = match &body {
             Broadcast::MessageDeleted { chat, id } => {
@@ -2355,12 +2380,72 @@ impl<D: Dial> Connection<D> {
         }
     }
 
+    /// Whether `body` tells of a download that this window did not ask for:
+    /// another desktop did. Of a file that came it is remembered that the
+    /// server has it, so a click here brings it without WhatsApp; the window
+    /// asks by itself for what it shows by itself. A copy that is here
+    /// already is this window's to hear of.
+    fn is_others_download(&mut self, account: &RemoteAccountId, body: &Broadcast) -> bool {
+        let named = |kind, chat: &ChatId, message: &String| BlobRef {
+            account: account.clone(),
+            chat: Some(chat.clone()),
+            id: message.clone(),
+            kind,
+        };
+        let (blob, held) = match body {
+            Broadcast::DownloadProgress { chat, message, .. } => {
+                return !self.downloads.iter().any(|blob| {
+                    blob.account == *account
+                        && blob.id == *message
+                        && blob.chat.as_ref() == Some(chat)
+                });
+            }
+            Broadcast::Media {
+                card,
+                chat,
+                message,
+                result,
+            } => {
+                let kind = card.map_or(BlobKind::Attachment, |card| BlobKind::CardImage { card });
+                (named(kind, chat, message), result.is_ok())
+            }
+            Broadcast::Motion {
+                chat,
+                message,
+                result,
+            } => (named(BlobKind::MotionClip, chat, message), result.is_ok()),
+            _ => return false,
+        };
+        let Some(sink) = self.accounts.get(account) else {
+            return false;
+        };
+        let here = held && sink.files.media.cached(&blob).is_some();
+        if here || !held {
+            // The last there is to hear of it.
+            return !self.downloads.remove(&blob) && !here;
+        }
+        if self.downloads.contains(&blob) {
+            return false;
+        }
+        let media = sink.files.media.clone();
+        self.fetches.row(account, &media, blob, false);
+        true
+    }
+
     /// Fetches, or remembers, the files rows named that the cache lacks, and
     /// holds back the parts of a replay that wait for theirs.
     fn wire_rows(&mut self, account: &RemoteAccountId, media: &ClientMedia, wiring: Vec<Wiring>) {
         for wiring in wiring {
             match wiring {
-                Wiring::RowBlob { blob, automatic } => {
+                Wiring::RowBlob { blob, copying } => {
+                    let automatic = match copying {
+                        Copying::Asked => false,
+                        Copying::Always => true,
+                        Copying::Automatic => self
+                            .accounts
+                            .get(account)
+                            .is_some_and(|sink| sink.copies.load(Ordering::Relaxed)),
+                    };
                     self.fetches.row(account, media, blob, automatic);
                 }
                 Wiring::Waiting { body, blobs } => {

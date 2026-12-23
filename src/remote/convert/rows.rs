@@ -10,7 +10,7 @@
 
 use std::path::PathBuf;
 
-use super::{ClientFiles, ServerFiles, Wiring, message_blob};
+use super::{ClientFiles, Copying, ServerFiles, Wiring, message_blob};
 use crate::backend::Event;
 use crate::model::{
     ATTACHMENT_DOWNLOAD_LIMIT, Chat, ChatId, Content, InteractiveCard, MediaItem, Message,
@@ -222,20 +222,30 @@ impl RowVisitor for Strip<'_, '_> {
 
 /// The client side: every nested path the server cleared is filled from the
 /// cache when the blob is there, and stays empty otherwise. A file the server
-/// holds and the cache lacks is listed in `wiring`, to fetch at once when
-/// `automatic` (the 64 MiB rule) and when asked otherwise.
+/// holds and the cache lacks is listed in `wiring` with when to fetch it:
+/// a document only when asked, other files within the 64 MiB rule.
 pub(crate) struct Fill<'f, 'a> {
     pub(crate) files: &'f ClientFiles<'a>,
     pub(crate) wiring: &'f mut Vec<Wiring>,
 }
 
 impl Fill<'_, '_> {
-    fn fill(&mut self, path: &mut Option<PathBuf>, blob: Option<BlobRef>, size: Option<u64>) {
+    fn fill(
+        &mut self,
+        path: &mut Option<PathBuf>,
+        blob: Option<BlobRef>,
+        size: Option<u64>,
+        copying: Copying,
+    ) {
         let on_server = held(path);
         *path = blob.as_ref().and_then(|blob| self.files.cache.cached(blob));
         if let (None, Some(blob), true) = (path.as_ref(), blob, on_server) {
             self.wiring.push(Wiring::RowBlob {
-                automatic: size.is_none_or(|size| size <= ATTACHMENT_DOWNLOAD_LIMIT),
+                copying: if size.is_none_or(|size| size <= ATTACHMENT_DOWNLOAD_LIMIT) {
+                    copying
+                } else {
+                    Copying::Asked
+                },
                 blob,
             });
         }
@@ -247,12 +257,21 @@ impl RowVisitor for Fill<'_, '_> {
         let account = self.files.account.clone();
         let (chat, id) = (message.chat.clone(), message.id.clone());
         let size = declared_size(&message.content);
+        let (document, sticker) = (
+            matches!(message.content, Content::Document { .. }),
+            matches!(message.content, Content::Sticker { .. }),
+        );
         for (kind, path) in content_files(&mut message.content) {
             let blob = kind.map(|kind| message_blob(&account, &chat, &id, kind));
-            let size = matches!(kind, Some(BlobKind::Attachment))
-                .then_some(size)
-                .flatten();
-            self.fill(path, blob, size);
+            let own = matches!(kind, Some(BlobKind::Attachment));
+            let copying = if document {
+                Copying::Asked
+            } else if sticker && own {
+                Copying::Always
+            } else {
+                Copying::Automatic
+            };
+            self.fill(path, blob, own.then_some(size).flatten(), copying);
         }
     }
 
@@ -273,7 +292,7 @@ impl RowVisitor for Fill<'_, '_> {
             let size = matches!(kind, Some(BlobKind::Attachment))
                 .then_some(size)
                 .flatten();
-            self.fill(path, blob, size);
+            self.fill(path, blob, size, Copying::Always);
         }
     }
 
@@ -286,7 +305,7 @@ impl RowVisitor for Fill<'_, '_> {
         if item.path.is_none() && on_server {
             self.wiring.push(Wiring::RowBlob {
                 blob,
-                automatic: false,
+                copying: Copying::Asked,
             });
         }
     }

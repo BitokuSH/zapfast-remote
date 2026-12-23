@@ -4282,6 +4282,10 @@ impl App {
         let mut deferred = Vec::new();
         let real_active = self.active;
         for index in 0..self.accounts.len() {
+            #[cfg(feature = "remote")]
+            self.accounts[index]
+                .backend
+                .copy_by_itself(self.accounts[index].settings.auto_download);
             let events = self.accounts[index].backend.poll();
             if events.is_empty() {
                 continue;
