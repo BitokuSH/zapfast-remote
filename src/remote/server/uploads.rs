@@ -363,6 +363,12 @@ impl UploadStore {
         })
     }
 
+    /// Discards the uploads of `devices`, which were revoked; the folders to
+    /// remove.
+    pub fn discard_devices(&self, devices: &[DeviceId]) -> Vec<PathBuf> {
+        self.discard(|entry| devices.contains(&entry.device))
+    }
+
     /// Discards the uploads unused for the store's expiry by `now`; the
     /// folders to remove. One being written is left for its next chunk.
     pub fn expire(&self, now: Instant) -> Vec<PathBuf> {

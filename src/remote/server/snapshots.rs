@@ -9,7 +9,8 @@
 //! client releases it, once it goes unused for [`SNAPSHOT_EXPIRY`], with
 //! its account, and at every start (the folder is emptied, since no key
 //! for an older file survives a restart). At most [`MAX_SNAPSHOTS`] exist
-//! at once. Logs name snapshots by number only.
+//! at once, and while one is being made its device is refused another of
+//! the account, since each copies the whole archive. Logs name snapshots by number only.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,8 @@ struct Entry {
     device: DeviceId,
     path: PathBuf,
     used: Instant,
+    /// Its file is whole; until then a thread is writing it.
+    finished: bool,
 }
 
 /// The snapshot files and whom each is for.
@@ -94,7 +97,8 @@ impl Snapshots {
     }
 
     /// Reserves a snapshot of `account` for `device`: its number, its path,
-    /// and the files of the one it replaces, for the caller to delete.
+    /// and the files of the one it replaces, for the caller to delete. The
+    /// caller says when the file is there ([`Self::finished`]).
     pub fn reserve(
         &mut self,
         account: &AccountId,
@@ -107,6 +111,9 @@ impl Snapshots {
             .filter(|(_, entry)| entry.account == *account && entry.device == *device)
             .map(|(id, _)| *id)
             .collect();
+        if replaced.iter().any(|id| !self.entries[id].finished) {
+            return Err(RequestFailure::Busy);
+        }
         let gone: Vec<PathBuf> = replaced
             .iter()
             .filter_map(|id| self.entries.remove(id))
@@ -117,7 +124,7 @@ impl Snapshots {
         }
         let id = SnapshotId(self.next);
         self.next += 1;
-        let path = self.dir.join(format!("{}.db", id.0));
+        let path = self.file(id);
         self.entries.insert(
             id,
             Entry {
@@ -125,9 +132,29 @@ impl Snapshots {
                 device: device.clone(),
                 path: path.clone(),
                 used: now,
+                finished: false,
             },
         );
         Ok((id, path, gone))
+    }
+
+    /// The file of snapshot `id` is written. The file, to delete, when
+    /// nobody is to have it any more: it was given up meanwhile, or not
+    /// `wanted`.
+    pub fn finished(&mut self, id: SnapshotId, wanted: bool, now: Instant) -> Option<PathBuf> {
+        match self.entries.get_mut(&id) {
+            Some(entry) if wanted => {
+                entry.finished = true;
+                entry.used = now;
+                None
+            }
+            Some(_) => self.entries.remove(&id).map(|entry| entry.path),
+            None => Some(self.file(id)),
+        }
+    }
+
+    fn file(&self, id: SnapshotId) -> PathBuf {
+        self.dir.join(format!("{}.db", id.0))
     }
 
     /// The file of snapshot `id` if it is `device`'s of `account`, marked
@@ -142,6 +169,7 @@ impl Snapshots {
         let entry = self
             .entries
             .get_mut(&id)
+            .filter(|entry| entry.finished)
             .filter(|entry| entry.account == *account && entry.device == *device)?;
         entry.used = now;
         Some(entry.path.clone())
@@ -156,14 +184,22 @@ impl Snapshots {
     }
 
     /// Forgets the snapshots unused since `expiry` before `now`; their
-    /// files, to delete.
+    /// files, to delete. One still being written is left.
     pub fn expire(&mut self, now: Instant, expiry: Duration) -> Vec<PathBuf> {
-        self.take_where(|entry| now.saturating_duration_since(entry.used) >= expiry)
+        self.take_where(|entry| {
+            entry.finished && now.saturating_duration_since(entry.used) >= expiry
+        })
     }
 
     /// Forgets every snapshot of `account`; their files, to delete.
     pub fn forget_account(&mut self, account: &AccountId) -> Vec<PathBuf> {
         self.take_where(|entry| entry.account == *account)
+    }
+
+    /// Forgets every snapshot of `devices`, which were revoked; their files,
+    /// to delete.
+    pub fn forget_devices(&mut self, devices: &[DeviceId]) -> Vec<PathBuf> {
+        self.take_where(|entry| devices.contains(&entry.device))
     }
 
     fn take_where(&mut self, which: impl Fn(&Entry) -> bool) -> Vec<PathBuf> {
@@ -213,6 +249,12 @@ mod tests {
         assert!(gone.is_empty());
         assert!(path.starts_with(&dir));
         assert_eq!(
+            snapshots.path(first, &account, &device("a"), now),
+            None,
+            "not before it is whole"
+        );
+        assert_eq!(snapshots.finished(first, true, now), None);
+        assert_eq!(
             snapshots.path(first, &account, &device("b"), now),
             None,
             "another device cannot fetch it"
@@ -223,6 +265,11 @@ mod tests {
         );
         let (second, _, gone) = snapshots.reserve(&account, &device("a"), now).unwrap();
         assert_ne!(first, second);
+        assert_eq!(
+            snapshots.reserve(&account, &device("a"), now).unwrap_err(),
+            RequestFailure::Busy,
+            "one copy of the archive at a time"
+        );
         assert_eq!(gone, vec![path]);
         assert_eq!(snapshots.release(second, &device("b")), None);
         assert!(snapshots.release(second, &device("a")).is_some());
@@ -235,9 +282,10 @@ mod tests {
         let mut snapshots = Snapshots::open(&root.path().join("snapshots")).unwrap();
         let now = Instant::now();
         for n in 0..MAX_SNAPSHOTS {
-            snapshots
+            let (id, _, _) = snapshots
                 .reserve(&AccountId("1".into()), &device(&n.to_string()), now)
                 .unwrap();
+            assert_eq!(snapshots.finished(id, true, now), None);
         }
         assert_eq!(
             snapshots
@@ -248,6 +296,7 @@ mod tests {
         let (kept, _, _) = snapshots
             .reserve(&AccountId("1".into()), &device("0"), now + SNAPSHOT_EXPIRY)
             .unwrap();
+        assert_eq!(snapshots.finished(kept, true, now + SNAPSHOT_EXPIRY), None);
         let expired = snapshots.expire(now + SNAPSHOT_EXPIRY, SNAPSHOT_EXPIRY);
         assert_eq!(expired.len(), MAX_SNAPSHOTS - 1);
         assert_eq!(snapshots.len(), 1);
@@ -257,6 +306,27 @@ mod tests {
                 .is_some()
         );
         assert_eq!(snapshots.forget_account(&AccountId("1".into())).len(), 1);
+        assert!(snapshots.is_empty());
+    }
+
+    #[test]
+    fn a_file_nobody_is_to_have_is_deleted_once_written() {
+        let root = crate::archive::replicated::scratch();
+        let mut snapshots = Snapshots::open(&root.path().join("snapshots")).unwrap();
+        let (account, now) = (AccountId("1".into()), Instant::now());
+        // Its device was revoked while it was made.
+        let (id, path, _) = snapshots.reserve(&account, &device("a"), now).unwrap();
+        assert!(
+            snapshots
+                .expire(now + 2 * SNAPSHOT_EXPIRY, SNAPSHOT_EXPIRY)
+                .is_empty()
+        );
+        assert_eq!(snapshots.forget_devices(&[device("b")]).len(), 0);
+        assert_eq!(snapshots.forget_devices(&[device("a")]).len(), 1);
+        assert_eq!(snapshots.finished(id, true, now), Some(path));
+        // Its connection went, and the key with it.
+        let (id, path, _) = snapshots.reserve(&account, &device("a"), now).unwrap();
+        assert_eq!(snapshots.finished(id, false, now), Some(path));
         assert!(snapshots.is_empty());
     }
 }

@@ -1,0 +1,75 @@
+//! What a paired device that is broken, or in the wrong hands, can make the
+//! hub hold and do. It is the person's own device, so it may do to the
+//! accounts whatever a window may; it may not take the server down.
+
+use super::*;
+use crate::remote::wire::{BlobRequest, RequestFailure};
+
+#[tokio::test]
+async fn a_device_that_opens_connection_after_connection_loses_the_oldest() {
+    let hub = Harness::new(&["1"]);
+    let (near, far) = loopback();
+    let mut other = hub.attach_as("other-device", near, far).await;
+    let mut first = hub.client().await;
+    let mut kept = Vec::new();
+    for _ in 0..8 {
+        kept.push(hub.client().await);
+    }
+    first.until_closed().await;
+    for client in &mut kept {
+        client.sync().await;
+    }
+    other.sync().await;
+}
+
+#[tokio::test]
+async fn a_server_holds_a_bounded_number_of_accounts() {
+    let ids: Vec<String> = (1..=32).map(|id| id.to_string()).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let hub = Harness::new(&ids);
+    let mut client = hub.client().await;
+    client.action(None, Action::AddAccount).await;
+    assert!(matches!(
+        client.reply().await.body,
+        ReplyBody::Failed(RequestFailure::StoreFull)
+    ));
+    assert!(!hub.data.account(&AccountId("33".into())).state.exists());
+}
+
+#[tokio::test]
+async fn a_revoked_device_leaves_no_files_behind() {
+    let hub = Harness::new(&["1"]);
+    let mut client = hub.client().await;
+    client
+        .request(
+            None,
+            RequestBody::Blob(BlobRequest::Upload {
+                name: "fixture.jpg".into(),
+                size: 4,
+            }),
+        )
+        .await;
+    let ReplyBody::UploadReady { upload } = client.reply().await.body else {
+        panic!("an upload");
+    };
+    for chunk in crate::remote::codec::chunks(upload.0, b"data") {
+        client.link.send(Message::Blob(chunk)).await.unwrap();
+    }
+    assert!(matches!(
+        client.reply().await.body,
+        ReplyBody::Uploaded { .. }
+    ));
+    let folder = hub.data.uploads_dir().join(upload.0.to_string());
+    assert!(folder.exists());
+    hub.handle
+        .disconnect_devices(vec![DeviceId("test-device".into())])
+        .await;
+    client.until_closed().await;
+    tokio::time::timeout(PATIENCE, async {
+        while folder.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("its files are deleted");
+}

@@ -102,6 +102,15 @@ mod replication;
 /// and is disconnected.
 pub const OUTGOING_QUEUE: usize = 256;
 
+/// How many connections one device may have. A desktop has one; a few more
+/// are left of it for a while when its network comes and goes. Past it the
+/// oldest is dropped.
+const MAX_CONNECTIONS: usize = 8;
+
+/// How many accounts the server holds: each is a worker and a session of its
+/// own. Far more than one person has.
+const MAX_ACCOUNTS: usize = 32;
+
 /// How many frames from all connections wait for the hub; a connection's
 /// reader waits while it is full.
 const INPUT_QUEUE: usize = 256;
@@ -688,6 +697,19 @@ impl Hub {
                 registered,
             } => {
                 log::info!("connection {connection} attached for device {}", device.0);
+                let same: Vec<ConnectionId> = self
+                    .connections
+                    .iter()
+                    .filter(|(_, link)| link.device == device)
+                    .map(|(connection, _)| *connection)
+                    .collect();
+                for oldest in same
+                    .iter()
+                    .take((same.len() + 1).saturating_sub(MAX_CONNECTIONS))
+                {
+                    log::warn!("connection {oldest} closed: its device opened too many");
+                    self.disconnect(*oldest);
+                }
                 self.connections.insert(
                     connection,
                     Connection {
@@ -736,6 +758,11 @@ impl Hub {
                 // First of all their calls, also one that waits for its
                 // device.
                 self.media.revoke(&devices);
+                self.forget_device_replicas(&devices);
+                let uploads = self.uploads.discard_devices(&devices);
+                if !uploads.is_empty() {
+                    tokio::spawn(remove_dirs(uploads));
+                }
                 let revoked: Vec<ConnectionId> = self
                     .connections
                     .iter()
@@ -1436,6 +1463,11 @@ impl Hub {
     /// Starts a new account and answers with its number; its link state
     /// follows, with the QR code for this connection only.
     fn add_account(&mut self, route: Route) {
+        if self.accounts.len() + self.removing.len() >= MAX_ACCOUNTS {
+            log::warn!("an account was refused: the server holds as many as it may");
+            self.reply(route, ReplyBody::Failed(RequestFailure::StoreFull));
+            return;
+        }
         let known: Vec<AccountId> = self
             .accounts
             .keys()

@@ -23,15 +23,19 @@ use std::time::Instant;
 
 use zeroize::Zeroizing;
 
-use super::{Cancellable, Hub, Input, Route, Slot};
+use super::{Cancellable, ConnectionId, Hub, Input, Route, Slot};
 use crate::archive::feed::{self, Feed};
 use crate::model::AccountId;
 use crate::remote::server::blobs::{self, MAX_FETCHES};
 use crate::remote::server::snapshots::{self, SNAPSHOT_EXPIRY, Snapshots};
 use crate::remote::wire::{
-    CHANGES_BUDGET, ChangeBatch, ChangePiece, ChangeSeq, Changed, Frame, RemoteAccountId,
+    CHANGES_BUDGET, ChangeBatch, ChangePiece, ChangeSeq, Changed, DeviceId, Frame, RemoteAccountId,
     ReplicaRequest, ReplyBody, RequestFailure, Secret, SnapshotId, SnapshotReady,
 };
+
+/// How many reads of a change log one connection may have under way: a
+/// desktop has one for each account. Each waits on a thread of its own.
+pub(super) const MAX_READS: usize = super::MAX_ACCOUNTS;
 
 /// What the hub keeps for the replicas.
 pub(super) struct Replication {
@@ -40,6 +44,8 @@ pub(super) struct Replication {
     feeds: HashMap<AccountId, Arc<Mutex<Option<Feed>>>>,
     /// The newest change announced for each account.
     announced: HashMap<AccountId, u64>,
+    /// Each connection's reads under way.
+    reads: HashMap<ConnectionId, usize>,
 }
 
 impl Replication {
@@ -49,6 +55,7 @@ impl Replication {
             snapshots: Snapshots::open(dir)?,
             feeds: HashMap::new(),
             announced: HashMap::new(),
+            reads: HashMap::new(),
         })
     }
 }
@@ -141,6 +148,12 @@ impl Hub {
         let inputs = self.inputs.clone();
         match request {
             ReplicaRequest::Changes { after, offset } => {
+                let reads = self.replication.reads.entry(route.connection).or_default();
+                if *reads >= MAX_READS {
+                    self.reply(route, ReplyBody::Failed(RequestFailure::Busy));
+                    return;
+                }
+                *reads += 1;
                 let feed = self
                     .replication
                     .feeds
@@ -222,6 +235,12 @@ impl Hub {
     pub(super) fn replica_done(&mut self, done: Done) {
         match done {
             Done::Changes { route, result } => {
+                if let Some(reads) = self.replication.reads.get_mut(&route.connection) {
+                    *reads = reads.saturating_sub(1);
+                    if *reads == 0 {
+                        self.replication.reads.remove(&route.connection);
+                    }
+                }
                 let body = match result {
                     Ok(batch) => ReplyBody::Changes(batch),
                     Err(failure) => ReplyBody::Failed(failure),
@@ -235,6 +254,17 @@ impl Hub {
                 key,
             } => match result {
                 Ok(made) => {
+                    // The key goes with the answer or not at all.
+                    let there = self.connections.contains_key(&route.connection);
+                    let gone = self
+                        .replication
+                        .snapshots
+                        .finished(id, there, Instant::now());
+                    if let Some(path) = gone {
+                        log::debug!("snapshot {} is nobody's any more", id.0);
+                        remove_files(vec![path]);
+                        return;
+                    }
                     let body = ReplyBody::SnapshotReady(SnapshotReady {
                         snapshot: id,
                         seq: ChangeSeq(made.seq),
@@ -245,15 +275,11 @@ impl Hub {
                     self.reply(route, body);
                 }
                 Err(failure) => {
-                    let device = self
-                        .connections
-                        .get(&route.connection)
-                        .map(|link| link.device.clone());
-                    if let Some(path) =
-                        device.and_then(|device| self.replication.snapshots.release(id, &device))
-                    {
-                        remove_files(vec![path]);
-                    }
+                    let gone = self
+                        .replication
+                        .snapshots
+                        .finished(id, false, Instant::now());
+                    remove_files(gone.into_iter().collect());
                     self.reply(route, ReplyBody::Failed(failure));
                 }
             },
@@ -354,6 +380,11 @@ impl Hub {
             log::debug!("{} snapshots expired", expired.len());
             remove_files(expired);
         }
+    }
+
+    /// Deletes the snapshots of devices that were revoked.
+    pub(super) fn forget_device_replicas(&mut self, devices: &[DeviceId]) {
+        remove_files(self.replication.snapshots.forget_devices(devices));
     }
 
     /// Forgets an account's reader and snapshots as it is removed.
