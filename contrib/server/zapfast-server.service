@@ -1,0 +1,79 @@
+# ZapFast server under systemd, for a Linux without Docker. Once, as root:
+#
+#   install -m 755 zapfast-server /usr/local/bin/
+#   useradd --system --home-dir /var/lib/zapfast --shell /usr/sbin/nologin zapfast
+#   install -m 644 zapfast-server.service /etc/systemd/system/
+#   systemctl daemon-reload
+#   systemctl enable --now zapfast-server
+#
+# The other commands run as the same user against the same folder, while the
+# server runs. Pairing a desktop, with the host it reaches this server at:
+#
+#   sudo -u zapfast zapfast-server pair --address server.example.org \
+#       --data-dir /var/lib/zapfast
+#
+# `devices`, `devices revoke <id>` and `status` take the same --data-dir.
+# Open port 47130 for both TCP and UDP: calls send their sound over UDP.
+# `journalctl -u zapfast-server` shows the log.
+#
+# The archives in /var/lib/zapfast cannot be opened without the keys in
+# /var/lib/zapfast-keys. Back up both, with the server stopped, and keep the
+# two copies apart.
+[Unit]
+Description=ZapFast server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=zapfast
+Group=zapfast
+Environment=ZAPFAST_DATA_DIR=/var/lib/zapfast
+# The server replaces this file by renaming a new one over it, so it needs a
+# writable folder of its own.
+Environment=ZAPFAST_KEY_FILE=/var/lib/zapfast-keys/archive-keys
+ExecStart=/usr/local/bin/zapfast-server run --listen 0.0.0.0:47130
+Restart=on-failure
+RestartSec=5
+# The server stops its workers within 25 seconds of SIGTERM.
+TimeoutStopSec=30
+
+# The two folders are all it writes to.
+StateDirectory=zapfast zapfast-keys
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+# No privileges, and nothing to gain any with.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+# The network, and no other view of the computer.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RemoveIPC=yes
+
+# Memory holds the archives' keys: none of it in core files.
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

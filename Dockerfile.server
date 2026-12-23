@@ -1,24 +1,35 @@
-# The headless ZapFast server (`zapfast-server`), for development and for
-# self-hosting. Build from the repository root:
+# The headless ZapFast server (`zapfast-server`), for development, for
+# self-hosting and for the fork's release workflow (remote-release.yml).
+# Build from the repository root:
 #
 #   docker build -f Dockerfile.server -t zapfast-server .
 #
-# This is not the checks image: that is `Dockerfile`. Keep the Rust version in
-# step with rust-toolchain.toml.
+# The same file makes the static binary of a release, for a Linux without
+# Docker. It is written to dist/zapfast-server:
+#
+#   docker build -f Dockerfile.server --target binary --output dist .
+#
+# Both build for the machine they run on, x86_64 or aarch64. This is not the
+# checks image: that is `Dockerfile`. Keep the Rust version, named in both
+# build stages, in step with rust-toolchain.toml.
 
 FROM rust:1.98.0-slim-bookworm AS build
 
 # cmake builds libopus; build-essential compiles the C and C++ of the
 # vendored SQLCipher, OpenSSL and openh264; perl is for OpenSSL's vendored
-# build; git for cargo's git dependencies. No GUI, audio or clang packages:
-# the server build has none of those crates.
+# build; libclang for bindgen, which SQLite's session extension needs; git
+# for cargo's git dependencies. No GUI or audio packages: the server build
+# has none of those crates.
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates git build-essential pkg-config cmake perl \
+        ca-certificates git build-essential pkg-config cmake perl libclang-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Fetch git dependencies with git itself, as the checks image does.
-ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
+# Fetch git dependencies with git itself, as the checks image does, and use
+# the image's toolchain without the formatter and linter that
+# rust-toolchain.toml would add to it.
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true \
+    RUSTUP_TOOLCHAIN=1.98.0
 
 WORKDIR /src
 COPY . .
@@ -26,6 +37,37 @@ RUN cargo build --locked --release --no-default-features --features server \
         --bin zapfast-server \
     && install -D target/release/zapfast-server /out/zapfast-server
 
+# The static binary. musl is the C library that links statically without
+# losing name resolution, as glibc would.
+FROM rust:1.98.0-alpine3.22 AS static-build
+
+RUN apk add --no-cache git make cmake perl g++ linux-headers clang-dev
+
+# On Alpine everything links statically by default, build scripts too, and a
+# static one cannot load libclang for bindgen. Cargo passes `--target` only
+# for what goes into the binary, so the rest is told to link dynamically.
+RUN printf '%s\n' '#!/bin/sh' \
+        'case " $* " in' \
+        '    *" --target "*) exec "$@" ;;' \
+        '    *) exec "$@" -C target-feature=-crt-static ;;' \
+        'esac' > /usr/local/bin/dynamic-build-scripts \
+    && chmod +x /usr/local/bin/dynamic-build-scripts
+
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true \
+    RUSTUP_TOOLCHAIN=1.98.0 \
+    RUSTC_WRAPPER=/usr/local/bin/dynamic-build-scripts
+
+WORKDIR /src
+COPY . .
+RUN target="$(uname -m)-unknown-linux-musl" \
+    && cargo build --locked --release --no-default-features --features server \
+        --bin zapfast-server --target "$target" \
+    && install -D "target/$target/release/zapfast-server" /out/zapfast-server
+
+FROM scratch AS binary
+COPY --from=static-build /out/zapfast-server /
+
+# The image, the default target.
 FROM debian:bookworm-slim
 
 # SQLCipher and OpenSSL are vendored, so `ldd` shows only libc, libm,

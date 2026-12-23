@@ -135,6 +135,28 @@ messages, calls and status updates from it without asking the server.
 Messages older than the copy holds still come from your phone, through the
 server, as they do for a local account.
 
+### Without Docker
+
+On Linux the server also runs as a single program. This builds it for the
+computer it runs on (x86_64 or aarch64) and writes `dist/zapfast-server`,
+which needs no library of the system it is copied to:
+
+```sh
+docker build -f Dockerfile.server --target binary --output dist .
+```
+
+`contrib/server/zapfast-server.service` is an example for systemd. Its
+first lines say how to install it. The data is then in `/var/lib/zapfast`
+and the keys in `/var/lib/zapfast-keys`, and the commands below run as the
+server's user:
+
+```sh
+sudo -u zapfast zapfast-server pair --address server.example.org \
+    --data-dir /var/lib/zapfast
+```
+
+### Commands
+
 The commands below run inside the container. With the compose example,
 start each with
 `docker compose -f contrib/server/compose.yaml exec zapfast-server`.
@@ -208,6 +230,10 @@ The server and the desktops run the same version, so update them together:
    --build -d`, which does all three. Stopping takes up to 25 seconds, and a
    call that is up ends.
 2. Update ZapFast on each desktop.
+
+A ZapFast with remote mode does not look for updates or install them itself,
+and **Settings > System** has no switches for it: the releases that other
+builds of ZapFast update to have no remote mode.
 
 Desktops reconnect by themselves, usually within seconds, and fetch what
 changed. Where the update changed the archive's layout they download their
