@@ -8,6 +8,7 @@ one connection.
 | --- | --- |
 | [Goals and requirements](goals-and-requirements.md) | What we are building, for whom, and what we are not building |
 | [Architecture decisions](architecture-decisions.md) | The decisions taken, the alternatives rejected, and the questions still open |
+| [Threat model](threat-model.md) | What is protected, from whom, and where that ends |
 | [Plan](plan/README.md) | The phases, their order, and how we work through them |
 
 Status: design only. No source code has changed yet.
