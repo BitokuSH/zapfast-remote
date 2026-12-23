@@ -1,17 +1,21 @@
 # The Windows desktop with remote mode, for this fork: upstream's release
 # workflow builds only the default features. Unsigned, and kept as an
-# artifact of the run, never a release. It runs when this file changes on the
-# working branch, or by hand.
+# artifact of the run, never a release. It runs when the app's code changes on
+# the working branch, or by hand.
 name: Windows desktop (remote)
 
 on:
   push:
     branches: ['push-to-main/**']
-    paths: [.github/workflows/windows-remote.yml]
+    paths: [src/**, assets/**, build.rs, Cargo.toml, Cargo.lock, .github/workflows/windows-remote.yml]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: windows-remote-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
