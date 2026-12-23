@@ -3073,6 +3073,19 @@ pub fn forward_limit(frequently_forwarded: bool) -> usize {
     }
 }
 
+/// Where the first account runs, as the linking screen asks in a build with
+/// remote mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkPlace {
+    /// On this computer: the linking screen shows its own QR code.
+    #[default]
+    Here,
+    /// Not chosen yet.
+    Ask,
+    /// On a server: one to pair with, or one paired already.
+    Server,
+}
+
 /// Actions queued by views and applied after drawing.
 #[cfg(feature = "gui")]
 #[derive(Clone, Debug, PartialEq)]
@@ -3905,6 +3918,8 @@ pub enum Action {
     PairServer,
     /// Opens Settings > Servers, where a stopped link is paired again.
     ShowServers,
+    /// On the linking screen: where the first account is to run.
+    ChooseLinkPlace(LinkPlace),
     /// Opens the account switcher, whose Add account items name where the
     /// account goes.
     ChooseAccountPlace,

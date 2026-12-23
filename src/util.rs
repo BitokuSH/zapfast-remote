@@ -1343,6 +1343,16 @@ pub enum Words {
     PairedWith,
     /// The account switcher: add an account in this process.
     OnThisComputer,
+    /// The linking screen's question, its two answers and their notes.
+    WhereToRun,
+    OnYourServer,
+    OnYourServerNote,
+    OnThisComputerNote,
+    PairFirstNote,
+    ChooseAgain,
+    UseServerInstead,
+    LinkServer,
+    LinkServerNote,
     /// The account switcher: add an account on server `{server}`.
     OnServer,
     /// The account switcher in a remote-only build with no server yet.
@@ -1530,6 +1540,27 @@ pub fn words(locale: Locale, words: Words) -> String {
         ),
         Words::PairedWith => gettext(locale, "Paired with {server}."),
         Words::OnThisComputer => gettext(locale, "On this computer"),
+        Words::WhereToRun => gettext(locale, "Where should WhatsApp run?"),
+        Words::OnYourServer => gettext(locale, "On my server"),
+        Words::OnYourServerNote => gettext(
+            locale,
+            "Your server stays linked to WhatsApp and all your computers share it. You scan a QR code once.",
+        ),
+        Words::OnThisComputerNote => gettext(
+            locale,
+            "This computer links to WhatsApp itself, with its own QR code.",
+        ),
+        Words::PairFirstNote => gettext(
+            locale,
+            "On the server, run zapfast-server pair and paste what it prints here.",
+        ),
+        Words::ChooseAgain => gettext(locale, "Back"),
+        Words::UseServerInstead => gettext(locale, "Use a server instead"),
+        Words::LinkServer => gettext(locale, "Link WhatsApp to {server}"),
+        Words::LinkServerNote => gettext(
+            locale,
+            "You do this once. Your other computers only need to pair with the server.",
+        ),
         Words::OnServer => gettext(locale, "On {server}"),
         Words::PairAServer => gettext(locale, "Pair a server"),
         Words::AddFromServer => gettext(locale, "Add an account from {server}"),

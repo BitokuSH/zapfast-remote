@@ -1548,6 +1548,7 @@ impl App {
         remotes.connect_all(crate::i18n::resolve(settings.interface_language));
         let mut app = Self::with_accounts(dirs, settings, roster, accounts, active, waker.clone());
         app.remotes = remotes;
+        app.ask_link_place();
         app.pauses_media = true;
         app.call_tones = crate::call_tones::Tones::new(true);
         app.badge = Some(crate::notify::Badge::new(fastframe_desktop::desktop_entry(
@@ -1636,10 +1637,8 @@ impl App {
         if let Some(tray) = &mut self.tray {
             tray.create_item();
         }
-        for account in &mut self.accounts {
-            if let Some(startup) = account.backend.take_startup() {
-                let _ = startup.send(());
-            }
+        for startup in self.take_startups() {
+            let _ = startup.send(());
         }
     }
 
@@ -11315,7 +11314,10 @@ impl App {
             Action::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Action::SwitchAccount(id) => self.switch_account(&id),
             Action::CycleAccount(step) => self.cycle_account(step, Instant::now()),
-            Action::AddAccount => self.add_account(),
+            Action::AddAccount => {
+                self.set_link_place(crate::model::LinkPlace::Here);
+                self.add_account();
+            }
             Action::CancelAddAccount => {
                 // Back to the account the window showed before; leaving an
                 // unlinked new account removes it.
@@ -11343,7 +11345,8 @@ impl App {
             Action::PairServer
             | Action::ForgetServer(_)
             | Action::AddAccountOn(_)
-            | Action::LinkNewAccountOn(_) => self.server_action(action),
+            | Action::LinkNewAccountOn(_)
+            | Action::ChooseLinkPlace(_) => self.server_action(action),
             Action::ClearMediaCache(id) => {
                 if let Some(account) = self.accounts.iter_mut().find(|known| known.id == id) {
                     account.storage_token += 1;
@@ -14004,6 +14007,7 @@ fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
 }
 
 mod calls;
+mod link_place;
 #[cfg(feature = "remote")]
 mod read_only;
 mod remote_accounts;

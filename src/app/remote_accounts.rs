@@ -71,13 +71,15 @@ impl App {
             Action::ForgetServer(id) => self.forget_server(&id),
             Action::AddAccountOn(id) => self.add_account_on(&id),
             Action::LinkNewAccountOn(id) => self.link_new_account_on(&id),
+            Action::ChooseLinkPlace(place) => self.set_link_place(place),
             _ => {}
         }
         #[cfg(not(feature = "remote"))]
         if let Action::PairServer
         | Action::ForgetServer(_)
         | Action::AddAccountOn(_)
-        | Action::LinkNewAccountOn(_) = action
+        | Action::LinkNewAccountOn(_)
+        | Action::ChooseLinkPlace(_) = action
         {
             log::debug!("this build has no remote mode");
         }
@@ -166,6 +168,7 @@ impl App {
             self.settings.keep_chats_archived,
         ));
         self.accounts.push(account);
+        self.set_link_place(crate::model::LinkPlace::Ask);
         true
     }
 }

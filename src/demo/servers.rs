@@ -84,6 +84,26 @@ pub(super) fn apply(app: &mut App, part: &str) -> bool {
             app.page = Page::Settings;
             app.dialog = Some(Dialog::ConfirmUnlinkRemote(app.account().id.clone()));
         }
+        // The linking screen of a first start: where the account runs, and
+        // the form that pairs with a server.
+        "link-place" | "link-place-server" => {
+            app.accounts.truncate(1);
+            app.active = 0;
+            let account = app.account_mut();
+            account.chats.clear();
+            account.open_chat = None;
+            account.link = crate::backend::LinkStatus::Unlinked {
+                qr: None,
+                pair_code: None,
+                pairing_phone: None,
+            };
+            app.remotes.window.device_name = Some("Studio laptop".into());
+            app.remotes.window.place = if part == "link-place" {
+                crate::model::LinkPlace::Ask
+            } else {
+                crate::model::LinkPlace::Server
+            };
+        }
         "forget-server" => {
             servers(app);
             app.dialog = Some(Dialog::ConfirmForgetServer("s2".into()));
@@ -132,7 +152,11 @@ mod tests {
     use super::{Page, ServerId, ServerState};
 
     /// The pages, in both themes.
-    const PAGES: [&str; 18] = [
+    const PAGES: [&str; 22] = [
+        "link-place",
+        "link-place,light",
+        "link-place-server",
+        "link-place-server,light",
         "server-reconnecting",
         "server-reconnecting,light",
         "server-revoked",

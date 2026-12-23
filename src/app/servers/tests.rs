@@ -240,6 +240,72 @@ fn removing_a_server_account_or_its_server_leaves_nothing_behind() {
     assert_eq!(app.accounts.len(), 1, "the local account alone");
 }
 
+/// The linking screen's question holds a local account that never started,
+/// so no code is asked of WhatsApp; choosing this computer starts it.
+#[test]
+fn this_computers_whatsapp_waits_until_it_is_chosen() {
+    use crate::backend::Waker;
+    use crate::model::LinkPlace;
+    let root = tempfile::tempdir().unwrap();
+    let (backend, mut started) = Backend::detached_with_startup();
+    let mut app = App::with_backend(
+        AppDirs::under(root.path()),
+        Settings::default(),
+        backend,
+        Waker::default(),
+    );
+    app.ask_link_place();
+    assert!(app.choosing_link_place());
+    assert!(app.take_startups().is_empty());
+    apply(&mut app, Action::ChooseLinkPlace(LinkPlace::Server));
+    assert!(app.choosing_link_place());
+    assert!(app.take_startups().is_empty());
+    apply(&mut app, Action::ChooseLinkPlace(LinkPlace::Here));
+    assert!(!app.choosing_link_place());
+    for startup in app.take_startups() {
+        startup.send(()).unwrap();
+    }
+    assert_eq!(started.try_recv(), Ok(()));
+}
+
+/// An account that has something on disk is no first start: it starts at
+/// once, and is never the blank one a server's account replaces.
+#[test]
+fn an_account_already_here_is_neither_held_nor_replaced() {
+    use crate::backend::Waker;
+    let root = tempfile::tempdir().unwrap();
+    let (backend, _started) = Backend::detached_with_startup();
+    let mut app = App::with_backend(
+        AppDirs::under(root.path()),
+        Settings::default(),
+        backend,
+        Waker::default(),
+    );
+    std::fs::write(app.account().dirs.archive_db(), b"fixture").unwrap();
+    app.ask_link_place();
+    if cfg!(feature = "local") {
+        assert!(!app.choosing_link_place());
+    }
+    assert_eq!(app.take_startups().len(), 1);
+
+    let id = app
+        .roster
+        .allocate_remote(RemoteAccountRef {
+            server: "s1".into(),
+            account: "1".into(),
+        })
+        .unwrap();
+    let mut account = crate::account::Account::detached(&app.dirs, id, AccountSettings::default())
+        .unwrap()
+        .0;
+    account.link = crate::backend::LinkStatus::Connected;
+    app.accounts.push(account);
+    app.active = 1;
+    app.link_place_tick();
+    assert_eq!(app.accounts.len(), 2);
+    assert!(app.accounts[0].dirs.archive_db().exists());
+}
+
 #[test]
 fn a_servers_state_reads_as_words() {
     use crate::remote::client::Stop;
@@ -529,6 +595,71 @@ mod live {
         assert_eq!(app.remotes.window.error, Some(PairError::WrongCertificate));
         assert!(app.remotes.links.registry().servers.is_empty());
         assert!(server.devices.devices().unwrap().is_empty());
+    }
+
+    /// Pairs `app` with `server` from the linking screen.
+    fn pair_first(server: &Server, app: &mut App) {
+        app.ask_link_place();
+        apply(
+            app,
+            Action::ChooseLinkPlace(crate::model::LinkPlace::Server),
+        );
+        app.remotes.window.secret = server.secret();
+        apply(app, Action::PairServer);
+    }
+
+    /// The first computer: pairing leads straight to the server's QR code,
+    /// and once it is scanned no local account is left.
+    #[test]
+    fn pairing_first_links_whatsapp_on_the_server_alone() {
+        let server = Server::start(&[]);
+        let root = tempfile::tempdir().unwrap();
+        let mut app = window(root.path(), ServerLinks::default().with_timing(timing()));
+        pair_first(&server, &mut app);
+        settle(&mut app, "the server's account shows", |app| {
+            app.remotes.window.fresh.is_some()
+        });
+        assert_eq!(app.accounts.len(), 2, "cancelling leads back to the choice");
+        let id = app.account().id.clone();
+        let number = app.roster.remote_of(&id).unwrap().account.clone();
+        server.command(&number, |command| matches!(command, Command::ReplayState));
+        server.emit(&number, Event::Link(LinkStatus::Connected));
+        settle(&mut app, "the unused local account goes", |app| {
+            app.accounts.len() == 1
+        });
+        assert_eq!(app.account().id, id);
+        assert!(!app.choosing_link_place());
+    }
+
+    /// Every further computer: pairing alone opens the account that is
+    /// linked on the server, with no code to scan.
+    #[test]
+    fn a_second_computer_only_pairs() {
+        let server = Server::start(&["1"]);
+        server.emit("1", Event::Link(LinkStatus::Connected));
+        wait_until("the server lists the account as linked", || {
+            let paired = pair::pair(
+                PairRequest {
+                    secret: pair::parse(&server.secret()).unwrap(),
+                    device_name: "First desk".into(),
+                    app_version: "test".into(),
+                    locale: crate::i18n::Locale::default(),
+                    server: first_server(),
+                },
+                &MemoryCredentials::default(),
+            )
+            .unwrap();
+            paired.accounts[0].linked
+        });
+        let root = tempfile::tempdir().unwrap();
+        let mut app = window(root.path(), ServerLinks::default().with_timing(timing()));
+        pair_first(&server, &mut app);
+        settle(&mut app, "the account shows", |app| {
+            app.roster.remote_of(&app.account().id).is_some()
+        });
+        assert_eq!(app.dialog, None, "one account needs no question");
+        assert_eq!(app.remotes.window.fresh, None);
+        assert_eq!(server.fake.workers.lock().unwrap().len(), 1);
     }
 
     /// Adds an account on the paired server from the switcher; with none

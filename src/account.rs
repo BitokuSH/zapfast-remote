@@ -414,6 +414,12 @@ impl Account {
         ) || (!self.chats.is_empty() && !matches!(self.link, LinkStatus::LoggedOut))
     }
 
+    /// Whether this account has neither a WhatsApp session nor an archive on
+    /// disk: it was never started here.
+    pub fn never_started(&self) -> bool {
+        !self.dirs.session_db().exists() && !self.dirs.archive_db().exists()
+    }
+
     /// The taskbar count: unarchived, unmuted, unlocked chats that look
     /// unread. WhatsApp counts chats here, not the messages inside them.
     pub fn unread_chat_count(&self) -> u32 {

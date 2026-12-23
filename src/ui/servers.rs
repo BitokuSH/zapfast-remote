@@ -11,7 +11,7 @@ use egui::{Align, Layout, Sense, vec2};
 
 use crate::app::App;
 use crate::app::servers::{default_device_name, state_text};
-use crate::model::{Action, Dialog};
+use crate::model::{Action, Dialog, LinkPlace};
 use crate::remote::client::servers::ServerId;
 use crate::theme;
 use crate::util::{Words, words};
@@ -109,6 +109,126 @@ pub fn page(ui: &mut egui::Ui, app: &mut App) {
         ui.add_space(10.0);
     }
     form(ui, app);
+}
+
+/// The linking screen before the first account: whether it runs on a server
+/// or on this computer and, for a server, the servers paired already and
+/// the form that pairs with one.
+pub fn link_place(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let locale = app.locale;
+    if app.remotes.window.place != LinkPlace::Server {
+        theme::text(
+            ui,
+            words(locale, Words::WhereToRun),
+            theme::semibold(16.0),
+            palette.text,
+        );
+        let mut places = vec![(
+            Words::OnYourServer,
+            Words::OnYourServerNote,
+            LinkPlace::Server,
+        )];
+        if cfg!(feature = "local") {
+            places.push((
+                Words::OnThisComputer,
+                Words::OnThisComputerNote,
+                LinkPlace::Here,
+            ));
+        }
+        for (label, note, place) in places {
+            ui.add_space(12.0);
+            let primary = place == LinkPlace::Server;
+            if theme::pill_button(ui, &palette, &words(locale, label), primary).clicked() {
+                app.actions.push(Action::ChooseLinkPlace(place));
+            }
+            theme::paragraph(
+                ui,
+                words(locale, note),
+                theme::regular(12.5),
+                palette.secondary,
+            );
+        }
+        return;
+    }
+    if app.remotes.window.link_when_up.is_some() || !app.remotes.window.asking.is_empty() {
+        super::login::busy(ui, palette.accent, &words(locale, Words::ServerConnecting));
+        return;
+    }
+    let servers: Vec<(ServerId, String)> = app
+        .remotes
+        .links
+        .registry()
+        .servers
+        .iter()
+        .map(|server| (server.id.clone(), server.name.clone()))
+        .collect();
+    for (id, name) in servers {
+        let state = app.remotes.links.state(&id);
+        let up = state.as_ref().is_some_and(|state| state.is_connected());
+        let label = words(locale, Words::OnServer).replace("{server}", &name);
+        if ui
+            .add_enabled_ui(up, |ui| theme::pill_button(ui, &palette, &label, true))
+            .inner
+            .clicked()
+        {
+            app.actions.push(Action::AddAccountOn(id.0));
+        }
+        if !up {
+            let (said, _) = state_text(locale, state.as_ref());
+            theme::paragraph(ui, said, theme::regular(12.5), palette.secondary);
+        }
+        ui.add_space(8.0);
+    }
+    theme::paragraph(
+        ui,
+        words(locale, Words::PairFirstNote),
+        theme::regular(13.0),
+        palette.secondary,
+    );
+    ui.add_space(4.0);
+    ui.allocate_ui_with_layout(
+        vec2(360.0_f32.min(ui.available_width()), 0.0),
+        Layout::top_down(Align::Min),
+        |ui| form(ui, app),
+    );
+    if theme::link(
+        ui,
+        words(locale, Words::ChooseAgain),
+        theme::medium(13.0),
+        palette.link,
+    )
+    .clicked()
+    {
+        app.actions.push(Action::ChooseLinkPlace(LinkPlace::Ask));
+    }
+}
+
+/// Under this computer's own QR code: the way to a server instead.
+pub fn use_server_instead(app: &mut App, ui: &mut egui::Ui) {
+    if !app.may_choose_link_place() {
+        return;
+    }
+    let palette = app.palette;
+    ui.add_space(6.0);
+    if theme::link(
+        ui,
+        words(app.locale, Words::UseServerInstead),
+        theme::medium(13.0),
+        palette.link,
+    )
+    .clicked()
+    {
+        app.actions.push(Action::ChooseLinkPlace(LinkPlace::Server));
+    }
+}
+
+/// The server whose account the linking screen shows; `None` for one of
+/// this computer.
+pub fn linking_server(app: &App) -> Option<String> {
+    app.roster
+        .remote_of(&app.account().id)
+        .map(|place| server_label(app, &place.server))
 }
 
 /// The pairing form: the secret, this computer's name, and Pair.

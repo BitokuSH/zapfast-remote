@@ -19,7 +19,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use zeroize::Zeroize;
 
 use super::App;
-use crate::model::{AccountId, Dialog};
+use crate::model::{AccountId, Dialog, LinkPlace};
 use crate::remote::client::pair::{self, PairError, PairRequest, Paired};
 use crate::remote::client::servers::ServerId;
 use crate::remote::client::{RequestError, ServerState};
@@ -65,6 +65,11 @@ pub struct ServersWindow {
     pub offer: Option<(ServerId, Vec<AccountSummary>)>,
     /// Servers asked for their accounts or a new one, not answered yet.
     pub asking: HashSet<ServerId>,
+    /// Where the first account runs, while the linking screen asks.
+    pub place: LinkPlace,
+    /// A server just paired from the linking screen, to link a new account
+    /// on once its connection is up.
+    pub link_when_up: Option<ServerId>,
     news: Sender<ServerNews>,
     inbox: Receiver<ServerNews>,
 }
@@ -80,6 +85,8 @@ impl Default for ServersWindow {
             fresh: None,
             offer: None,
             asking: HashSet::new(),
+            place: LinkPlace::default(),
+            link_when_up: None,
             news,
             inbox,
         }
@@ -183,6 +190,7 @@ impl App {
     /// Handles what pairings and server requests sent back since the last
     /// frame.
     pub(super) fn poll_servers(&mut self) {
+        self.link_place_tick();
         while let Ok(news) = self.remotes.window.inbox.try_recv() {
             match news {
                 ServerNews::Paired {
@@ -285,6 +293,10 @@ impl App {
             log::warn!("{error}");
         }
         self.toast(words(self.locale, Words::PairedWith).replace("{server}", &name));
+        if self.choosing_link_place() {
+            self.first_account_on(server, paired.accounts);
+            return;
+        }
         if !paired.accounts.is_empty() {
             self.offer_server_accounts(server, paired.accounts, false);
         }
@@ -454,7 +466,7 @@ impl App {
 
     /// Offers the accounts of `server` this desktop does not have. With
     /// none, a new one is made if `or_new`.
-    fn offer_server_accounts(
+    pub(super) fn offer_server_accounts(
         &mut self,
         server: ServerId,
         accounts: Vec<AccountSummary>,

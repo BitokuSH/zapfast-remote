@@ -147,7 +147,23 @@ A pairing secret works once, for ten minutes. Treat it like a password
 until then. Repeated wrong secrets from one address are held back for a
 while.
 
+## The first start
+
+A ZapFast with no account yet asks where WhatsApp should run, before any QR
+code shows:
+
+- **On my server**: paste the secret from `zapfast-server pair`. If the
+  server has no account yet, its QR code follows; scan it once with your
+  phone. If it has one already, its chats open straight away, with nothing
+  to scan. WhatsApp sees one linked device, however many computers you pair.
+- **On this computer**: this computer links to WhatsApp itself, with its own
+  QR code, as ZapFast does without a server.
+
+The QR code of this computer also has **Use a server instead**.
+
 ## Pairing a desktop
+
+After the first start, pair from Settings:
 
 1. On the server, run `zapfast-server pair --address <host[:port]>`.
 2. In ZapFast, open **Settings > Servers** and paste the secret.

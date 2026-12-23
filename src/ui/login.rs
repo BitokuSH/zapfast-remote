@@ -99,6 +99,12 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
         }
         return;
     }
+    #[cfg(feature = "remote")]
+    if app.choosing_link_place() {
+        super::servers::link_place(app, ui);
+        disclaimer(app, ui);
+        return;
+    }
     match app.link.clone() {
         LinkStatus::Starting | LinkStatus::Connecting => {
             busy(
@@ -191,7 +197,15 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     }
+    #[cfg(feature = "remote")]
+    super::servers::use_server_instead(app, ui);
     super::accounts::login_choices(app, ui);
+    disclaimer(app, ui);
+}
+
+fn disclaimer(app: &App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let locale = app.locale;
     ui.add_space(18.0);
     theme::paragraph(
         ui,
@@ -221,12 +235,25 @@ pub(super) fn busy(ui: &mut egui::Ui, color: egui::Color32, label: &str) {
 fn qr_view(app: &mut App, ui: &mut egui::Ui, code: &str) {
     let palette = app.palette;
     let locale = app.locale;
-    theme::text(
-        ui,
-        crate::i18n::gettext(locale, "Link this computer"),
-        theme::semibold(16.0),
-        palette.text,
+    #[cfg(feature = "remote")]
+    let server = super::servers::linking_server(app);
+    #[cfg(not(feature = "remote"))]
+    let server: Option<String> = None;
+    let heading = server.as_ref().map_or_else(
+        || crate::i18n::gettext(locale, "Link this computer").into_owned(),
+        |server| {
+            crate::util::words(locale, crate::util::Words::LinkServer).replace("{server}", server)
+        },
     );
+    theme::text(ui, heading, theme::semibold(16.0), palette.text);
+    if server.is_some() {
+        theme::paragraph(
+            ui,
+            crate::util::words(locale, crate::util::Words::LinkServerNote),
+            theme::regular(13.0),
+            palette.secondary,
+        );
+    }
     let side = 260.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
     match Qr::encode(code) {

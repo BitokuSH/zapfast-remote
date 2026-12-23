@@ -894,11 +894,7 @@ impl Shell {
         app.frame_ui(ui);
         #[cfg(target_os = "macos")]
         app.match_window_transparency(ui.ctx(), self.transparent);
-        let startups: Vec<_> = app
-            .accounts
-            .iter_mut()
-            .filter_map(|account| account.backend.take_startup())
-            .collect();
+        let startups = app.take_startups();
         if let Some(receipt) = self.update_receipt.take() {
             std::thread::spawn(move || {
                 if let Err(error) = receipt.acknowledge() {
