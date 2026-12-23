@@ -130,6 +130,15 @@ jobs:
           ZAPFAST_FUZZ_SECONDS: 120
           ZAPFAST_FUZZ_SEED: ${{ github.run_number }}
         run: mbx test --locked --all-features --lib fuzz_ -- --nocapture --test-threads=4
+      # Desktops and a server through two minutes of cut networks, kills and
+      # restarts, in another order on each run (client/tests/robust.rs).
+      - name: Soak the remote mode (fixed time)
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        env:
+          ZAPFAST_SOAK_SECONDS: 120
+          ZAPFAST_SOAK_SEED: ${{ github.run_number }}
+        run: mbx test --locked --all-features --lib a_week_in_small -- --nocapture
       - name: Build macOS demo
         if: runner.os == 'macOS'
         run: mbx build --locked --features demo
