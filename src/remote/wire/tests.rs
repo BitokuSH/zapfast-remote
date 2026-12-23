@@ -5,6 +5,23 @@ use super::*;
 use crate::remote::classify::{COMMANDS, CommandClass, EVENTS, EventClass};
 
 /// Encodes, decodes and encodes again; the two encodings must agree.
+/// Every kind of frame the tests here build, for the fuzz tests to collect.
+#[cfg(any(feature = "remote", feature = "server"))]
+pub(crate) fn every_frame() {
+    handshake_frames_round_trip();
+    refusals_round_trip();
+    server_wide_requests_round_trip();
+    blob_requests_round_trip();
+    replica_frames_round_trip();
+    messaging_round_trips();
+    queries_round_trip();
+    read_state_and_presence_round_trip();
+    group_admin_round_trips();
+    call_signaling_round_trips();
+    statuses_and_polls_round_trip();
+    link_round_trips();
+}
+
 fn round_trip<T: Serialize + DeserializeOwned + 'static>(value: &T) {
     // Every frame built here crosses the MessagePack codec as well.
     #[cfg(any(feature = "remote", feature = "server"))]

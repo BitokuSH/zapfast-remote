@@ -120,6 +120,16 @@ jobs:
         run: mbx test --locked --all-targets
       - name: Tests (all features)
         run: mbx test --locked --all-targets --all-features
+      # Broken handshakes, frames, media packets and changesets for two
+      # minutes a target, begun elsewhere on each run; a failure names its
+      # seed and round (src/remote/fuzz.rs).
+      - name: Fuzz the remote mode (fixed time)
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        env:
+          ZAPFAST_FUZZ_SECONDS: 120
+          ZAPFAST_FUZZ_SEED: ${{ github.run_number }}
+        run: mbx test --locked --all-features --lib fuzz_ -- --nocapture --test-threads=4
       - name: Build macOS demo
         if: runner.os == 'macOS'
         run: mbx build --locked --features demo

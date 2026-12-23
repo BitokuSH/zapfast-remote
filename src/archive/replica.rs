@@ -547,3 +547,7 @@ impl Replica {
 #[cfg(all(test, feature = "server"))]
 #[path = "replica_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "server"))]
+#[path = "replica_fuzz.rs"]
+mod fuzz;

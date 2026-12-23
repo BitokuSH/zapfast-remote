@@ -39,5 +39,7 @@ pub mod wire;
 
 #[cfg(test)]
 mod coverage;
+#[cfg(all(test, any(feature = "remote", feature = "server")))]
+pub(crate) mod fuzz;
 #[cfg(test)]
 mod loopback_tests;

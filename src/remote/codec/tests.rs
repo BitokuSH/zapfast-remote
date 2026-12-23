@@ -42,6 +42,21 @@ fn decode_survives(input: &[u8]) {
     }
 }
 
+thread_local! {
+    /// What [`exercise`] saw encoded on this thread, while [`collected`] runs.
+    static SEEN: std::cell::RefCell<Option<Vec<Vec<u8>>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The encoded frames `samples` exercises, this module's own first: what the
+/// fuzz tests begin from.
+pub(crate) fn collected(more: impl FnOnce()) -> Vec<Vec<u8>> {
+    SEEN.with(|seen| *seen.borrow_mut() = Some(Vec::new()));
+    samples().iter().for_each(exercise);
+    more();
+    SEEN.with(|seen| seen.borrow_mut().take())
+        .unwrap_or_default()
+}
+
 /// Round trip and stability of one frame, then a light mutation pass.
 pub(crate) fn exercise(frame: &Frame) {
     let encoded = match encode_frame(frame) {
@@ -49,6 +64,11 @@ pub(crate) fn exercise(frame: &Frame) {
         Err(CodecError::TooLarge { .. }) => return,
         Err(error) => panic!("{error}"),
     };
+    SEEN.with(|seen| {
+        if let Some(seen) = &mut *seen.borrow_mut() {
+            seen.push(encoded.clone());
+        }
+    });
     let (channel, decoded) = decode_frame(&encoded).expect("decodes");
     assert_eq!(channel, Channel::of(frame));
     // Compared as JSON, which drops what serde skips (a poll's votes) on both.

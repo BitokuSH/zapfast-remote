@@ -495,6 +495,7 @@ fn listen_errors_name_no_address() {
     assert!(!shown.contains("127.0.0.1"), "{shown}");
 }
 
+mod fuzz;
 mod pairing;
 mod strangers;
 

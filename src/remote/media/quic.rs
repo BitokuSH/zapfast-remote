@@ -134,7 +134,13 @@ impl Ticket {
         (out.len() <= MAX_TICKET).then(|| framed(&out))
     }
 
-    fn decode(bytes: &[u8]) -> Option<Self> {
+    /// Its bytes without the length before them.
+    #[cfg(test)]
+    pub(crate) fn encoded_for_test(&self) -> Vec<u8> {
+        self.encode().expect("a ticket fits")[2..].to_vec()
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
         let (&[version, length], rest) = bytes.split_first_chunk::<2>()?;
         if version != TICKET_VERSION {
             return None;

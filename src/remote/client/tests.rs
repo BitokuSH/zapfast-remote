@@ -632,7 +632,11 @@ impl Wakes {
     /// Draws a frame, as the window does after a wake.
     fn drawn(&self) {
         #[cfg(feature = "gui")]
-        let _ = self.ctx.run_ui(Default::default(), |_| {});
+        {
+            let mut frame = self.ctx.run_ui(Default::default(), |_| {});
+            // Nothing paints it.
+            frame.textures_delta.clear();
+        }
         #[cfg(not(feature = "gui"))]
         self.count.store(0, Ordering::SeqCst);
     }
