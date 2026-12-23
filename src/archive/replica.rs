@@ -24,7 +24,7 @@
 //! readable; an interruption leaves at most staging files, which the next
 //! [`clean_staging`] removes. A snapshot is another machine's database, so
 //! it is only taken if it holds the archive's own tables and triggers and
-//! nothing else ([`replica_schema`](super::replica_schema)), and the local
+//! nothing else (`archive/replica_schema.rs`), and the local
 //! tables are emptied of whatever it says of this computer's files. Nothing
 //! here logs a row: counts and sizes
 //! only.
