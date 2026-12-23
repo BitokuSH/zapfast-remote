@@ -348,6 +348,32 @@ async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot:
                         break;
                     }
                 }
+                // Before a download's chunks, which are nearly always ready: a
+                // `Cancel` should not wait for the file's end.
+                received = transport.receive() => match received {
+                    Ok(Message::Frame { frame, .. }) => {
+                        if link.inputs.send(Input::Frame(connection, frame)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Message::Media(packet)) => {
+                        if !link.media.heard(&packet) {
+                            link.desk.packet(connection, packet);
+                        }
+                    }
+                    Ok(Message::Blob(chunk)) => match link.uploads.write(connection, chunk).await {
+                        Written::More => {}
+                        Written::Unknown => {
+                            log::debug!("connection {connection} sent a chunk of no upload of its own");
+                        }
+                        written => {
+                            if link.inputs.send(Input::Uploaded(connection, written)).await.is_err() {
+                                break;
+                            }
+                        }
+                    },
+                    Err(_) => break,
+                },
                 () = link.media.chunk_room(), if !pieces.is_empty() => {
                     if let Some(piece) = pieces.pop_front() {
                         link.media.chunk_sent(piece.bytes.len());
@@ -374,30 +400,6 @@ async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot:
                         }
                         None => break,
                     }
-                },
-                received = transport.receive() => match received {
-                    Ok(Message::Frame { frame, .. }) => {
-                        if link.inputs.send(Input::Frame(connection, frame)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Ok(Message::Media(packet)) => {
-                        if !link.media.heard(&packet) {
-                            link.desk.packet(connection, packet);
-                        }
-                    }
-                    Ok(Message::Blob(chunk)) => match link.uploads.write(connection, chunk).await {
-                        Written::More => {}
-                        Written::Unknown => {
-                            log::debug!("connection {connection} sent a chunk of no upload of its own");
-                        }
-                        written => {
-                            if link.inputs.send(Input::Uploaded(connection, written)).await.is_err() {
-                                break;
-                            }
-                        }
-                    },
-                    Err(_) => break,
                 },
             }
         }
@@ -1081,8 +1083,11 @@ impl Hub {
                     connection,
                     request: cancel.id,
                 };
-                let mut answer = false;
-                for cancellable in self.cancels.remove(&route).unwrap_or_default() {
+                let waiting = self.cancels.remove(&route);
+                // A download that just ended is answered too: its client counts
+                // it as running until then.
+                let mut answer = waiting.is_none();
+                for cancellable in waiting.unwrap_or_default() {
                     match cancellable {
                         Cancellable::Flag(flag) => flag.store(true, Ordering::SeqCst),
                         Cancellable::Gate { gate, .. } => {

@@ -351,6 +351,22 @@ async fn a_cancel_stops_a_download() {
     client.sync().await;
 }
 
+/// The client counts a fetch it cancelled as running until it is answered.
+#[tokio::test]
+async fn a_cancel_that_comes_after_the_end_is_answered() {
+    let hub = Harness::new(&["1"]);
+    let mut client = hub.client().await;
+    let path = media_file(&hub, "1", "small.bin", b"small");
+    let blob = publish(&hub, "1", "small", &path, &mut [&mut client]).await;
+    let id = client.fetch("1", blob).await;
+    assert_eq!(client.whole_blob(id, 1 << 20).await.0, b"small");
+    tokio::time::sleep(QUIET).await;
+    client.send(Frame::Cancel(Cancel { id })).await;
+    let reply = client.reply().await;
+    assert_eq!(reply.id, id);
+    assert!(matches!(reply.body, ReplyBody::Cancelled));
+}
+
 #[tokio::test]
 async fn a_slow_blob_reader_does_not_hold_up_control_frames() {
     let hub = Harness::new(&["1"]);
