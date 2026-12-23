@@ -24,6 +24,11 @@
 //! the next connection. The server keeps it for this computer alone, and
 //! only for [`GRACE`].
 //!
+//! The microphone and the camera are open for as long as the person is in a
+//! call and no longer: hanging up closes them at once, a muted microphone's
+//! sound never leaves this computer, and the camera waits for the person's
+//! word ([`Consent`]), whatever the server says or leaves unsaid.
+//!
 //! Which devices a call uses, a silenced speaker and a device that went away
 //! are this computer's own: the server's word on a call is dressed in them
 //! ([`Voice::dress`]) before the window sees it.
@@ -39,7 +44,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use super::video::{self, Ask, Ends, Said};
+use super::video::{self, Ask, Consent, Ends, Said};
 use super::{RequestId, calls};
 use crate::backend::{Command, Event};
 use crate::calls::frames::{self, Jid};
@@ -151,6 +156,7 @@ struct Session {
     /// The request that answered or placed it.
     request: Option<RequestId>,
     devices: Option<Box<Devices>>,
+    consent: Consent,
     /// The call as the window last heard of it.
     shown: Option<CallUpdate>,
     carrying: Option<Carrying>,
@@ -241,6 +247,7 @@ impl Voice {
         self.next += 1;
         let id = self.next;
         self.settled();
+        let consent = Consent::new(video);
         self.session = Some(Session {
             id,
             account,
@@ -248,6 +255,7 @@ impl Voice {
             command: Some(command),
             request: None,
             devices: None,
+            consent: consent.clone(),
             shown: None,
             carrying: None,
             stopped: None,
@@ -265,7 +273,7 @@ impl Voice {
             };
             if let Ok(devices) = &mut devices {
                 let camera = devices.picked.camera.clone();
-                devices.studio = Some(video::open(id, camera, video, pictures).await);
+                devices.studio = Some(video::open(id, camera, video, consent, pictures).await);
             }
             let _ = told.send(Told::Ready {
                 session: id,
@@ -329,6 +337,40 @@ impl Voice {
     pub(super) fn over(&mut self, account: &RemoteAccountId, call: CallName) {
         self.session
             .take_if(|session| session.account == *account && session.call == call);
+    }
+
+    /// The person asks something of the call on `account` that is this
+    /// computer's to do first, whether or not the server then does its part.
+    pub(super) fn person(&mut self, account: &RemoteAccountId, command: &Command) {
+        let Some(session) = self
+            .session
+            .as_ref()
+            .filter(|session| session.account == *account)
+        else {
+            return;
+        };
+        match command {
+            Command::SetCallMuted(muted) => session.consent.set_muted(*muted),
+            Command::SetCallCamera(on) => {
+                session.consent.set_camera(*on);
+                if !on
+                    && let Some(studio) = session
+                        .devices
+                        .as_ref()
+                        .and_then(|devices| devices.studio.as_ref())
+                {
+                    studio.ask(Ask::Off);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The person hung up the call on `account`: its devices close now. One
+    /// that still waits for them is left to its command.
+    pub(super) fn hung_up(&mut self, account: &RemoteAccountId) {
+        self.session
+            .take_if(|session| session.account == *account && session.command.is_none());
     }
 
     pub(super) fn forget(&mut self, account: &RemoteAccountId) {
@@ -446,6 +488,7 @@ impl Voice {
             studio,
             flowing: flowing.clone(),
             recorded: devices.recorded.clone(),
+            consent: session.consent.clone(),
             played: devices.played.clone(),
             arriving,
             queue: self.queue.clone(),
@@ -693,6 +736,7 @@ impl Session {
     }
 
     fn dress(&self, update: &mut CallUpdate) {
+        update.muted |= self.consent.muted();
         let Some(devices) = &self.devices else {
             return;
         };
@@ -820,6 +864,8 @@ pub(super) struct Line {
     pub(super) told: mpsc::UnboundedSender<Told>,
     /// The microphone's frames, 60 ms each.
     pub(super) recorded: async_channel::Receiver<Vec<i16>>,
+    /// Whether they may leave this computer.
+    pub(super) consent: Consent,
     /// The speaker's, 20 ms each.
     pub(super) played: async_channel::Sender<Vec<i16>>,
     /// The camera and the pictures.
@@ -921,6 +967,9 @@ pub(super) async fn carry(mut line: Line) -> Ending {
                 let Ok(frame) = frame else {
                     break Ending::Over;
                 };
+                if line.consent.muted() {
+                    continue;
+                }
                 let now = hop.clock();
                 let count = frame.len() / SAMPLES;
                 for (index, samples) in frame.as_chunks::<SAMPLES>().0.iter().enumerate() {

@@ -862,14 +862,23 @@ impl VideoPipeline {
         call_id: &str,
     ) -> Result<(Self, async_channel::Receiver<VideoTick>)> {
         let diag = Arc::new(crate::call_diag::CallVideo::new(call_id));
-        tokio::task::spawn_blocking(move || Self::start_blocking(device, diag))
+        tokio::task::spawn_blocking(move || Self::start_blocking(device, diag, true))
             .await
             .map_err(|error| anyhow!("the camera thread failed: {error}"))?
+    }
+
+    /// The same with the camera left alone, to see the peer only, until
+    /// [`Self::resume_camera`].
+    #[cfg(feature = "remote")]
+    pub fn watching(call_id: &str) -> Result<(Self, async_channel::Receiver<VideoTick>)> {
+        let diag = Arc::new(crate::call_diag::CallVideo::new(call_id));
+        Self::start_blocking(None, diag, false)
     }
 
     fn start_blocking(
         device: Option<String>,
         diag: Arc<crate::call_diag::CallVideo>,
+        with_camera: bool,
     ) -> Result<(Self, async_channel::Receiver<VideoTick>)> {
         // Room for a picture from each of several group members between two drains.
         let (ticks, tick_rx) = async_channel::bounded::<VideoTick>(8);
@@ -881,18 +890,22 @@ impl VideoPipeline {
         // A machine without a camera, or one whose camera is busy, still takes part in a video
         // call: it sees the other side, its own camera reads as off, and the camera button says
         // why when pressed.
-        let camera = match CameraCapture::start(
-            device.clone(),
-            line.clone(),
-            ticks.clone(),
-            Arc::clone(&rate_share),
-            Arc::clone(&diag),
-        ) {
-            Ok(camera) => Some(camera),
-            Err(error) => {
+        let started = with_camera.then(|| {
+            CameraCapture::start(
+                device.clone(),
+                line.clone(),
+                ticks.clone(),
+                Arc::clone(&rate_share),
+                Arc::clone(&diag),
+            )
+        });
+        let camera = match started {
+            Some(Ok(camera)) => Some(camera),
+            Some(Err(error)) => {
                 log::warn!("[CALL] the video call goes on without our camera: {error}");
                 None
             }
+            None => None,
         };
         Ok((
             Self {

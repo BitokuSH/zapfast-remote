@@ -352,6 +352,9 @@ fn a_camera_comes_on_mid_call_and_may_be_missing_or_go() {
         .unwrap();
     assert!(opened.is_none());
     says(&server, number, |update| update.video = false);
+    call(&backend);
+    backend.send(Command::SetCallCamera(true));
+    assert_eq!(asked(&server), (number, CallRequest::Camera(true)));
     server
         .runtime
         .block_on(media.start_video(None, ""))
@@ -379,6 +382,49 @@ fn a_camera_comes_on_mid_call_and_may_be_missing_or_go() {
     assert!(pictures.expect("the call goes on").is_some());
     assert!(!media.camera_running(), "it only receives");
     assert!(media.has_video());
+    media.shutdown();
+}
+
+/// The server gets no picture of a camera the person did not turn on, and
+/// none after they turned it off, whatever it asks for or leaves out.
+#[test]
+fn a_camera_is_only_ever_turned_on_by_the_person() {
+    let _devices = quiet();
+    let server = server(true);
+    let folder = scratch();
+    let (_link, backend) = window(&server, folder.path(), Some("fake:90"));
+    let desks = desks(&server);
+    let number = place(&server, &backend, false);
+    let mut media = desks.devices(number);
+    let opened = media.prepare(MediaOpen::default());
+    assert!(server.runtime.block_on(opened).unwrap().is_none());
+    says(&server, number, |update| update.video = false);
+    call(&backend);
+    // Nobody pressed the camera button of this voice call.
+    let _ = server.runtime.block_on(media.start_video(None, ""));
+    assert!(!media.camera_running(), "it stays off");
+    let echo = Echo::default();
+    if let Some(ports) = media.video_ports() {
+        echo.start(&server.runtime, ports, None);
+    }
+    let (ours, _) = shown(&backend, 2 * QUIET);
+    assert_eq!((ours, echo.seen()), (0, 0));
+
+    backend.send(Command::SetCallCamera(true));
+    assert_eq!(asked(&server), (number, CallRequest::Camera(true)));
+    server
+        .runtime
+        .block_on(media.resume_camera(None))
+        .expect("the person turned it on");
+    assert!(media.camera_running());
+    wait_until("our pictures come", || shown(&backend, QUIET).0 > 3);
+
+    // Off again, though the engine never asks for that.
+    backend.send(Command::SetCallCamera(false));
+    assert_eq!(asked(&server), (number, CallRequest::Camera(false)));
+    std::thread::sleep(Duration::from_millis(500));
+    shown(&backend, Duration::ZERO);
+    assert_eq!(shown(&backend, 2 * QUIET).0, 0);
     media.shutdown();
 }
 

@@ -251,78 +251,80 @@ impl Desk {
             let mut chunks: VecDeque<BlobChunk> = VecDeque::new();
             loop {
                 tokio::select! {
-                    frame = sending.recv() => {
-                        let Some(frame) = frame else { return };
-                        send_frame(&mut link, frame).await.unwrap();
-                    }
-                    packet = queue.next() => {
-                        if link.send(Message::Media(packet)).await.is_err() {
-                            return;
-                        }
-                    }
-                    // As the desktop's own link sends a file.
-                    Some(chunk) = uploading.recv(), if chunks.is_empty() => {
-                        chunks.extend(split(chunk, CHUNK));
-                    }
-                    () = queue.chunk_room(), if !chunks.is_empty() => {
-                        let chunk = chunks.pop_front().unwrap();
-                        queue.chunk_sent(chunk.bytes.len());
-                        if link.send(Message::Blob(chunk)).await.is_err() {
-                            return;
-                        }
-                    }
-                    message = link.receive() => match message {
-                        Ok(Message::Blob(chunk)) => {
-                            fetching.fetch_add(chunk.bytes.len() as u64, Ordering::SeqCst);
-                        }
-                        Ok(Message::Frame { frame: Frame::Notice(Notice {
-                            body: Broadcast::Media { result: Ok(blob), .. }, ..
-                        }), .. }) => {
-                            let _ = has.send(blob);
-                        }
-                        Ok(Message::Media(packet)) => {
-                            if queue.heard(&packet) {
-                                continue;
-                            }
-                            if let Some(arrivals) = &arrivals {
-                                let _ = arrivals.try_send(packet.packet);
-                            }
-                        }
-                        Ok(Message::Frame { frame: Frame::Pong(_), .. }) => {
-                            let _ = pong.send(Instant::now());
-                        }
-                        Ok(Message::Frame { frame: Frame::CallMedia(media), .. }) => {
-                            let Sound { stream, token, quic, .. } = media;
-                            let (sender, arriving) = mpsc::channel(256);
-                            arrivals = Some(sender);
-                            let ticket = quic::Ticket { device: DeviceId(DEVICE.into()), token };
-                            let video = camera.is_some();
-                            let studio =
-                                video::open(1, camera.clone(), video, pictures_in.clone()).await;
-                            let line = Line {
-                                session: 1,
-                                told: telling.clone(),
-                                studio,
-                                flowing: Arc::default(),
-                                recorded: recording.clone(),
-                                played: playing.clone(),
-                                arriving,
-                                queue: queue.clone(),
-                                stream,
-                                quic: link
-                                    .peer()
-                                    .filter(|_| quic)
-                                    .map(|server| (server, pinned, ticket)),
-                            };
-                            let ending = ending.clone();
-                            tokio::spawn(async move {
-                                let _ = ending.send(carry(line).await);
-                            });
-                        }
-                        Ok(_) => {}
-                        Err(_) => return,
-                    }
-                }
+                                    frame = sending.recv() => {
+                                        let Some(frame) = frame else { return };
+                                        send_frame(&mut link, frame).await.unwrap();
+                                    }
+                                    packet = queue.next() => {
+                                        if link.send(Message::Media(packet)).await.is_err() {
+                                            return;
+                                        }
+                                    }
+                                    // As the desktop's own link sends a file.
+                                    Some(chunk) = uploading.recv(), if chunks.is_empty() => {
+                                        chunks.extend(split(chunk, CHUNK));
+                                    }
+                                    () = queue.chunk_room(), if !chunks.is_empty() => {
+                                        let chunk = chunks.pop_front().unwrap();
+                                        queue.chunk_sent(chunk.bytes.len());
+                                        if link.send(Message::Blob(chunk)).await.is_err() {
+                                            return;
+                                        }
+                                    }
+                                    message = link.receive() => match message {
+                                        Ok(Message::Blob(chunk)) => {
+                                            fetching.fetch_add(chunk.bytes.len() as u64, Ordering::SeqCst);
+                                        }
+                                        Ok(Message::Frame { frame: Frame::Notice(Notice {
+                                            body: Broadcast::Media { result: Ok(blob), .. }, ..
+                                        }), .. }) => {
+                                            let _ = has.send(blob);
+                                        }
+                                        Ok(Message::Media(packet)) => {
+                                            if queue.heard(&packet) {
+                                                continue;
+                                            }
+                                            if let Some(arrivals) = &arrivals {
+                                                let _ = arrivals.try_send(packet.packet);
+                                            }
+                                        }
+                                        Ok(Message::Frame { frame: Frame::Pong(_), .. }) => {
+                                            let _ = pong.send(Instant::now());
+                                        }
+                                        Ok(Message::Frame { frame: Frame::CallMedia(media), .. }) => {
+                                            let Sound { stream, token, quic, .. } = media;
+                                            let (sender, arriving) = mpsc::channel(256);
+                                            arrivals = Some(sender);
+                                            let ticket = quic::Ticket { device: DeviceId(DEVICE.into()), token };
+                                            let video = camera.is_some();
+                                            let studio =
+                                                video::open(
+                1, camera.clone(), video, video::Consent::new(true), pictures_in.clone()).await;
+                                            let line = Line {
+                                                session: 1,
+                                                told: telling.clone(),
+                                                studio,
+                                                flowing: Arc::default(),
+                                                recorded: recording.clone(),
+                                                consent: video::Consent::new(true),
+                                                played: playing.clone(),
+                                                arriving,
+                                                queue: queue.clone(),
+                                                stream,
+                                                quic: link
+                                                    .peer()
+                                                    .filter(|_| quic)
+                                                    .map(|server| (server, pinned, ticket)),
+                                            };
+                                            let ending = ending.clone();
+                                            tokio::spawn(async move {
+                                                let _ = ending.send(carry(line).await);
+                                            });
+                                        }
+                                        Ok(_) => {}
+                                        Err(_) => return,
+                                    }
+                                }
             }
         });
         Self {
@@ -863,6 +865,24 @@ fn a_window_takes_a_call_with_its_own_devices() {
     // The microphone's mute goes to the engine, which tells the peer.
     backend.send(Command::SetCallMuted(true));
     assert_eq!(asked(&server), (ringing, CallRequest::Mute(true)));
+    // And what it hears stays here, whatever the server says of it.
+    std::thread::sleep(Duration::from_millis(500));
+    while ports.microphone.try_recv().is_ok() {}
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        ports.microphone.try_recv().is_err(),
+        "a muted microphone is not sent"
+    );
+    worker_says(&server, ringing, CallDirection::Incoming, CallPhase::Active);
+    assert!(call(&backend).muted);
+    backend.send(Command::SetCallMuted(false));
+    assert_eq!(asked(&server), (ringing, CallRequest::Mute(false)));
+    wait_until("the person is heard again", || {
+        ports
+            .microphone
+            .try_recv()
+            .is_ok_and(|frame| frame.iter().any(|sample| sample.unsigned_abs() > 300))
+    });
 
     media.shutdown();
     worker_says(&server, ringing, CallDirection::Incoming, CallPhase::Ended);
@@ -872,6 +892,49 @@ fn a_window_takes_a_call_with_its_own_devices() {
         std::thread::sleep(Duration::from_millis(200));
         speaker.written_count() == written
     });
+}
+
+/// Hanging up lets the microphone and the speaker go at once, also when the
+/// server never says that the call is over.
+#[test]
+fn hanging_up_closes_the_microphone_whatever_the_server_says() {
+    let (_devices, speaker) = fake::install(vec![0.3; 1600], 1, 16_000, (16_000, 1));
+    let server = server(true);
+    let folder = scratch();
+    let (_link, backend) = desktop(&server, folder.path());
+    let ringing = next_generation();
+    let desks = desks(&server);
+    worker_says(
+        &server,
+        ringing,
+        CallDirection::Incoming,
+        CallPhase::Incoming,
+    );
+    call(&backend);
+    backend.send(Command::AnswerCall);
+    assert_eq!(asked(&server), (ringing, CallRequest::Answer));
+    let mut media = desks.devices(ringing);
+    let opened = server.runtime.block_on(media.prepare(MediaOpen::default()));
+    assert!(opened.is_ok());
+    let ports = media.open_audio(None, None);
+    worker_says(&server, ringing, CallDirection::Incoming, CallPhase::Active);
+    call(&backend);
+    wait_until("the person is heard", || {
+        ports.microphone.try_recv().is_ok()
+    });
+
+    backend.send(Command::HangupCall);
+    assert_eq!(asked(&server), (ringing, CallRequest::Hangup));
+    // The worker says nothing more, and the engine goes on.
+    wait_until("the speaker is let go", || {
+        let written = speaker.written_count();
+        std::thread::sleep(Duration::from_millis(200));
+        speaker.written_count() == written
+    });
+    while ports.microphone.try_recv().is_ok() {}
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(ports.microphone.try_recv().is_err(), "nothing is heard");
+    media.shutdown();
 }
 
 /// Without a microphone the call is not taken: the server never hears that

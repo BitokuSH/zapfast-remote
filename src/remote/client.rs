@@ -1780,6 +1780,14 @@ impl<D: Dial> Connection<D> {
                 return self.flush(link).await;
             }
         }
+        self.voice.person(&account, &command);
+        if matches!(command, Command::HangupCall | Command::DeclineCall) {
+            let sent = self
+                .convert_and_send(link, account.clone(), command, HashMap::new())
+                .await;
+            self.voice.hung_up(&account);
+            return sent;
+        }
         // A call opens this computer's microphone and speaker first.
         if let Some((call, video)) = voice::call_of(&command, self.calls.shown(&account)) {
             self.voice.open(account, call, video, command);

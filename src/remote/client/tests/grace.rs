@@ -153,6 +153,8 @@ fn the_owner_comes_back_to_its_call() {
                 if *generation == call.number && *request == CallRequest::Mute(true))
         })
     });
+    // Muted, the microphone's sound would not leave this computer.
+    call.backend.send(Command::SetCallMuted(false));
     // Long after, it is still there, and what the server says of it comes.
     std::thread::sleep(GRACE + Duration::from_secs(1));
     call.sounds("after the grace");

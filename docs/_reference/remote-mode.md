@@ -33,6 +33,10 @@ picked in Settings and on the call screen, a silenced speaker and the echo
 canceller are that computer's own. The call's sound and pictures go through
 your server, which runs the call and stores none of it.
 
+The microphone is open from when you answer or place a call until you hang
+up, and nothing it hears leaves the computer while it is muted. The camera
+opens only in a call you take as a video call, or once you turn it on.
+
 A call rings on every connected desktop. The first one to answer has it and
 the others stop ringing; declining on one declines it everywhere. If no
 desktop is connected, or the call comes while another is up on the same
@@ -103,6 +107,12 @@ more from a poor network. The
 connection is encrypted with a certificate the server makes on its first
 start, which each desktop checks by its fingerprint, so no certificate
 authority or domain name is needed.
+
+The server holds your WhatsApp session, the archive and the archive's key,
+so whoever controls the server can read everything on it and act as your
+account. Run it on a machine you trust, with its disk encrypted. Every
+paired desktop may use every account on the server, of which there can be
+32.
 
 Back up the `data` and `keys` volumes separately: the archives in `data`
 cannot be opened without the keys.

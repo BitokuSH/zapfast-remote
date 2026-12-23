@@ -9,12 +9,18 @@
 //! it. The call's task ([`voice::carry`](super::voice::carry)) hands it what
 //! the server says and passes on its answers.
 //!
+//! The camera is the person's to turn on: the server asks for it, and gets it
+//! only in a call the person took as a video call or after they pressed the
+//! camera button, and no longer once they turned it off ([`Consent`]).
+//!
 //! The rate follows the whole way to the peer. The engine's reports say how
 //! the peer receives, as in a local call; what the way to the server lets go
 //! counts as frames the engine did not take, and pictures that stand in a
 //! queue there cut the rate as a longer round trip to the peer does
 //! ([`Ask::Way`]).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
@@ -28,8 +34,43 @@ use crate::remote::media::control::{Have, Want, reason};
 /// How often a camera is looked at for having stopped by itself.
 const LOOK: Duration = Duration::from_millis(500);
 
+/// What the person allows of a call's microphone and camera on this computer,
+/// whatever the server says. Cloning shares it.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Consent {
+    camera: Arc<AtomicBool>,
+    muted: Arc<AtomicBool>,
+}
+
+impl Consent {
+    /// A call taken with its camera on, or without.
+    pub(super) fn new(camera: bool) -> Self {
+        let consent = Self::default();
+        consent.set_camera(camera);
+        consent
+    }
+
+    pub(super) fn set_camera(&self, on: bool) {
+        self.camera.store(on, Ordering::SeqCst);
+    }
+
+    pub(super) fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::SeqCst);
+    }
+
+    pub(super) fn camera(&self) -> bool {
+        self.camera.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn muted(&self) -> bool {
+        self.muted.load(Ordering::SeqCst)
+    }
+}
+
 /// For the studio.
 pub(super) enum Ask {
+    /// The person turned the camera off: at once, not when the server says.
+    Off,
     /// The server wants something of the camera.
     Want(Want),
     /// The person picked another camera.
@@ -96,6 +137,7 @@ struct Studio {
     pictures: async_channel::Sender<(u64, VideoTick)>,
     session: u64,
     camera: Option<String>,
+    consent: Consent,
     pipe: Option<VideoPipeline>,
     ticks: Option<async_channel::Receiver<VideoTick>>,
     /// The last want carried out, and what was said to it.
@@ -114,6 +156,7 @@ pub(super) async fn open(
     session: u64,
     camera: Option<String>,
     video: bool,
+    consent: Consent,
     pictures: async_channel::Sender<(u64, VideoTick)>,
 ) -> Desk {
     let (ask, asks) = mpsc::unbounded_channel();
@@ -128,6 +171,7 @@ pub(super) async fn open(
         pictures,
         session,
         camera,
+        consent,
         pipe: None,
         ticks: None,
         done: None,
@@ -200,7 +244,11 @@ impl Studio {
     /// Starts the camera and the decoder. Fails only without a decoder or a
     /// thread; a camera that does not open leaves the peer's pictures.
     async fn start(&mut self) -> anyhow::Result<()> {
-        let (pipe, ticks) = VideoPipeline::start(self.camera.clone(), "").await?;
+        let (pipe, ticks) = if self.consent.camera() {
+            VideoPipeline::start(self.camera.clone(), "").await?
+        } else {
+            VideoPipeline::watching("")?
+        };
         self.next_source();
         self.running = pipe.camera_running();
         self.ends.send_replace(Some(Ends {
@@ -250,6 +298,7 @@ impl Studio {
     async fn ask(&mut self, ask: Ask) {
         match ask {
             Ask::Want(want) => self.want(want).await,
+            Ask::Off => self.pause().await,
             Ask::Camera(camera) => {
                 self.camera = camera;
                 if self.running
@@ -294,6 +343,19 @@ impl Studio {
         }
     }
 
+    /// Lets the camera go; the peer's pictures go on.
+    async fn pause(&mut self) {
+        if let Some(mut pipe) = self.pipe.take() {
+            self.pipe = tokio::task::spawn_blocking(move || {
+                pipe.pause_camera();
+                pipe
+            })
+            .await
+            .ok();
+        }
+        self.running = false;
+    }
+
     async fn want(&mut self, want: Want) {
         if let Some(done) = self.done.as_ref().filter(|done| done.id == want.id) {
             // Asked again: the answer was lost.
@@ -305,24 +367,20 @@ impl Studio {
             return;
         }
         let first = self.done.is_none();
+        let camera = want.camera && self.consent.camera();
+        if want.camera && !camera {
+            log::warn!("[CALL] the server asked for a camera nobody turned on; it stays off");
+        }
         let mut refused = None;
         if !want.video {
             self.stop();
-        } else if !want.camera {
+        } else if !camera {
             if self.pipe.is_none()
                 && let Err(error) = self.start().await
             {
                 log::warn!("[CALL] the peer's pictures cannot be shown: {error}");
             }
-            if let Some(mut pipe) = self.pipe.take() {
-                self.pipe = tokio::task::spawn_blocking(move || {
-                    pipe.pause_camera();
-                    pipe
-                })
-                .await
-                .ok();
-            }
-            self.running = false;
+            self.pause().await;
         } else if self.pipe.is_none() {
             refused = self.start().await.err();
         } else if !first {
