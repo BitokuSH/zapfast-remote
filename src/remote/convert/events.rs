@@ -1157,13 +1157,22 @@ fn client_unsent(unsent: WireUnsent, files: &ClientFiles<'_>) -> Result<Unsent, 
             rgba,
             view_once,
             caption,
-        } => Unsent::Image {
-            width,
-            height,
-            rgba,
-            view_once,
-            caption,
-        },
+        } => {
+            // The window makes a texture of it, which must be the size it says.
+            let size = u64::from(width) * u64::from(height);
+            if size.checked_mul(4) != Some(rgba.len() as u64) {
+                return Err(ConvertError::Refused {
+                    name: "SendRefused",
+                });
+            }
+            Unsent::Image {
+                width,
+                height,
+                rgba,
+                view_once,
+                caption,
+            }
+        }
         WireUnsent::Sticker => Unsent::Sticker,
         WireUnsent::Gif => Unsent::Gif,
     })

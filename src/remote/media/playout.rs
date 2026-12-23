@@ -188,7 +188,7 @@ impl Playout {
         self.dry_out(target);
         loop {
             if let Some(sound) = self.waiting.remove(&self.next) {
-                self.next += 1;
+                self.next = self.next.saturating_add(1);
                 self.stretched = 0;
                 self.dry = 0;
                 self.counts.played += 1;
@@ -207,7 +207,7 @@ impl Playout {
                 return Some(self.listener.missed(None));
             }
             // It is lost, or later than its turn.
-            self.next += 1;
+            self.next = self.next.saturating_add(1);
             if self.stretched > 0 {
                 // Its place was already filled while nothing came.
                 self.stretched -= 1;
@@ -228,7 +228,7 @@ impl Playout {
     fn held_from(&self, first: u32) -> u32 {
         self.waiting
             .last_key_value()
-            .map_or(0, |(last, _)| (last + 1).saturating_sub(first))
+            .map_or(0, |(last, _)| last.saturating_add(1).saturating_sub(first))
     }
 
     /// Lets the oldest go when more waits than should.
@@ -246,13 +246,17 @@ impl Playout {
         if steady || excess > 0 {
             self.surplus = (u32::MAX, 0);
         }
-        for _ in 0..excess {
-            if let Some(sound) = self.waiting.remove(&self.next) {
-                // Heard but not played, so the next one follows on.
-                self.listener.heard(&sound);
-                self.counts.shed += 1;
-            }
-            self.next += 1;
+        if excess == 0 {
+            return;
+        }
+        // At once: the other end numbers its packets as it likes, and
+        // counting up to a number far off would take the speaker's time.
+        self.next = self.next.saturating_add(excess);
+        let kept = self.waiting.split_off(&self.next);
+        for sound in std::mem::replace(&mut self.waiting, kept).into_values() {
+            // Heard but not played, so the next one follows on.
+            self.listener.heard(&sound);
+            self.counts.shed += 1;
         }
     }
 }
@@ -322,6 +326,23 @@ mod tests {
         fn held(&self) -> u32 {
             self.playout.held_from(self.playout.next)
         }
+    }
+
+    #[test]
+    fn a_number_from_far_away_takes_no_time() {
+        let mut line = Line::new();
+        line.run(20, |_| Some(5));
+        let mut sound = line.sound();
+        let began = Instant::now();
+        for sequence in [u32::MAX - 1, u32::MAX, u32::MAX, 0, u32::MAX] {
+            sound.sequence = sequence;
+            for tick in 0..20 {
+                line.playout.push(sound.clone(), line.at(500 + tick * 20));
+                line.playout.tick(line.at(500 + tick * 20));
+            }
+        }
+        assert!(began.elapsed() < Duration::from_millis(500));
+        assert!(line.playout.waiting.len() <= MOST as usize);
     }
 
     #[test]

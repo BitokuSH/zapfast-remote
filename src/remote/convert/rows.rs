@@ -256,8 +256,12 @@ impl RowVisitor for Fill<'_, '_> {
         }
     }
 
-    fn chat(&mut self, _: &mut Chat) {
-        // The client's own sound for the chat is merged by the client.
+    fn chat(&mut self, chat: &mut Chat) {
+        // Never a file the server names, which would be opened here: a path
+        // to another machine's share would show it who is asking.
+        if matches!(chat.notification_sound, Some(NotificationSound::Custom(_))) {
+            chat.notification_sound = None;
+        }
     }
 
     fn status(&mut self, status: &mut StatusUpdate) {

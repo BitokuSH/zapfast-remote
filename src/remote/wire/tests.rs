@@ -31,7 +31,7 @@ fn group() -> ChatId {
     "456@g.us".into()
 }
 
-fn message() -> crate::model::Message {
+pub(crate) fn message() -> crate::model::Message {
     crate::model::Message {
         id: "ABC".into(),
         chat: chat(),

@@ -62,6 +62,8 @@ mod events;
 mod gif;
 pub(crate) mod rows;
 
+#[cfg(all(test, any(feature = "remote", feature = "server")))]
+mod hostile;
 #[cfg(test)]
 pub(crate) mod memory;
 // The tests build their samples from the demo app.

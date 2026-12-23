@@ -185,7 +185,8 @@ impl Joiner {
             return Joined::Refused;
         }
         bytes.extend_from_slice(&piece.bytes);
-        self.next += 1;
+        // Pieces of nothing could go round; a picture has far fewer.
+        self.next = self.next.wrapping_add(1);
         if !piece.last {
             return Joined::More;
         }
