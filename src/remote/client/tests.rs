@@ -29,6 +29,7 @@ mod hop;
 mod offline;
 mod queries;
 mod replica;
+mod robust;
 mod sound;
 mod video;
 
@@ -79,11 +80,20 @@ impl Engine for Fake {
 struct Devices {
     revoked: Mutex<HashSet<String>>,
     handshakes: AtomicUsize,
+    /// The server speaks a newer protocol than any desktop here.
+    updated: AtomicBool,
 }
 
 impl DeviceVerifier for Devices {
     fn verify(&self, hello: &Hello, _peer: SocketAddr) -> Result<Admitted, Refusal> {
         self.handshakes.fetch_add(1, Ordering::SeqCst);
+        if self.updated.load(Ordering::SeqCst) {
+            return Err(Refusal::VersionMismatch {
+                server: hello.protocol + 1,
+                client: hello.protocol,
+                update: Side::Client,
+            });
+        }
         match &hello.device {
             DeviceAuth::Device { device_id, key } if [DEVICE, OTHER].contains(&&*device_id.0) => {
                 if self.revoked.lock().unwrap().contains(&device_id.0) {
@@ -112,7 +122,7 @@ struct Server {
     fake: Arc<Fake>,
     devices: Arc<Devices>,
     data: DataDir,
-    _root: tempfile::TempDir,
+    _root: Arc<tempfile::TempDir>,
 }
 
 /// A temporary folder for fixture files too large for `/tmp`, under the
@@ -141,12 +151,31 @@ impl Server {
         engine: Arc<dyn Engine>,
         fake: Arc<Fake>,
     ) -> Self {
+        Self::start_on(
+            Arc::new(scratch()),
+            "127.0.0.1:0",
+            accounts,
+            config,
+            engine,
+            fake,
+        )
+    }
+
+    /// [`Self::start_engine`] over the data in `root`, listening on
+    /// `address`, as a server that starts again does.
+    fn start_on(
+        root: Arc<tempfile::TempDir>,
+        address: &str,
+        accounts: &[&str],
+        config: HubConfig,
+        engine: Arc<dyn Engine>,
+        fake: Arc<Fake>,
+    ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .unwrap();
-        let root = scratch();
         let data = DataDir::at(root.path());
         for id in accounts {
             data.account(&AccountId((*id).into())).ensure().unwrap();
@@ -156,7 +185,7 @@ impl Server {
             let (hub, _task) = crate::remote::server::start(data.clone(), engine, config).unwrap();
             let (identity, _) = Identity::load_or_create(&data.identity_dir()).unwrap();
             let listening = listen(
-                "127.0.0.1:0",
+                address,
                 &identity,
                 hub.clone(),
                 devices.clone(),

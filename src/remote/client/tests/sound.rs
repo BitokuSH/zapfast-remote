@@ -51,6 +51,8 @@ pub(super) struct Weather {
     pub(super) carries: AtomicU32,
     /// Nothing at all passes, for now.
     pub(super) stalled: AtomicBool,
+    /// Bytes the connections carried, both ways.
+    pub(super) passed: AtomicU64,
     dice: AtomicU64,
     /// Bytes of datagrams the desktop and the server sent.
     pub(super) up: AtomicU64,
@@ -91,10 +93,13 @@ impl Weather {
 pub(super) struct Relay {
     pub(super) address: SocketAddr,
     pub(super) weather: Arc<Weather>,
+    /// Where new connections go: a server that started again elsewhere.
+    pub(super) server: Arc<Mutex<SocketAddr>>,
 }
 
 impl Relay {
     pub(super) async fn to(server: SocketAddr) -> Self {
+        let target = Arc::new(Mutex::new(server));
         let (tcp, udp) = loop {
             let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
             if let Ok(udp) = UdpSocket::bind(tcp.local_addr().unwrap()).await {
@@ -104,11 +109,13 @@ impl Relay {
         let address = tcp.local_addr().unwrap();
         let weather = Arc::new(Weather::default());
         let sky = weather.clone();
+        let there = target.clone();
         tokio::spawn(async move {
             while let Ok((near, _)) = tcp.accept().await {
                 if sky.no_tcp.load(Ordering::SeqCst) {
                     continue;
                 }
+                let server = *there.lock().unwrap();
                 let Ok(far) = TcpStream::connect(server).await else {
                     continue;
                 };
@@ -121,7 +128,11 @@ impl Relay {
             }
         });
         tokio::spawn(datagrams(Arc::new(udp), server, weather.clone()));
-        Self { address, weather }
+        Self {
+            address,
+            weather,
+            server: target,
+        }
     }
 }
 
@@ -150,6 +161,7 @@ async fn pass(
         if read == 0 || to.write_all(&buffer[..read]).await.is_err() {
             break;
         }
+        weather.passed.fetch_add(read as u64, Ordering::SeqCst);
         let carries = weather.carries.load(Ordering::SeqCst);
         if let Some(took) = (read as u64 * 1000).checked_div(u64::from(carries)) {
             free = free.max(Instant::now()) + Duration::from_micros(took);

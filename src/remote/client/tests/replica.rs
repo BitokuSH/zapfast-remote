@@ -14,8 +14,8 @@ pub(super) const ARCHIVE_KEY: [u8; 32] = [7; 32];
 
 /// Recording workers whose archives' changes are captured, as the real
 /// engine's are; the test opens and writes the archive itself.
-struct Capturing {
-    fake: Arc<Fake>,
+pub(super) struct Capturing {
+    pub(super) fake: Arc<Fake>,
 }
 
 impl Engine for Capturing {
@@ -112,7 +112,7 @@ pub(super) fn wait_for_change(root: &Path, keys: &ReplicaKeys, seq: u64) {
 }
 
 #[track_caller]
-fn assert_same(archive: &Archive, root: &Path, keys: &ReplicaKeys) {
+pub(super) fn assert_same(archive: &Archive, root: &Path, keys: &ReplicaKeys) {
     let replica = replica(root, keys).expect("a replica");
     assert_same_tables(archive.connection_for_test(), replica.connection_for_test());
 }

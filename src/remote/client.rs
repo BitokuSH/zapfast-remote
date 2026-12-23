@@ -9,9 +9,11 @@
 //! [`Ping`] every [`Timing::heartbeat`], counts a connection silent for
 //! [`Timing::idle`] as gone, and reconnects after a loss with exponential
 //! backoff and jitter, capped at [`Timing::backoff_max`]. A refusal that
-//! retrying cannot change (a revoked or unknown device, another protocol
-//! version, a certificate that is not the paired one) stops the link for
-//! good: [`ServerState::Stopped`] says why, and nothing is retried. After a
+//! retrying cannot change (a revoked or unknown device, a certificate that is
+//! not the paired one) stops the link for good: [`ServerState::Stopped`] says
+//! why, and nothing is retried. Another protocol version stops it too, but
+//! it knocks again every [`Timing::backoff_max`], still showing why: a
+//! desktop updated before its server goes on by itself once that is. After a
 //! reconnect the hub hears every account again by itself; the link sends
 //! each account's last `SetOnline` again, since the hub keeps presence per
 //! connection (ADR-006), and the message whose receipts the account's
@@ -972,8 +974,11 @@ impl<D: Dial> Connection<D> {
 
     async fn run(mut self, mut dial: D) {
         let mut attempt: u32 = 1;
+        let mut outdated = false;
         loop {
-            self.set_state(ServerState::Connecting { attempt });
+            if !outdated {
+                self.set_state(ServerState::Connecting { attempt });
+            }
             let hello = self.hello();
             let dialed = {
                 let dialing = dial.dial(hello);
@@ -1002,6 +1007,7 @@ impl<D: Dial> Connection<D> {
                         welcome.accounts.len()
                     );
                     attempt = 1;
+                    outdated = false;
                     self.set_state(ServerState::Connected {
                         accounts: welcome.accounts,
                     });
@@ -1018,6 +1024,15 @@ impl<D: Dial> Connection<D> {
                     }
                 }
                 Err(error) => match after_failure(&error) {
+                    After::Stop(stop @ Stop::VersionMismatch { .. }) => {
+                        if !outdated {
+                            log::warn!("the server speaks another version: {stop:?}");
+                            self.set_state(ServerState::Stopped(stop));
+                            self.give_up_call(None);
+                        }
+                        outdated = true;
+                        self.timing.backoff_max
+                    }
                     After::Stop(stop) => {
                         log::warn!("the server refused this device for good: {stop:?}");
                         self.set_state(ServerState::Stopped(stop));
@@ -1031,10 +1046,12 @@ impl<D: Dial> Connection<D> {
                     }
                 },
             };
-            self.set_state(ServerState::Waiting {
-                attempt,
-                retry_in: wait,
-            });
+            if !outdated {
+                self.set_state(ServerState::Waiting {
+                    attempt,
+                    retry_in: wait,
+                });
+            }
             attempt = attempt.saturating_add(1);
             let sleep = tokio::time::sleep(wait);
             tokio::pin!(sleep);
