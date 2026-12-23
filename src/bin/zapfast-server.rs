@@ -46,7 +46,19 @@ const VALUE_FLAGS: [&str; 3] = [
     ADDRESS_FLAG,
 ];
 
+/// Keeps this process's memory, which holds the archives' keys and the
+/// messages it works on, out of core files and from other programs of the
+/// same user. The release build aborts on a panic, which would write one.
+fn keep_memory_private() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: PR_SET_DUMPABLE takes one integer and no pointer.
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
+}
+
 fn main() -> ExitCode {
+    keep_memory_private();
     let version = env!("CARGO_PKG_VERSION");
     let command = std::env::args_os().nth(1);
     let args: Vec<OsString> = std::env::args_os().skip(2).collect();

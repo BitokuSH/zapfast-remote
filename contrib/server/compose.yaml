@@ -29,6 +29,13 @@
 #
 #   - /srv/zapfast-keys:/run/zapfast
 #
+# The container runs as an ordinary user with no capabilities, on a read-only
+# system: the two volumes are all it writes to. Where Docker passes
+# connections through a proxy of its own (IPv6 on some setups, rootless
+# Docker), the server sees every caller at one address, and a stranger's wrong
+# codes then hold everyone back for a minute at a time; `network_mode: host`
+# in place of `ports` ends that.
+#
 # Once every account is added the folder can be mounted read-only (`:ro`),
 # which is how to use a real secret from an orchestrator.
 name: zapfast
@@ -50,6 +57,22 @@ services:
     # The server stops its workers within 25 seconds of SIGTERM.
     stop_grace_period: 30s
     init: true
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Memory holds the archives' keys: none of it in core files.
+    ulimits:
+      core: 0
+    # Whoever reaches the port can make the server write log lines.
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
 
 volumes:
   data:
