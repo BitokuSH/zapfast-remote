@@ -479,11 +479,35 @@ mod tests {
         }),);
     }
 
-    /// Voice calls on a server account happen here and video calls on the
-    /// phone (`calls::REMOTE_VIDEO_CALLS_ENABLED`): nothing offers one, and
-    /// one asked for some other way is answered with a word.
+    /// Calls on a server account happen here, with video or without: both are
+    /// offered, the call screen has the camera, and a peer who wants video
+    /// is said to.
     #[test]
-    fn a_server_account_offers_voice_calls_and_no_video() {
+    fn a_server_account_offers_voice_and_video_calls() {
+        let mut app = app();
+        apply_flags(&mut app, Some("remote-account"));
+        let shown = labels(&mut app);
+        for offered in ["Voice call", "Video call"] {
+            assert!(shown.iter().any(|label| label == offered), "{offered}");
+        }
+        let chat = app.open_chat.clone().unwrap();
+        let mut up = crate::calls::CallUpdate::placing(2, chat, false);
+        up.phase = crate::calls::CallPhase::Active;
+        app.handle_call_update(up);
+        let shown = labels(&mut app);
+        assert!(shown.iter().any(|label| label == "Mute"), "{shown:?}");
+        assert!(
+            shown.iter().any(|label| label == "Start video"),
+            "{shown:?}"
+        );
+    }
+
+    /// With video switched off (`calls::REMOTE_VIDEO_CALLS_ENABLED`) voice
+    /// calls still happen here and video calls on the phone: nothing offers
+    /// one, and one asked for some other way is answered with a word.
+    #[test]
+    fn a_server_account_without_video_offers_voice_calls_alone() {
+        let _voice = crate::calls::override_remote_calls(true, false);
         let mut app = app();
         apply_flags(&mut app, Some("remote-account"));
         let offers = |app: &mut App, what: &str| labels(app).iter().any(|label| label == what);

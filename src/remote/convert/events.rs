@@ -907,6 +907,7 @@ fn from_reply(
             });
         }
         ReplyBody::Cancelled => return Err(ConvertError::ServerWide { name: "Cancelled" }),
+        ReplyBody::Rejoined => return Err(ConvertError::ServerWide { name: "Rejoined" }),
         ReplyBody::Failed(_) => return Err(ConvertError::ServerWide { name: "Failed" }),
         ReplyBody::UploadReady { .. } => {
             return Err(ConvertError::ServerWide {

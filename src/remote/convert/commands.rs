@@ -32,7 +32,7 @@ pub fn request_body(
     let built = match body {
         RequestBody::Action(_) => CommandClass::Action,
         RequestBody::Query(_) => CommandClass::Query,
-        RequestBody::Blob(_) | RequestBody::Replica(_) => {
+        RequestBody::Blob(_) | RequestBody::Replica(_) | RequestBody::Rejoin(_) => {
             return Err(ConvertError::Misclassified { name });
         }
     };
@@ -65,6 +65,7 @@ pub fn command(
             });
         }
         RequestBody::Replica(_) => return Err(ConvertError::ServerWide { name: "Replica" }),
+        RequestBody::Rejoin(_) => return Err(ConvertError::ServerWide { name: "Rejoin" }),
     };
     if command_class(&command) != expected {
         return Err(ConvertError::Misclassified {

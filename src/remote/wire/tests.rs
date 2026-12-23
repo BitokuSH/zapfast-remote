@@ -182,6 +182,7 @@ fn every_wire_variant_mirrors_a_classified_variant_or_is_the_wire_s_own() {
             "AccountAdded",
             "Cancelled",
             "Failed",
+            "Rejoined",
             "UploadReady",
             "Uploaded",
             "Changes",
@@ -870,6 +871,8 @@ fn call_signaling_round_trips() {
             },
         ),
         reply(7, ReplyBody::Failed(RequestFailure::CallNotYours)),
+        request(8, None, RequestBody::Rejoin(Rejoin { stream: 3 })),
+        reply(8, ReplyBody::Rejoined),
         notice(Broadcast::Call(Box::new(CallState {
             call: CallName::Desktop(7),
             ..call_state()

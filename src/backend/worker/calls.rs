@@ -793,13 +793,19 @@ impl Worker {
                 }
             }
             VideoTick::Seen(sender) => {
-                let first = match (self.call.as_mut(), sender) {
-                    (Some(runtime), Some(sender)) => runtime
-                        .call
-                        .group_picture(&sender)
-                        .is_some_and(|(_, first)| first),
-                    (Some(runtime), None) => runtime.call.saw_remote_video(),
-                    (None, _) => false,
+                let group = sender.is_some();
+                let picture = sender.and_then(|sender| {
+                    let (id, first) = self.call.as_mut()?.call.group_picture(&sender)?;
+                    Some((sender, self.canonical_str(&id), first))
+                });
+                let first = match (self.call.as_mut(), picture) {
+                    (Some(runtime), Some((sender, id, first))) => {
+                        // The desktop draws it, on the tile this names.
+                        runtime.call.tell_tile(&sender, id);
+                        first
+                    }
+                    (Some(runtime), None) if !group => runtime.call.saw_remote_video(),
+                    (_, None) | (None, _) => false,
                 };
                 if first && let Some(runtime) = self.call.as_ref() {
                     self.emit_call(runtime.call.update());
@@ -900,8 +906,7 @@ impl Worker {
             return;
         }
         // A server refuses nothing on its own either: a second offer rings on the phone, and one
-        // that cannot be called is only ignored. So does a video call while a desktop has only
-        // sound to give.
+        // that cannot be called is only ignored. So does a video call where those are switched off.
         let no_video = calls::offer_is_video(action) && !calls::remote_video_calls_enabled();
         if self.call_desk.is_remote()
             && (no_video || self.call_busy() || !rings_in(&self.offer_chat(incoming, group), group))
@@ -2034,6 +2039,25 @@ mod tests {
             .build()
     }
 
+    /// With a desktop there a video call rings on it as a voice call does.
+    #[tokio::test]
+    async fn on_a_server_a_video_call_rings_on_the_desktops() {
+        use calls::bridge::CallDesk;
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        let (desks, _taken) = async_channel::unbounded();
+        worker
+            .handle_command(Command::CallDesk(CallDesk::Desktops(Some(desks))))
+            .await;
+        worker
+            .call_signaling(&offer_with("V1", "15550005555@s.whatsapp.net", true))
+            .await;
+        assert!(worker.phone_only_calls.is_empty());
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::Call(update) if update.video && update.phase == calls::CallPhase::Incoming
+        )));
+    }
+
     /// On a server the desktops connected decide where an offer rings: with none it is the
     /// phone's, with one it rings there, and a second offer meanwhile is the phone's again,
     /// refused by nobody.
@@ -2054,10 +2078,13 @@ mod tests {
         worker
             .handle_command(Command::CallDesk(CallDesk::Desktops(Some(desks))))
             .await;
-        // A video call is the phone's until video has a way to a desktop.
-        worker
-            .call_signaling(&offer_with("V1", "15550005555@s.whatsapp.net", true))
-            .await;
+        // A video call is the phone's where video is switched off.
+        {
+            let _voice = calls::override_remote_calls(true, false);
+            worker
+                .call_signaling(&offer_with("V1", "15550005555@s.whatsapp.net", true))
+                .await;
+        }
         assert!(worker.call.is_none());
         assert_eq!(worker.phone_only_calls.len(), 2);
 

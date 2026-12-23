@@ -397,6 +397,29 @@ fn chunking_covers_the_file_exactly() {
 }
 
 #[test]
+fn a_split_chunk_is_the_same_file() {
+    let data: Vec<u8> = (0..BLOB_CHUNK + 10).map(|i| (i % 251) as u8).collect();
+    let mut whole = chunks(4, &data).collect::<Vec<_>>();
+    whole[0].extension = Some("jpg".into());
+    let pieces: Vec<_> = whole
+        .into_iter()
+        .flat_map(|chunk| split(chunk, 8 * 1024))
+        .collect();
+    assert!(pieces.iter().all(|piece| piece.bytes.len() <= 8 * 1024));
+    let named = pieces.iter().filter(|piece| piece.extension.is_some());
+    assert_eq!(named.count(), 1);
+    assert_eq!(pieces[0].extension.as_deref(), Some("jpg"));
+    let mut reassembler = Reassembler::new(4, 1 << 30);
+    for piece in pieces {
+        reassembler.accept(piece).unwrap();
+    }
+    assert_eq!(reassembler.finish().unwrap(), data);
+    // An empty file's one chunk stays one.
+    let empty = chunks(1, &[]).next().unwrap();
+    assert_eq!(split(empty, 8).count(), 1);
+}
+
+#[test]
 fn the_reassembler_refuses_what_does_not_fit() {
     let chunk = |offset: u64, total: Option<u64>, len: usize| BlobChunk {
         stream: 1,

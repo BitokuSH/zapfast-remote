@@ -23,10 +23,13 @@ use crate::remote::server::{
 
 mod calls;
 mod desktops;
+mod grace;
+mod hop;
 mod offline;
 mod queries;
 mod replica;
 mod sound;
+mod video;
 
 /// How long a test waits for something that must happen.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -34,6 +37,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const QUIET: Duration = Duration::from_millis(300);
 
 const DEVICE: &str = "desk-fixture";
+/// Another computer of the same person.
+const OTHER: &str = "other-desk-fixture";
 const KEY: &str = "device-key-fixture";
 const CHAT: &str = "100000000001@s.whatsapp.net";
 
@@ -79,8 +84,8 @@ impl DeviceVerifier for Devices {
     fn verify(&self, hello: &Hello, _peer: SocketAddr) -> Result<Admitted, Refusal> {
         self.handshakes.fetch_add(1, Ordering::SeqCst);
         match &hello.device {
-            DeviceAuth::Device { device_id, key } if device_id.0 == DEVICE => {
-                if self.revoked.lock().unwrap().contains(DEVICE) {
+            DeviceAuth::Device { device_id, key } if [DEVICE, OTHER].contains(&&*device_id.0) => {
+                if self.revoked.lock().unwrap().contains(&device_id.0) {
                     Err(Refusal::Revoked)
                 } else if key.expose() == KEY {
                     Ok(Admitted {
@@ -1154,7 +1159,11 @@ fn media_path(event: &Event) -> PathBuf {
 
 /// A connected desktop with account 1 of `server`, its folders in `root`.
 fn desktop(server: &Server, root: &Path) -> (RemoteLink, Backend) {
-    let link = RemoteLink::connect(server.config());
+    desktop_with(server.config(), root)
+}
+
+fn desktop_with(config: LinkConfig, root: &Path) -> (RemoteLink, Backend) {
+    let link = RemoteLink::connect(config);
     let backend = Backend::remote(&link, account("1", root), Waker::default());
     connected(&link);
     (link, backend)

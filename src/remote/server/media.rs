@@ -1,5 +1,5 @@
-//! The server's end of a call's sound (ADR-010, step 6.3): what carries it
-//! between the engine and the desktop the call belongs to.
+//! The server's end of a call's media (ADR-010, steps 6.3 to 6.6): what
+//! carries it between the engine and the desktop the call belongs to.
 //!
 //! The hub hands each call that asks for devices to a task of its own
 //! ([`MediaDesk::seat`], [`carry`]). The desktop is told a stream number and
@@ -20,11 +20,19 @@
 //! before any handshake is paid for, handshakes are few and short, and an
 //! address that shows wrong tokens is refused for a while.
 //!
+//! Pictures pass through whole and unread. What the engine wants of the
+//! camera goes to the desktop as one state that is said again until it is
+//! answered (`Camera`), and the engine's reports on our video go along, to
+//! the rate control beside the encoder.
+//!
 //! A call whose desktop goes silent for [`LOST_AFTER`](crate::remote::media::LOST_AFTER) is over: the hub
-//! hangs it up. Nothing here logs whose call it is.
+//! hangs it up. One whose desktop only lost its connection, while its media
+//! still comes over QUIC, keeps its seat for a while, for that same device
+//! to come back to ([`MediaDesk::forget`], [`MediaDesk::rejoin`]). Nothing
+//! here logs whose call it is, and nothing here writes a frame anywhere.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,13 +41,18 @@ use tokio::sync::{Semaphore, mpsc};
 
 use super::ConnectionId;
 use super::rate_limit::RateLimiter;
-use crate::calls::bridge::{ANSWER_LIMIT, DesktopEnd, DeviceRequest, Fed};
+use crate::calls::VideoTick;
+use crate::calls::bridge::{ANSWER_LIMIT, Answer, DesktopEnd, DeviceRequest, Fed};
+use crate::calls::frames;
 use crate::remote::codec::MediaPacket;
-use crate::remote::media::packet::{Packet, Sound};
+use crate::remote::media::control::{Control, Have, Want, bounded};
+use crate::remote::media::hop::{Heard, Hop, Message, Picture};
+use crate::remote::media::packet::Sound;
 use crate::remote::media::queue::MediaQueue;
 use crate::remote::media::uplink::Uplink;
+use crate::remote::media::video::{MAX_SENDER, Unit};
 use crate::remote::media::voice::{SAMPLES, Voice};
-use crate::remote::media::{KEEP, quic};
+use crate::remote::media::{KEEP, LOG_EVERY, QUIC_SILENT, quic};
 use crate::remote::wire::{DeviceId, Secret};
 
 /// How long a call's token lets a connection in: as long as the engine
@@ -50,8 +63,12 @@ pub const TOKEN_LIFE: Duration = ANSWER_LIMIT;
 const PENDING: usize = 16;
 /// How long one has, its token included.
 const HANDSHAKE: Duration = Duration::from_secs(5);
-/// Packets from the desktop's own connection waiting for the call's task.
-const ARRIVALS: usize = 16;
+/// Packets from the desktop's own connection waiting for the call's task: a
+/// keyframe's pieces and more.
+const ARRIVALS: usize = 256;
+/// How often the peer is asked for a keyframe at most, for pictures the
+/// desktop lacks, and the desktop for those the engine does.
+const ASK_EVERY: Duration = Duration::from_millis(500);
 
 /// The engine's frames waiting that count as a delay rather than jitter,
 /// and over how many frames before one goes.
@@ -61,9 +78,11 @@ const STANDING_FRAMES: u32 = 25;
 /// Something for a call from its desktop.
 pub enum Arrival {
     /// A QUIC connection that showed the call's token.
-    Quic(quinn::Connection),
+    Quic(quic::Link),
     /// A packet on the desktop's own connection.
     Packet(Vec<u8>),
+    /// The desktop is back on another connection.
+    Rejoined(Arc<MediaQueue>),
 }
 
 struct Seat {
@@ -71,23 +90,45 @@ struct Seat {
     token: Option<[u8; 32]>,
     expires: Instant,
     device: DeviceId,
+    connection: ConnectionId,
+    /// The call's number on this server.
+    call: u64,
+    /// When the desktop was last heard over QUIC, in milliseconds since the
+    /// desk began; zero while that is not the way.
+    flowing: Arc<AtomicU64>,
     arrivals: mpsc::Sender<Arrival>,
 }
 
 /// The calls waiting for or carrying their desktop's sound.
-#[derive(Default)]
 pub struct MediaDesk {
-    seats: Mutex<HashMap<(ConnectionId, u32), Seat>>,
+    /// By stream number, which no two calls of this process share.
+    seats: Mutex<HashMap<u32, Seat>>,
     next: AtomicU32,
     /// The server listens for QUIC.
     quic: AtomicBool,
+    began: Instant,
+}
+
+impl Default for MediaDesk {
+    fn default() -> Self {
+        // Not where the last process began, so a desktop that asks for a
+        // call from before a restart names none of this one's.
+        let mut first = [0; 4];
+        let _ = getrandom::fill(&mut first);
+        Self {
+            seats: Mutex::default(),
+            next: AtomicU32::new(u32::from_be_bytes(first) >> 2),
+            quic: AtomicBool::new(false),
+            began: Instant::now(),
+        }
+    }
 }
 
 /// One call's place: its number and token for the desktop, and what
 /// arrives for it. Dropping it gives the place up.
 pub struct Reservation {
     desk: Arc<MediaDesk>,
-    connection: ConnectionId,
+    flowing: Arc<AtomicU64>,
     pub stream: u32,
     pub token: Secret,
     /// Whether QUIC is worth trying.
@@ -97,7 +138,19 @@ pub struct Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.desk.lock().remove(&(self.connection, self.stream));
+        self.desk.lock().remove(&self.stream);
+    }
+}
+
+impl Reservation {
+    /// The desktop was heard over QUIC so long ago, or that is not the way
+    /// (any more).
+    fn flows(&self, over_quic: Option<Duration>) {
+        let heard = over_quic.map_or(0, |ago| {
+            let ago = ago.as_millis() as u64;
+            self.desk.now().saturating_sub(ago).max(1)
+        });
+        self.flowing.store(heard, Ordering::Relaxed);
     }
 }
 
@@ -106,10 +159,14 @@ fn digest(token: &str) -> [u8; 32] {
 }
 
 impl MediaDesk {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(ConnectionId, u32), Seat>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Seat>> {
         self.seats
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn now(&self) -> u64 {
+        self.began.elapsed().as_millis() as u64 + 1
     }
 
     /// The server listens for QUIC, or no longer does.
@@ -117,20 +174,22 @@ impl MediaDesk {
         self.quic.store(listening, Ordering::Relaxed);
     }
 
-    /// Makes a place for a call of `connection`, which `device` holds.
-    /// `None` if the system has no randomness to give.
+    /// Makes a place for the call `call` of `connection`, which `device`
+    /// holds. `None` if the system has no randomness to give.
     pub fn seat(
         self: &Arc<Self>,
         connection: ConnectionId,
         device: DeviceId,
+        call: u64,
     ) -> Option<Reservation> {
-        self.seat_for(connection, device, TOKEN_LIFE)
+        self.seat_for(connection, device, call, TOKEN_LIFE)
     }
 
     fn seat_for(
         self: &Arc<Self>,
         connection: ConnectionId,
         device: DeviceId,
+        call: u64,
         life: Duration,
     ) -> Option<Reservation> {
         let mut bytes = [0_u8; 32];
@@ -138,18 +197,22 @@ impl MediaDesk {
         let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let stream = self.next.fetch_add(1, Ordering::Relaxed);
         let (sender, arrivals) = mpsc::channel(ARRIVALS);
+        let flowing = Arc::new(AtomicU64::new(0));
         self.lock().insert(
-            (connection, stream),
+            stream,
             Seat {
                 token: Some(digest(&token)),
                 expires: Instant::now() + life,
                 device,
+                connection,
+                call,
+                flowing: flowing.clone(),
                 arrivals: sender,
             },
         );
         Some(Reservation {
             desk: self.clone(),
-            connection,
+            flowing,
             stream,
             token: Secret::new(token),
             quic: self.quic.load(Ordering::Relaxed),
@@ -160,14 +223,64 @@ impl MediaDesk {
     /// A packet of a call's on `connection`. One for no call of that
     /// connection, or that its task is too far behind to take, is dropped.
     pub fn packet(&self, connection: ConnectionId, packet: MediaPacket) {
-        if let Some(seat) = self.lock().get(&(connection, packet.stream)) {
+        if let Some(seat) = self
+            .lock()
+            .get(&packet.stream)
+            .filter(|seat| seat.connection == connection)
+        {
             let _ = seat.arrivals.try_send(Arrival::Packet(packet.packet));
         }
     }
 
-    /// `connection` is gone, and its calls' sound with it.
-    pub fn forget(&self, connection: ConnectionId) {
-        self.lock().retain(|(of, _), _| *of != connection);
+    /// `connection` is gone, and its calls' media with it, except with
+    /// `grace` where that still comes over QUIC: the calls returned keep
+    /// their seat, for their device to come back.
+    pub fn forget(&self, connection: ConnectionId, grace: bool) -> Vec<u64> {
+        let now = self.now();
+        let recent = QUIC_SILENT.as_millis() as u64;
+        let mut kept = Vec::new();
+        self.lock().retain(|_, seat| {
+            if seat.connection != connection {
+                return true;
+            }
+            let heard = seat.flowing.load(Ordering::Relaxed);
+            let keep = grace && heard > 0 && now.saturating_sub(heard) < recent;
+            if keep {
+                kept.push(seat.call);
+            }
+            keep
+        });
+        kept
+    }
+
+    /// The server stops, and every call with it.
+    pub fn close(&self) {
+        self.lock().clear();
+    }
+
+    /// Devices that were revoked hold no call.
+    pub fn revoke(&self, devices: &[DeviceId]) {
+        self.lock()
+            .retain(|_, seat| !devices.contains(&seat.device));
+    }
+
+    /// `device` is back on `connection` and goes on with the call whose
+    /// media is `stream`, if that is its own: the call and the connection it
+    /// had.
+    pub fn rejoin(
+        &self,
+        stream: u32,
+        device: &DeviceId,
+        connection: ConnectionId,
+        queue: Arc<MediaQueue>,
+    ) -> Option<(u64, ConnectionId)> {
+        let mut seats = self.lock();
+        let seat = seats
+            .get_mut(&stream)
+            .filter(|seat| seat.device == *device)?;
+        seat.arrivals.try_send(Arrival::Rejoined(queue)).ok()?;
+        let before = std::mem::replace(&mut seat.connection, connection);
+        Some((seat.call, before))
     }
 
     /// Whether any call waits for a QUIC connection.
@@ -190,8 +303,8 @@ impl MediaDesk {
     }
 
     /// The call's sound comes another way: its token lets nobody in.
-    fn withdraw(&self, connection: ConnectionId, stream: u32) {
-        if let Some(seat) = self.lock().get_mut(&(connection, stream)) {
+    fn withdraw(&self, stream: u32) {
+        if let Some(seat) = self.lock().get_mut(&stream) {
             seat.token = None;
         }
     }
@@ -235,16 +348,16 @@ pub async fn accept(endpoint: quinn::Endpoint, desk: Arc<MediaDesk>) {
                 return;
             };
             let admitted = tokio::time::timeout(HANDSHAKE, async {
-                let (ticket, answer) = quic::ticket(&connection).await?;
+                let (ticket, asking) = quic::ticket(&connection).await?;
                 let arrivals = desk.redeem(&ticket)?;
-                quic::take(answer).await.then_some(arrivals)
+                Some((arrivals, asking.take().await?))
             })
             .await
             .ok()
             .flatten();
             match admitted {
-                Some(arrivals) => {
-                    let _ = arrivals.send(Arrival::Quic(connection)).await;
+                Some((arrivals, link)) => {
+                    let _ = arrivals.send(Arrival::Quic(link)).await;
                 }
                 None => {
                     log::info!("a call's connection was refused: no token of a waiting call");
@@ -268,14 +381,128 @@ pub enum Ending {
     Lost,
 }
 
-/// Which way the sound goes.
-enum Way {
-    Quic(quinn::Connection),
-    /// The desktop's own connection.
-    Connection,
+/// What the engine wants of the desktop's camera, and what it has of it.
+#[derive(Default)]
+struct Camera {
+    want: Want,
+    /// Whether the desktop said it heard.
+    answered: bool,
+    /// The engine waits for the desktop's word.
+    waiting: Option<Answer>,
+    /// The call has video, both ends agreed.
+    up: bool,
+    /// The camera whose pictures the engine is given.
+    source: Option<u32>,
+    /// Pictures are let go up to the next keyframe.
+    broken: bool,
+    /// Pictures the engine was too far behind to take.
+    behind: u64,
+    /// When the desktop, and the peer, was last asked for a keyframe.
+    wanted: Option<Instant>,
+    asked: Option<Instant>,
 }
 
-/// Carries one call's sound until the call or the desktop is done.
+impl Camera {
+    /// The engine wants something else. An answer still waited for has no
+    /// one to hear it any more.
+    fn wants(&mut self, video: bool, camera: bool, waiting: Option<Answer>) {
+        self.want = Want {
+            id: self.want.id + 1,
+            video,
+            camera,
+        };
+        self.answered = false;
+        self.waiting = waiting;
+    }
+
+    /// Says what is wanted to a desktop that has not said it heard.
+    fn say(&self, hop: &mut Hop) {
+        if self.want.id > 0 && !self.answered {
+            hop.tell(&Control::Want(self.want));
+        }
+    }
+
+    /// The desktop's word on what it was asked.
+    fn has(&mut self, have: Have, end: &DesktopEnd, hop: &mut Hop) {
+        if have.id != self.want.id {
+            return;
+        }
+        self.answered = true;
+        let Some(answer) = self.waiting.take() else {
+            if !have.camera {
+                end.camera_stopped();
+            }
+            return;
+        };
+        let camera = have.camera;
+        let heard = match have.refused {
+            Some(reason) => {
+                answer.refused(reason);
+                false
+            }
+            None => {
+                if camera {
+                    end.new_camera();
+                }
+                answer.opened(camera)
+            }
+        };
+        if !heard {
+            // The engine goes on as it was before it asked: with the peer's
+            // pictures if it had them.
+            self.wants(self.up, false, None);
+            self.say(hop);
+            return;
+        }
+        self.up = true;
+    }
+
+    /// Hands the engine a picture of the desktop's camera.
+    fn picture(&mut self, unit: Unit, end: &DesktopEnd, hop: &mut Hop) {
+        if !self.want.camera || self.waiting.is_some() {
+            return;
+        }
+        if self.source != Some(unit.source) {
+            // Another camera, or the first: what the one before left in the
+            // engine's queue goes.
+            self.source = Some(unit.source);
+            self.broken = true;
+            end.new_camera();
+        }
+        if self.broken && !unit.keyframe {
+            // Its keyframe came before the engine took any, or was let go.
+            let now = Instant::now();
+            if self.wanted.is_none_or(|at| now >= at + ASK_EVERY) {
+                self.wanted = Some(now);
+                hop.tell(&Control::Keyframe { behind: false });
+            }
+            return;
+        }
+        // Its way here is half a round trip more.
+        let way = hop.round_trip().unwrap_or_default() / 2;
+        let captured = Instant::now()
+            .checked_sub(Duration::from_millis(u64::from(unit.age_ms)) + way)
+            .unwrap_or_else(Instant::now);
+        self.broken = false;
+        if end.camera(frames::camera_frame(unit.data, unit.timestamp, captured)) == Fed::Behind {
+            self.behind += 1;
+            self.broken = true;
+            self.wanted = Some(Instant::now());
+            hop.tell(&Control::Keyframe { behind: true });
+        }
+    }
+
+    /// Asks the peer for a keyframe, unless that was only just done.
+    fn ask_peer(&mut self, end: &DesktopEnd) {
+        let now = Instant::now();
+        if self.asked.is_none_or(|at| now >= at + ASK_EVERY) {
+            self.asked = Some(now);
+            end.picture(VideoTick::Lost);
+        }
+    }
+}
+
+/// Carries one call's media until the call or the desktop is done.
 pub async fn carry(
     end: DesktopEnd,
     mut place: Reservation,
@@ -286,38 +513,16 @@ pub async fn carry(
         log::warn!("Opus did not start; a call has no sound");
         return Ending::Lost;
     };
-    let began = Instant::now();
-    let mut way: Option<Way> = None;
+    let mut hop = Hop::new(queue, place.stream);
+    let mut camera = Camera::default();
     let mut opening = None;
-    let mut heard = began;
-    let mut said = began;
+    let mut came = false;
     let mut slices: Vec<i16> = Vec::with_capacity(2 * SAMPLES);
     let mut standing = Standing::default();
     let mut keep = tokio::time::interval(KEEP);
     keep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let send = |way: &Option<Way>, packet: &Packet| match way {
-        Some(Way::Quic(connection)) => {
-            quic::send(connection, packet);
-        }
-        Some(Way::Connection) => {
-            queue.push(MediaPacket {
-                stream: place.stream,
-                packet: packet.encode(),
-            });
-        }
-        None => {}
-    };
+    let mut logged = Instant::now();
     let ending = loop {
-        let connection = match &way {
-            Some(Way::Quic(connection)) => Some(connection.clone()),
-            _ => None,
-        };
-        let from_quic = async {
-            match &connection {
-                Some(connection) => quic::receive(connection).await,
-                None => std::future::pending().await,
-            }
-        };
         let due = uplink.due();
         let frame_due = async {
             match due {
@@ -325,13 +530,16 @@ pub async fn carry(
                 None => std::future::pending().await,
             }
         };
-        let packet = tokio::select! {
+        let heard = tokio::select! {
             request = end.request() => {
                 match request {
                     None => break Ending::Over,
+                    // Until the desktop's sound is here.
                     Some(DeviceRequest::Open { video: false, answer }) => {
-                        // Until the desktop's sound is here.
-                        if way.is_some() {
+                        // A desktop that opened its camera lets it go.
+                        camera.wants(false, false, None);
+                        camera.say(&mut hop);
+                        if hop.is_up() {
                             answer.opened(false);
                         } else {
                             opening = Some(answer);
@@ -341,8 +549,22 @@ pub async fn carry(
                         DeviceRequest::Open { answer, .. }
                         | DeviceRequest::StartVideo(answer)
                         | DeviceRequest::ResumeCamera(answer),
-                    ) => answer.refused("video on a server account is the phone's for now".into()),
-                    Some(_) => {}
+                    ) => {
+                        camera.wants(true, true, Some(answer));
+                        camera.say(&mut hop);
+                    }
+                    Some(DeviceRequest::PauseCamera) => {
+                        camera.wants(camera.want.video, false, None);
+                        camera.say(&mut hop);
+                    }
+                    Some(DeviceRequest::StopVideo) => {
+                        camera.wants(false, false, None);
+                        camera.up = false;
+                        camera.say(&mut hop);
+                    }
+                    Some(DeviceRequest::Signal(signal)) => {
+                        hop.tell(&Control::Signal(bounded(signal)));
+                    }
                 }
                 continue;
             }
@@ -353,40 +575,64 @@ pub async fn carry(
                 slices.extend(slice);
                 let whole = slices.len() / SAMPLES * SAMPLES;
                 for samples in slices.as_chunks::<SAMPLES>().0 {
-                    if let Some(sound) = voice.packet(samples, since(began)) {
-                        send(&way, &Packet::Sound(sound));
-                        said = Instant::now();
+                    if let Some(sound) = voice.packet(samples, hop.clock()) {
+                        hop.sound(sound);
                     }
                 }
                 slices.drain(..whole);
                 continue;
             }
+            frame = end.peer_video() => {
+                let Some(frame) = frame else {
+                    break Ending::Over;
+                };
+                if camera.want.video {
+                    let went = hop.picture(Picture {
+                        source: 0,
+                        timestamp: frame.timestamp,
+                        age: Duration::ZERO,
+                        keyframe: frame.keyframe,
+                        orientation: frame.orientation,
+                        sender: frame.sender.as_ref().map(frames::sender_text),
+                        data: frame.data,
+                    });
+                    if !went {
+                        camera.ask_peer(&end);
+                    }
+                }
+                continue;
+            }
             arrival = place.arrivals.recv() => match arrival {
                 None => break Ending::Lost,
-                Some(Arrival::Quic(connection)) => {
-                    log::info!("a call's sound goes over QUIC");
-                    way = Some(Way::Quic(connection));
-                    None
+                Some(Arrival::Quic(link)) => {
+                    log::info!("a call's media goes over QUIC");
+                    hop.use_quic(link);
+                    camera.say(&mut hop);
+                    Heard::Nothing
                 }
                 Some(Arrival::Packet(bytes)) => {
-                    if !matches!(way, Some(Way::Connection)) {
-                        log::info!("a call's sound goes over the desktop's connection");
-                        place.desk.withdraw(place.connection, place.stream);
-                        if let Some(Way::Quic(connection)) = way.replace(Way::Connection) {
-                            connection.close(quic::MOVED, &[]);
-                        }
+                    if hop.is_quic() || !hop.is_up() {
+                        log::info!("a call's media goes over the desktop's connection");
+                        place.desk.withdraw(place.stream);
+                        hop.use_connection();
+                        camera.say(&mut hop);
                     }
-                    Packet::decode(&bytes)
+                    hop.carried(&bytes)
                 }
-            },
-            packet = from_quic => match packet {
-                Some(packet) => Some(packet),
-                None => {
-                    // The desktop may still come back on its connection.
-                    log::info!("a call's QUIC connection was lost");
-                    way = None;
+                Some(Arrival::Rejoined(queue)) => {
+                    log::info!("a call's desktop is back");
+                    hop.reconnected(queue);
                     continue;
                 }
+            },
+            heard = hop.next() => match heard {
+                Heard::Gone => {
+                    // The desktop may still come back on its connection.
+                    log::info!("a call's QUIC connection was lost");
+                    place.flows(None);
+                    continue;
+                }
+                heard => heard,
             },
             () = frame_due => {
                 if let Some(frame) = uplink.flush(Instant::now()) {
@@ -395,47 +641,87 @@ pub async fn carry(
                 continue;
             }
             _ = keep.tick() => {
-                if opening.is_none() && heard.elapsed() >= patience {
+                // Until it comes the engine itself waits, only so long.
+                let asked = opening.is_some() || camera.waiting.is_some();
+                if (came || !asked) && hop.silent() >= patience {
                     break Ending::Lost;
                 }
-                if said.elapsed() >= KEEP {
-                    send(&way, &Packet::Keep);
+                if hop.is_quic() && hop.silent() >= QUIC_SILENT {
+                    // The desktop may hear this end and not know it is not
+                    // heard: a packet on its connection says so.
+                    log::info!("nothing arrives over a call's QUIC; its media moves");
+                    place.desk.withdraw(place.stream);
+                    hop.use_connection();
+                }
+                hop.tick();
+                camera.say(&mut hop);
+                if hop.take_dropped() > 0 {
+                    camera.ask_peer(&end);
+                }
+                if logged.elapsed() >= LOG_EVERY {
+                    logged = Instant::now();
+                    log::info!("[CALL] {}", describe(&hop, &uplink, &standing, &camera));
                 }
                 continue;
             }
         };
-        heard = Instant::now();
+        came = true;
+        place.flows(hop.is_quic().then(|| hop.silent()));
         if let Some(answer) = opening.take() {
             answer.opened(false);
         }
-        match packet {
-            Some(Packet::Sound(sound)) => hear(&mut uplink, &mut standing, &end, sound),
-            Some(Packet::End) => break Ending::Lost,
-            Some(Packet::Keep) | None => {}
+        match heard {
+            Heard::Sound(sound) => hear(&mut uplink, &mut standing, &end, sound),
+            Heard::Pictures(units) => {
+                for unit in units {
+                    camera.picture(unit, &end, &mut hop);
+                }
+            }
+            Heard::Message(message) => match *message {
+                Message(Control::Have(have)) => camera.has(have, &end, &mut hop),
+                Message(Control::Seen(None)) => end.picture(VideoTick::Seen(None)),
+                Message(Control::Seen(Some(sender))) => {
+                    if sender.len() <= MAX_SENDER
+                        && let Ok(sender) = sender.parse()
+                    {
+                        end.picture(VideoTick::Seen(Some(sender)));
+                    }
+                }
+                Message(Control::Undecodable | Control::Keyframe { .. }) => camera.ask_peer(&end),
+                // Not the desktop's to say.
+                Message(Control::Want(_) | Control::Signal(_)) => {}
+            },
+            Heard::End => break Ending::Lost,
+            Heard::Nothing | Heard::Gone => {}
         }
     };
-    send(&way, &Packet::End);
-    if let Some(Way::Quic(connection)) = &way {
-        connection.close(quic::OVER, &[]);
-    }
+    let numbers = describe(&hop, &uplink, &standing, &camera);
+    hop.end();
     log::info!(
-        "a call's sound ended after {} s: {:?}, {} frames let go",
-        began.elapsed().as_secs(),
-        uplink.counts(),
-        standing.shed
+        "[CALL] a call's media ended after {} s: {numbers}",
+        hop.age().as_secs()
     );
     ending
+}
+
+/// A call's numbers for the log.
+fn describe(hop: &Hop, uplink: &Uplink, standing: &Standing, camera: &Camera) -> String {
+    let said = uplink.counts();
+    format!(
+        "hop end=server {} microphone_concealed={} microphone_late={} microphone_shed={} \
+         engine_video_behind={}",
+        hop.describe(),
+        said.concealed,
+        said.dropped,
+        standing.shed,
+        camera.behind
+    )
 }
 
 fn hear(uplink: &mut Uplink, standing: &mut Standing, end: &DesktopEnd, sound: Sound) {
     for frame in uplink.push(sound, Instant::now()) {
         standing.feed(end, frame);
     }
-}
-
-/// Milliseconds since `began`, as packets carry.
-fn since(began: Instant) -> u32 {
-    began.elapsed().as_millis() as u32
 }
 
 /// Keeps a burst from leaving a delay in the engine's queue: it takes 60 ms

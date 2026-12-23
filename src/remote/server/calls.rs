@@ -16,8 +16,12 @@
 //!   over, is refused ([`RequestFailure::CallNotYours`]) and never reaches
 //!   the worker. Muting and the camera need a call that is one's own.
 //! - When the connection a call belongs to goes away, the call is hung up,
-//!   placed or not, and the worker files it. Nobody takes it over. A call
-//!   that only rings stays ringing: it may still be answered elsewhere.
+//!   placed or not, and the worker files it. One whose media still comes
+//!   over QUIC is kept for a few seconds
+//!   ([`GRACE`](crate::remote::media::GRACE)), in which the same device can
+//!   go on with it on another connection ([`Calls::rejoin`]). Nobody else
+//!   takes it over. A call that only rings stays ringing: it may still be
+//!   answered elsewhere.
 //!
 //! Numbers: a call's generation counts calls in one process, so two
 //! desktops' numbers, and the server's, are the same small integers for
@@ -257,11 +261,12 @@ impl Calls {
     }
 
     /// `connection` is gone: what it placed is given up and the call it was
-    /// on is hung up. Returns what the worker is told.
-    pub fn forget(&mut self, connection: ConnectionId) -> Vec<Command> {
+    /// on is hung up, except those in `kept`, which wait for their device.
+    /// Returns what the worker is told.
+    pub fn forget(&mut self, connection: ConnectionId, kept: &[u64]) -> Vec<Command> {
         let mut commands = Vec::new();
         self.placing.retain(|number, placing| {
-            if placing.owner.connection != connection {
+            if placing.owner.connection != connection || kept.contains(number) {
                 return true;
             }
             placing.cancel.store(true, Ordering::SeqCst);
@@ -269,6 +274,7 @@ impl Calls {
             false
         });
         if let Some(current) = &self.current
+            && !kept.contains(&current.number)
             && current
                 .owner
                 .is_some_and(|owner| owner.connection == connection)
@@ -276,6 +282,35 @@ impl Calls {
             commands.push(granted(current.number, CallRequest::Hangup).command);
         }
         commands
+    }
+
+    /// The device of the call `number` goes on with it on `to`, after it was
+    /// on `from`. `false` if there is no such call.
+    pub fn rejoin(&mut self, number: u64, from: ConnectionId, to: ConnectionId) -> bool {
+        let owner = match self.placing.get_mut(&number) {
+            Some(placing) => Some(&mut placing.owner),
+            None => self
+                .current
+                .as_mut()
+                .filter(|current| current.number == number)
+                .and_then(|current| current.owner.as_mut()),
+        };
+        match owner.filter(|owner| owner.connection == from) {
+            Some(owner) => {
+                owner.connection = to;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Where the call `number` is, as its connection is to hear it.
+    pub fn state(&self, number: u64) -> Option<CallState> {
+        let current = self
+            .current
+            .as_ref()
+            .filter(|current| current.number == number)?;
+        Some(address(&current.state, number, current.owner).1)
     }
 
     /// The connection the call `number` belongs to, which its media goes to.
@@ -328,6 +363,8 @@ mod tests {
 
     const A: ConnectionId = ConnectionId(1);
     const B: ConnectionId = ConnectionId(2);
+    const C: ConnectionId = ConnectionId(3);
+    const D: ConnectionId = ConnectionId(4);
 
     fn state(number: u64, direction: CallDirection, phase: CallPhase) -> CallState {
         CallState {
@@ -455,12 +492,15 @@ mod tests {
     fn a_call_goes_with_its_desktop() {
         let mut calls = Calls::default();
         calls.update(incoming(5, CallPhase::Incoming));
-        assert!(calls.forget(A).is_empty(), "a ringing call is nobody's");
+        assert!(
+            calls.forget(A, &[]).is_empty(),
+            "a ringing call is nobody's"
+        );
         calls
             .request(B, Some(CallName::Server(5)), CallRequest::Answer)
             .unwrap();
-        assert!(calls.forget(A).is_empty());
-        let commands = calls.forget(B);
+        assert!(calls.forget(A, &[]).is_empty());
+        let commands = calls.forget(B, &[]);
         assert_eq!(commands.len(), 1);
         assert_eq!(told(&commands[0]), (5, CallRequest::Hangup));
         // Until the worker is done with it, it is still nobody else's.
@@ -474,11 +514,40 @@ mod tests {
         // One not placed yet is given up, and its end is nobody's news.
         let cancel = Arc::new(AtomicBool::new(false));
         let number = calls.place(A, 9, cancel.clone());
-        let commands = calls.forget(A);
+        let commands = calls.forget(A, &[]);
         assert_eq!(told(&commands[0]), (number, CallRequest::Hangup));
         assert!(cancel.load(Ordering::SeqCst));
         assert!(calls.update(outgoing(number, CallPhase::Failed)).is_none());
         assert!(calls.update(outgoing(number, CallPhase::Dialing)).is_none());
+    }
+
+    #[test]
+    fn a_call_that_is_kept_goes_on_with_its_own_connection_only() {
+        let mut calls = Calls::default();
+        let number = calls.place(A, 1, Arc::default());
+        assert!(calls.forget(A, &[number]).is_empty(), "kept while placed");
+        assert!(!calls.rejoin(number, B, B), "it was never B's");
+        assert!(calls.rejoin(number, A, C));
+        assert!(calls.state(number).is_none(), "nothing said of it yet");
+        calls.update(outgoing(number, CallPhase::Active));
+        assert_eq!(calls.owner(number), Some(C));
+
+        assert!(calls.forget(C, &[number]).is_empty());
+        let name = Some(CallName::Desktop(1));
+        for connection in [B, D] {
+            assert!(
+                calls
+                    .request(connection, name, CallRequest::Hangup)
+                    .is_err()
+            );
+        }
+        assert!(calls.rejoin(number, C, D));
+        assert_eq!(calls.state(number).unwrap().call, CallName::Desktop(1));
+        let hung_up = calls.request(D, name, CallRequest::Hangup).unwrap();
+        assert_eq!(told(&hung_up.command), (number, CallRequest::Hangup));
+        assert_eq!(calls.forget(D, &[]).len(), 1);
+        calls.update(outgoing(number, CallPhase::Ended));
+        assert!(!calls.rejoin(number, D, A), "over");
     }
 
     #[test]

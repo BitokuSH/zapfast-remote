@@ -74,8 +74,8 @@ impl App {
         !self.backend.is_remote() || crate::calls::remote_calls_enabled()
     }
 
-    /// Whether those calls may have video: on a server account not yet
-    /// (`calls::REMOTE_VIDEO_CALLS_ENABLED`).
+    /// Whether those calls may have video: on a server account while
+    /// `calls::REMOTE_VIDEO_CALLS_ENABLED` is on.
     pub fn video_calls_here(&self) -> bool {
         !self.backend.is_remote() || self.calls_here() && crate::calls::remote_video_calls_enabled()
     }

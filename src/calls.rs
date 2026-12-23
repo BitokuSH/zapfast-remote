@@ -1684,11 +1684,11 @@ thread_local! {
 /// [`remote_calls_enabled`].
 pub const REMOTE_VOICE_CALLS_ENABLED: bool = true;
 
-/// Whether those calls may have video too. Off until video has a way to the desktop (Phase 6 step
-/// 6.4): an offer of a video call rings on the phone only, since answering it with sound alone
-/// would show the caller a call without the picture they asked for, and the window offers no
-/// camera on a server account. Read it through [`remote_video_calls_enabled`].
-pub const REMOTE_VIDEO_CALLS_ENABLED: bool = false;
+/// Whether those calls may have video too: the desktop's camera and its pictures of the peer. Off,
+/// an offer of a video call rings on the phone only, since answering it with sound alone would show
+/// the caller a call without the picture they asked for, and the window offers no camera on a
+/// server account. Read it through [`remote_video_calls_enabled`].
+pub const REMOTE_VIDEO_CALLS_ENABLED: bool = true;
 
 #[cfg(test)]
 thread_local! {

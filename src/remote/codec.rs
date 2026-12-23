@@ -42,7 +42,7 @@ const BLOB_OVERHEAD: usize = 256;
 pub const MAX_BLOB_MESSAGE: usize = BLOB_CHUNK + BLOB_OVERHEAD;
 
 /// The largest encoded media message, tag included.
-pub const MAX_MEDIA_MESSAGE: usize = 1 + 4 + super::media::packet::MAX_PACKET;
+pub const MAX_MEDIA_MESSAGE: usize = 1 + 4 + super::media::packet::MAX_CARRIED;
 
 /// How deeply nested a value may be; the model's rows are shallow.
 const MAX_DEPTH: usize = 64;
@@ -337,6 +337,22 @@ pub fn chunks(stream: u64, data: &[u8]) -> impl Iterator<Item = BlobChunk> + '_ 
             total: Some(total),
             extension: None,
             bytes: data[start..end].to_vec(),
+        }
+    })
+}
+
+/// `chunk` as smaller ones of at most `size` bytes, in order.
+pub fn split(chunk: BlobChunk, size: usize) -> impl Iterator<Item = BlobChunk> {
+    let count = chunk.bytes.len().div_ceil(size).max(1);
+    (0..count).map(move |index| {
+        let start = index * size;
+        let end = (start + size).min(chunk.bytes.len());
+        BlobChunk {
+            stream: chunk.stream,
+            offset: chunk.offset + start as u64,
+            total: chunk.total,
+            extension: chunk.extension.clone().filter(|_| index == 0),
+            bytes: chunk.bytes[start..end].to_vec(),
         }
     })
 }

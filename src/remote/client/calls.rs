@@ -11,7 +11,8 @@
 //!
 //! When the connection goes away the server hangs up a call of ours, and
 //! this desktop can hear nothing more of any: the call the window shows ends
-//! here ([`Calls::lost`]). One that still rings on the server comes back
+//! here ([`Calls::lost`]), unless its media still comes and it is asked back
+//! on the next connection. One that still rings on the server comes back
 //! with the next connection's state, as a call of its own.
 
 use std::collections::{BTreeMap, HashMap};
@@ -138,10 +139,11 @@ impl Calls {
         true
     }
 
-    /// The server's name for the call the window shows.
-    pub(super) fn shown(&self, account: &RemoteAccountId) -> Option<CallName> {
-        let (name, _) = self.accounts.get(account)?.shown.as_ref()?;
-        Some(*name)
+    /// The server's name for the call the window shows, and whether that has
+    /// video.
+    pub(super) fn shown(&self, account: &RemoteAccountId) -> Option<(CallName, bool)> {
+        let (name, state) = self.accounts.get(account)?.shown.as_ref()?;
+        Some((*name, state.video))
     }
 
     /// Ends the call the window shows here, since the server cannot be heard
@@ -208,12 +210,29 @@ impl Calls {
         calls.shown.take().map(|(_, state)| cut_off(state))
     }
 
-    /// The connection is gone: the calls the window shows, ended.
-    pub(super) fn lost(&mut self) -> Vec<(RemoteAccountId, CallState)> {
-        self.accounts
+    /// The person hung up a call while the server cannot be told: its end,
+    /// for the window.
+    pub(super) fn hung_up(&mut self, account: &RemoteAccountId) -> Option<CallState> {
+        let mut state = self.cut(account)?;
+        state.phase = CallPhase::Ended;
+        state.outcome = None;
+        Some(state)
+    }
+
+    /// The connection is gone: the calls the window shows, ended, except
+    /// that of the account `kept`.
+    pub(super) fn lost(
+        &mut self,
+        kept: Option<&RemoteAccountId>,
+    ) -> Vec<(RemoteAccountId, CallState)> {
+        let kept = kept.and_then(|account| self.accounts.remove_entry(account));
+        let lost = self
+            .accounts
             .drain()
             .filter_map(|(account, calls)| calls.shown.map(|(_, state)| (account, cut_off(state))))
-            .collect()
+            .collect();
+        self.accounts.extend(kept);
+        lost
     }
 
     pub(super) fn forget(&mut self, account: &RemoteAccountId) {
@@ -307,10 +326,10 @@ mod tests {
         calls.heard(&one, &mut dialing, false);
         assert_eq!(number(&dialing), 41, "its own number");
         assert!(calls.refused(&one, RequestId(8)).is_none(), "it was placed");
-        let lost = calls.lost();
+        let lost = calls.lost(None);
         assert_eq!(lost.len(), 1);
         assert_eq!(number(&lost[0].1), 41);
         assert_eq!(lost[0].1.outcome, Some(CallOutcome::ConnectionLost));
-        assert!(calls.lost().is_empty());
+        assert!(calls.lost(None).is_empty());
     }
 }

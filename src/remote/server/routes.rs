@@ -358,7 +358,7 @@ impl Routes {
                 _ => {}
             },
             // The hub answers these itself, by request id.
-            RequestBody::Blob(_) | RequestBody::Replica(_) => {}
+            RequestBody::Blob(_) | RequestBody::Replica(_) | RequestBody::Rejoin(_) => {}
         }
         if keys.is_empty() {
             return;
@@ -432,6 +432,7 @@ impl Routes {
             ReplyBody::Accounts { .. }
             | ReplyBody::AccountAdded { .. }
             | ReplyBody::Cancelled
+            | ReplyBody::Rejoined
             | ReplyBody::Failed(_)
             | ReplyBody::UploadReady { .. }
             | ReplyBody::Uploaded { .. }

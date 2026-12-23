@@ -103,6 +103,9 @@ wire_enum! {
         },
         /// The request was cancelled before it finished.
         Cancelled,
+        /// The call goes on on this connection; answers a
+        /// [`Rejoin`](super::Rejoin).
+        Rejoined,
         /// The request was not run.
         Failed(RequestFailure),
         /// Answers an upload: the id its chunks and the actions name.

@@ -298,6 +298,19 @@ pub enum RequestBody {
     /// About the client's replica of the account (ADR-007), which the hub
     /// answers itself.
     Replica(ReplicaRequest),
+    /// About a call whose connection was lost, which the hub answers itself.
+    Rejoin(Rejoin),
+}
+
+/// The desktop lost its connection under a call whose media went on over
+/// QUIC, and asks for the call back on this one. Only the device the call
+/// belongs to gets it, and only for a short while. Answered
+/// [`ReplyBody::Rejoined`], or [`RequestFailure::CallNotYours`] when it is
+/// over or another's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rejoin {
+    /// The call's media, as [`CallMedia::stream`] numbered it.
+    pub stream: u32,
 }
 
 /// A request about a file rather than an account's state (ADR-008). The hub
@@ -363,8 +376,8 @@ pub struct Notice {
     pub body: Broadcast,
 }
 
-/// A call the connection answered or placed wants its sound: the server's
-/// engine is ready for the desktop's microphone and speaker. The desktop
+/// A call the connection answered or placed wants its media: the server's
+/// engine is ready for the desktop's devices. The desktop
 /// connects over QUIC to the UDP port with the number it reached the server
 /// at and shows `token`, or, where that does not work soon, sends its
 /// packets on this connection under `stream` (`media`). Only the connection
@@ -373,9 +386,9 @@ pub struct Notice {
 pub struct CallMedia {
     pub account: RemoteAccountId,
     pub call: CallName,
-    /// Numbers the call's sound on this connection.
+    /// Numbers the call's media, also on a later connection of this device.
     pub stream: u32,
-    /// Lets one QUIC connection of this device bring this call's sound, once
+    /// Lets one QUIC connection of this device bring this call's media, once
     /// and soon.
     pub token: Secret,
     /// Whether the server listens for QUIC at all.

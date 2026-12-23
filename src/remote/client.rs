@@ -71,18 +71,19 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
 use super::classify::{CommandClass, command_class, command_name};
-use super::codec::{Channel, Message};
+use super::codec::{BlobChunk, Channel, Message, split};
 use super::connector::{self, ConnectError};
 use super::convert::{
     ClientFiles, ConvertError, MediaCache, Wiring, event_from_broadcast, event_from_reply,
     request_body,
 };
+use super::media::queue::CHUNK;
 use super::tls::Fingerprint;
 use super::transport::{Transport, TransportError};
 use super::websocket::{HEARTBEAT, IDLE_TIMEOUT};
 use super::wire::{
     AccountSummary, Action, BlobRef, Broadcast, CallName, CallState, Cancel, DeviceAuth, DeviceId,
-    Frame, Hello, Notice, Ping, Pong, Refusal, RemoteAccountId, Reply, ReplyBody, Request,
+    Frame, Hello, Notice, Ping, Pong, Refusal, Rejoin, RemoteAccountId, Reply, ReplyBody, Request,
     RequestBody, RequestFailure, RequestId, Secret, Side, Unrequested, UploadId,
 };
 use crate::backend::{Command, Event, Waker};
@@ -102,6 +103,7 @@ pub mod servers;
 #[cfg(all(test, feature = "server"))]
 mod tests;
 mod upload;
+mod video;
 mod voice;
 
 use fetch::{Effect, Fetches, Parked};
@@ -500,6 +502,7 @@ impl RemoteLink {
             calls: calls::Calls::default(),
             voice,
             voice_told,
+            chunks: VecDeque::new(),
             next_request: 1,
             next_ping: 1,
             dialer: std::marker::PhantomData,
@@ -915,10 +918,35 @@ struct Connection<D: Dial> {
     /// The devices and the sound of the call this computer is in.
     voice: voice::Voice,
     voice_told: mpsc::UnboundedReceiver<voice::Told>,
+    /// Chunks of files waiting for room beside a call's sound.
+    chunks: VecDeque<BlobChunk>,
     next_request: u64,
     next_ping: u64,
     /// The dialer's link type, which `serve` takes.
     dialer: std::marker::PhantomData<fn() -> D>,
+}
+
+/// What a call has to say beside what the server says.
+enum Aside {
+    Told(voice::Told),
+    Picture(u64, crate::calls::VideoTick),
+    /// Nobody took the call back in time.
+    GiveUp,
+}
+
+/// The next of it. Dropping the future loses nothing.
+async fn aside(told: &mut mpsc::UnboundedReceiver<voice::Told>, voice: &voice::Voice) -> Aside {
+    let given_up = async {
+        match voice.gives_up() {
+            Some(at) => tokio::time::sleep_until(at.into()).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        Some(told) = told.recv() => Aside::Told(told),
+        Ok((session, tick)) = voice.pictures.recv() => Aside::Picture(session, tick),
+        () = given_up => Aside::GiveUp,
+    }
 }
 
 impl<D: Dial> Connection<D> {
@@ -959,7 +987,7 @@ impl<D: Dial> Connection<D> {
                             }
                         }
                         Some((tag, done)) = self.replica_done.recv() => self.replica_offline(tag, done),
-                        Some(told) = self.voice_told.recv() => self.voice_offline(told),
+                        aside = aside(&mut self.voice_told, &self.voice) => self.aside(aside),
                     }
                 }
             };
@@ -993,6 +1021,7 @@ impl<D: Dial> Connection<D> {
                     After::Stop(stop) => {
                         log::warn!("the server refused this device for good: {stop:?}");
                         self.set_state(ServerState::Stopped(stop));
+                        self.give_up_call(None);
                         self.stopped().await;
                         return;
                     }
@@ -1022,7 +1051,7 @@ impl<D: Dial> Connection<D> {
                         }
                     }
                     Some((tag, done)) = self.replica_done.recv() => self.replica_offline(tag, done),
-                    Some(told) = self.voice_told.recv() => self.voice_offline(told),
+                    aside = aside(&mut self.voice_told, &self.voice) => self.aside(aside),
                 }
             }
         }
@@ -1087,7 +1116,7 @@ impl<D: Dial> Connection<D> {
                     }
                 }
                 Some((tag, done)) = self.replica_done.recv() => self.replica_offline(tag, done),
-                Some(told) = self.voice_told.recv() => self.voice_offline(told),
+                aside = aside(&mut self.voice_told, &self.voice) => self.aside(aside),
             }
         }
     }
@@ -1213,6 +1242,15 @@ impl<D: Dial> Connection<D> {
             return;
         };
         let name = command_name(&command);
+        // A call that goes on without a connection is ended by its media's
+        // end, which the server hears.
+        if matches!(command, Command::HangupCall) && self.voice.holds() == Some(account) {
+            self.voice.give_up(None);
+            if let Some(state) = self.calls.hung_up(account) {
+                self.tell_call(account, state);
+            }
+            return;
+        }
         match while_offline(&command) {
             Offline::Remember => match command {
                 Command::SetOnline(online) => {
@@ -1300,12 +1338,68 @@ impl<D: Dial> Connection<D> {
         }
     }
 
-    /// What a call's devices or its sound have to say with no connection:
-    /// only the pickers are served.
+    /// What a call has to say with no connection: the pickers are served,
+    /// and one whose media goes on is shown until it is lost too or nobody
+    /// took it back in time.
+    fn aside(&mut self, aside: Aside) {
+        match aside {
+            Aside::Told(told) => self.voice_offline(told),
+            Aside::Picture(session, tick) => self.picture(session, tick),
+            Aside::GiveUp => self.give_up_call(None),
+        }
+    }
+
     fn voice_offline(&mut self, told: voice::Told) {
-        if let voice::Told::Listed { account, list } = told {
-            self.voice.listed(list);
-            self.list_devices(&account);
+        match told {
+            voice::Told::Listed { account, list } => {
+                self.voice.listed(list);
+                self.list_devices(&account);
+            }
+            voice::Told::NoUdp { server } => self.voice.without_udp(server),
+            voice::Told::Tile {
+                session,
+                sender,
+                id,
+            } => self.voice.tile(session, sender, id),
+            voice::Told::Over { session } => {
+                if self.voice.holds().is_some()
+                    && let Some(account) = self.voice.ended(session)
+                {
+                    self.cut_call(&account);
+                }
+            }
+            voice::Told::Lost { session } => {
+                if let Some(account) = self.voice.ended(session) {
+                    self.cut_call(&account);
+                }
+            }
+            // Its command went with the connection.
+            voice::Told::Ready { .. } => {}
+        }
+    }
+
+    /// Hands the window a picture of a call.
+    fn picture(&mut self, session: u64, tick: crate::calls::VideoTick) {
+        if let Some((account, event)) = self.voice.picture(session, tick)
+            && let Some(sink) = self.accounts.get(&account)
+        {
+            sink.emit(event);
+        }
+    }
+
+    /// The call that went on without a connection is over, with `id` only
+    /// if that asked for it back.
+    fn give_up_call(&mut self, id: Option<RequestId>) {
+        if let Some(account) = self.voice.give_up(id) {
+            log::info!("a call ended: it was not taken back in time");
+            self.cut_call(&account);
+        }
+    }
+
+    /// Ends the call the window shows on `account`.
+    fn cut_call(&mut self, account: &RemoteAccountId) {
+        if let Some(state) = self.calls.cut(account) {
+            self.tell_call(account, state);
         }
     }
 
@@ -1363,9 +1457,7 @@ impl<D: Dial> Connection<D> {
                 let hang_up = Command::HangupCall;
                 self.convert_and_send(link, account.clone(), hang_up, HashMap::new())
                     .await?;
-                if let Some(state) = self.calls.cut(&account) {
-                    self.tell_call(&account, state);
-                }
+                self.cut_call(&account);
                 Ok(())
             }
             told => {
@@ -1412,13 +1504,18 @@ impl<D: Dial> Connection<D> {
         for (_, (answer, _)) in self.answers.drain() {
             answer(Err(RequestError::NotConnected));
         }
+        self.chunks.clear();
+        // A call that still waited for its devices is not asked for.
+        let waited = self.voice.lost();
+        if matches!(ended, Ended::Closed) {
+            self.voice.give_up(None);
+        }
         // The server hangs up a call of this desktop's, and nothing more is
-        // heard of any.
-        for (account, state) in self.calls.lost() {
+        // heard of any, except one whose media goes on.
+        for (account, state) in self.calls.lost(self.voice.holds()) {
             self.tell_call(&account, state);
         }
-        // Nor is one asked for that still waited for its devices.
-        if let Some((account, command)) = self.voice.lost()
+        if let Some((account, command)) = waited
             && let Some(state) = voice::not_placed(&command)
         {
             self.tell_call(&account, state);
@@ -1426,7 +1523,30 @@ impl<D: Dial> Connection<D> {
         ended
     }
 
+    /// Asks for the call back that went on without a connection, before the
+    /// server is asked for its state, which then has it.
+    async fn rejoin(&mut self, link: &mut D::Link) -> Result<(), TransportError> {
+        let id = RequestId(self.next_request);
+        let Some((account, stream)) = self.voice.back(id) else {
+            return Ok(());
+        };
+        self.next_request += 1;
+        self.requests.insert(id, account.clone());
+        send_frame(
+            link,
+            Frame::Request(Request {
+                id,
+                account: Some(account),
+                body: RequestBody::Rejoin(Rejoin { stream }),
+            }),
+        )
+        .await
+    }
+
     async fn serving(&mut self, link: &mut D::Link) -> Ended {
+        if self.rejoin(link).await.is_err() {
+            return Ended::Lost;
+        }
         let replay: Vec<RemoteAccountId> = self
             .online
             .iter()
@@ -1543,11 +1663,22 @@ impl<D: Dial> Connection<D> {
                         return Ended::Lost;
                     }
                 }
-                Some(told) = self.voice_told.recv() => {
-                    if self.voice_told(link, told).await.is_err() {
-                        return Ended::Lost;
+                () = media.chunk_room(), if !self.chunks.is_empty() => {
+                    if let Some(chunk) = self.chunks.pop_front() {
+                        media.chunk_sent(chunk.bytes.len());
+                        if link.send(Message::Blob(chunk)).await.is_err() {
+                            return Ended::Lost;
+                        }
                     }
                 }
+                aside = aside(&mut self.voice_told, &self.voice) => match aside {
+                    Aside::Told(told) => {
+                        if self.voice_told(link, told).await.is_err() {
+                            return Ended::Lost;
+                        }
+                    }
+                    aside => self.aside(aside),
+                },
                 _ = heartbeat.tick() => {
                     if heard.elapsed() >= self.timing.idle {
                         log::info!("the server went silent");
@@ -1559,7 +1690,7 @@ impl<D: Dial> Connection<D> {
                         return Ended::Lost;
                     }
                 }
-                Some(read) = self.reads.recv() => {
+                Some(read) = self.reads.recv(), if self.chunks.is_empty() => {
                     let effects = self.sending.read_done(read, self.locale);
                     self.outbox.extend(effects);
                     if self.flush(link).await.is_err() {
@@ -1650,8 +1781,8 @@ impl<D: Dial> Connection<D> {
             }
         }
         // A call opens this computer's microphone and speaker first.
-        if let Some(call) = voice::call_of(&command, self.calls.shown(&account)) {
-            self.voice.open(account, call, command);
+        if let Some((call, video)) = voice::call_of(&command, self.calls.shown(&account)) {
+            self.voice.open(account, call, video, command);
             return Ok(());
         }
         let paths = upload::files_to_upload(&command, &target.files.media);
@@ -1787,6 +1918,12 @@ impl<D: Dial> Connection<D> {
             while let Some(effect) = self.outbox.pop_front() {
                 match effect {
                     Effect::Frame(frame) => send_frame(link, frame).await?,
+                    // Beside a call they go when there is room.
+                    Effect::Blob(chunk)
+                        if self.voice.queue.is_used() || !self.chunks.is_empty() =>
+                    {
+                        self.chunks.extend(split(chunk, CHUNK));
+                    }
                     Effect::Blob(chunk) => link.send(Message::Blob(chunk)).await?,
                     Effect::Ask(account, command) => {
                         self.convert_and_send(link, account, command, HashMap::new())
@@ -2050,7 +2187,9 @@ impl<D: Dial> Connection<D> {
                 return self.flush(link).await;
             }
             Message::Media(packet) => {
-                self.voice.packet(packet);
+                if !self.voice.queue.heard(&packet) {
+                    self.voice.packet(packet);
+                }
                 return Ok(());
             }
         };
@@ -2135,9 +2274,13 @@ impl<D: Dial> Connection<D> {
             && let Some(id) = id
         {
             self.voice.refused(id);
+            self.give_up_call(Some(id));
             if let Some(state) = self.calls.refused(&account, id) {
                 self.tell_call(&account, state);
             }
+        }
+        if matches!(body, ReplyBody::Rejoined) {
+            self.voice.settled();
         }
         if matches!(body, ReplyBody::StateReplay(_))
             && let Some(catch_up) = self.catching.get_mut(&account)
@@ -2166,6 +2309,7 @@ impl<D: Dial> Connection<D> {
             // Server-wide answers are the link's own; uploads are answered
             // above.
             ReplyBody::Cancelled
+            | ReplyBody::Rejoined
             | ReplyBody::Accounts { .. }
             | ReplyBody::AccountAdded { .. }
             | ReplyBody::UploadReady { .. }

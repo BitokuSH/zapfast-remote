@@ -11,18 +11,20 @@ use std::sync::atomic::{AtomicU32, AtomicU64};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-use super::super::voice::{Ending, Line, carry};
+use super::super::video;
+use super::super::voice::{Ending, Line, Told, carry};
 use super::calls::{asked, call, server, start_call, worker_says};
 use super::*;
 use crate::call_audio::fake;
 use crate::calls::bridge::CallDesk;
-use crate::calls::ports::{AudioPorts, CallMedia, MediaOpen};
-use crate::calls::{CallOutcome, CallPhase, CallRequest, next_generation};
+use crate::calls::ports::{AudioPorts, CallMedia, MediaOpen, Pictures};
+use crate::calls::{CallOutcome, CallPhase, CallRequest, VideoTick, next_generation};
 use crate::model::CallDirection;
-use crate::remote::media::queue::MediaQueue;
+use crate::remote::codec::{BLOB_CHUNK, chunks, split};
+use crate::remote::media::queue::{CHUNK, MediaQueue};
 use crate::remote::media::voice::SAMPLES;
 use crate::remote::media::{LOST_AFTER, quic};
-use crate::remote::wire::CallMedia as Sound;
+use crate::remote::wire::{BlobRequest, CallMedia as Sound};
 
 /// Samples in a millisecond.
 const MS: usize = 16;
@@ -31,20 +33,28 @@ const FRAME: usize = 3 * SAMPLES;
 
 /// What the network does to a relay's packets.
 #[derive(Default)]
-struct Weather {
+pub(super) struct Weather {
     /// Lost, in thousandths.
-    loss: AtomicU32,
+    pub(super) loss: AtomicU32,
     /// The most a datagram is held up, in milliseconds; each its own time,
     /// so they also overtake each other.
-    jitter: AtomicU32,
+    pub(super) jitter: AtomicU32,
     /// No datagram passes.
-    no_udp: AtomicBool,
+    pub(super) no_udp: AtomicBool,
+    /// None passes to the desktop, or none to the server.
+    pub(super) no_down: AtomicBool,
+    pub(super) no_up: AtomicBool,
+    /// Every connection is cut, and none comes up.
+    pub(super) no_tcp: AtomicBool,
+    /// What a connection carries each way, in bytes a millisecond; nought
+    /// for as much as it will.
+    pub(super) carries: AtomicU32,
     /// Nothing at all passes, for now.
-    stalled: AtomicBool,
+    pub(super) stalled: AtomicBool,
     dice: AtomicU64,
     /// Bytes of datagrams the desktop and the server sent.
-    up: AtomicU64,
-    down: AtomicU64,
+    pub(super) up: AtomicU64,
+    pub(super) down: AtomicU64,
 }
 
 impl Weather {
@@ -62,8 +72,10 @@ impl Weather {
     }
 
     /// How long this datagram takes; `None` for ever.
-    fn datagram(&self) -> Option<Duration> {
+    fn datagram(&self, up: bool) -> Option<Duration> {
+        let blocked = if up { &self.no_up } else { &self.no_down };
         if self.no_udp.load(Ordering::SeqCst)
+            || blocked.load(Ordering::SeqCst)
             || self.stalled.load(Ordering::SeqCst)
             || self.roll(1000) < self.loss.load(Ordering::SeqCst)
         {
@@ -76,13 +88,13 @@ impl Weather {
 
 /// A network between a desktop and the server: the same port over TCP and
 /// UDP, as the server's own.
-struct Relay {
-    address: SocketAddr,
-    weather: Arc<Weather>,
+pub(super) struct Relay {
+    pub(super) address: SocketAddr,
+    pub(super) weather: Arc<Weather>,
 }
 
 impl Relay {
-    async fn to(server: SocketAddr) -> Self {
+    pub(super) async fn to(server: SocketAddr) -> Self {
         let (tcp, udp) = loop {
             let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
             if let Ok(udp) = UdpSocket::bind(tcp.local_addr().unwrap()).await {
@@ -94,7 +106,12 @@ impl Relay {
         let sky = weather.clone();
         tokio::spawn(async move {
             while let Ok((near, _)) = tcp.accept().await {
-                let far = TcpStream::connect(server).await.unwrap();
+                if sky.no_tcp.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let Ok(far) = TcpStream::connect(server).await else {
+                    continue;
+                };
                 near.set_nodelay(true).unwrap();
                 far.set_nodelay(true).unwrap();
                 let (near_in, near_out) = near.into_split();
@@ -115,13 +132,28 @@ async fn pass(
     mut to: tokio::net::tcp::OwnedWriteHalf,
     weather: Arc<Weather>,
 ) {
-    let mut buffer = vec![0; 16 * 1024];
-    while let Ok(read) = from.read(&mut buffer).await {
+    let mut buffer = vec![0; 2 * 1024];
+    let mut free = Instant::now();
+    loop {
+        if weather.no_tcp.load(Ordering::SeqCst) {
+            return;
+        }
+        let reading = from.read(&mut buffer);
+        let read = match tokio::time::timeout(Duration::from_millis(20), reading).await {
+            Ok(Ok(read)) => read,
+            Ok(Err(_)) => return,
+            Err(_) => continue,
+        };
         while weather.stalled.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
         if read == 0 || to.write_all(&buffer[..read]).await.is_err() {
             break;
+        }
+        let carries = weather.carries.load(Ordering::SeqCst);
+        if let Some(took) = (read as u64 * 1000).checked_div(u64::from(carries)) {
+            free = free.max(Instant::now()) + Duration::from_micros(took);
+            tokio::time::sleep_until(free.into()).await;
         }
     }
 }
@@ -144,7 +176,7 @@ async fn datagrams(near: Arc<UdpSocket>, server: SocketAddr, weather: Arc<Weathe
                     let mut buffer = vec![0; 2048];
                     while let Ok(read) = back.recv(&mut buffer).await {
                         weather.down.fetch_add(read as u64, Ordering::SeqCst);
-                        if let Some(after) = weather.datagram() {
+                        if let Some(after) = weather.datagram(false) {
                             let (near, bytes) = (near.clone(), buffer[..read].to_vec());
                             tokio::spawn(async move {
                                 tokio::time::sleep(after).await;
@@ -157,7 +189,7 @@ async fn datagrams(near: Arc<UdpSocket>, server: SocketAddr, weather: Arc<Weathe
             }
         };
         weather.up.fetch_add(read as u64, Ordering::SeqCst);
-        if let Some(after) = weather.datagram() {
+        if let Some(after) = weather.datagram(true) {
             let bytes = buffer[..read].to_vec();
             tokio::spawn(async move {
                 tokio::time::sleep(after).await;
@@ -169,17 +201,25 @@ async fn datagrams(near: Arc<UdpSocket>, server: SocketAddr, weather: Arc<Weathe
 
 /// A desktop without devices or a window: the connection of its own, and
 /// the task that carries a call's sound, between plain queues.
-struct Desk {
+pub(super) struct Desk {
     frames: mpsc::UnboundedSender<Frame>,
     recorded: async_channel::Sender<Vec<i16>>,
     played: async_channel::Receiver<Vec<i16>>,
     pongs: mpsc::UnboundedReceiver<Instant>,
     ended: mpsc::UnboundedReceiver<Ending>,
-    pump: tokio::task::JoinHandle<()>,
+    /// Files the server says it has, bytes of them that came, and chunks to
+    /// send.
+    files: mpsc::UnboundedReceiver<BlobRef>,
+    fetched: Arc<AtomicU64>,
+    uploads: mpsc::UnboundedSender<BlobChunk>,
+    /// Pictures for the window.
+    pub(super) pictures: async_channel::Receiver<(u64, VideoTick)>,
+    told: mpsc::UnboundedReceiver<Told>,
+    pub(super) pump: tokio::task::JoinHandle<()>,
 }
 
 impl Desk {
-    async fn connect(server: &Server, relay: &Relay) -> Self {
+    async fn connect(server: &Server, relay: &Relay, camera: Option<String>) -> Self {
         let hello = Hello::new(
             "test",
             DeviceAuth::Device {
@@ -199,9 +239,16 @@ impl Desk {
         let (playing, played) = async_channel::bounded(5);
         let (pong, pongs) = mpsc::unbounded_channel();
         let (ending, ended) = mpsc::unbounded_channel();
+        let (pictures_in, pictures) = async_channel::bounded(8);
+        let (telling, told) = mpsc::unbounded_channel();
+        let (has, files) = mpsc::unbounded_channel();
+        let (uploads, mut uploading) = mpsc::unbounded_channel::<BlobChunk>();
+        let fetched = Arc::new(AtomicU64::new(0));
+        let fetching = fetched.clone();
         let queue = Arc::new(MediaQueue::default());
         let pump = tokio::spawn(async move {
             let mut arrivals: Option<mpsc::Sender<Vec<u8>>> = None;
+            let mut chunks: VecDeque<BlobChunk> = VecDeque::new();
             loop {
                 tokio::select! {
                     frame = sending.recv() => {
@@ -213,8 +260,30 @@ impl Desk {
                             return;
                         }
                     }
+                    // As the desktop's own link sends a file.
+                    Some(chunk) = uploading.recv(), if chunks.is_empty() => {
+                        chunks.extend(split(chunk, CHUNK));
+                    }
+                    () = queue.chunk_room(), if !chunks.is_empty() => {
+                        let chunk = chunks.pop_front().unwrap();
+                        queue.chunk_sent(chunk.bytes.len());
+                        if link.send(Message::Blob(chunk)).await.is_err() {
+                            return;
+                        }
+                    }
                     message = link.receive() => match message {
+                        Ok(Message::Blob(chunk)) => {
+                            fetching.fetch_add(chunk.bytes.len() as u64, Ordering::SeqCst);
+                        }
+                        Ok(Message::Frame { frame: Frame::Notice(Notice {
+                            body: Broadcast::Media { result: Ok(blob), .. }, ..
+                        }), .. }) => {
+                            let _ = has.send(blob);
+                        }
                         Ok(Message::Media(packet)) => {
+                            if queue.heard(&packet) {
+                                continue;
+                            }
                             if let Some(arrivals) = &arrivals {
                                 let _ = arrivals.try_send(packet.packet);
                             }
@@ -224,10 +293,17 @@ impl Desk {
                         }
                         Ok(Message::Frame { frame: Frame::CallMedia(media), .. }) => {
                             let Sound { stream, token, quic, .. } = media;
-                            let (sender, arriving) = mpsc::channel(16);
+                            let (sender, arriving) = mpsc::channel(256);
                             arrivals = Some(sender);
                             let ticket = quic::Ticket { device: DeviceId(DEVICE.into()), token };
+                            let video = camera.is_some();
+                            let studio =
+                                video::open(1, camera.clone(), video, pictures_in.clone()).await;
                             let line = Line {
+                                session: 1,
+                                told: telling.clone(),
+                                studio,
+                                flowing: Arc::default(),
                                 recorded: recording.clone(),
                                 played: playing.clone(),
                                 arriving,
@@ -255,6 +331,11 @@ impl Desk {
             played,
             pongs,
             ended,
+            files,
+            fetched,
+            uploads,
+            pictures,
+            told,
             pump,
         }
     }
@@ -272,16 +353,18 @@ impl Desk {
 }
 
 /// A call up between the engine's ports and a [`Desk`].
-struct Sounding {
-    desk: Desk,
-    ports: AudioPorts,
-    media: Box<dyn CallMedia>,
-    weather: Arc<Weather>,
+pub(super) struct Sounding {
+    pub(super) desk: Desk,
+    pub(super) ports: AudioPorts,
+    /// What the desktop says of the peer's video.
+    pub(super) pictures: Option<Pictures>,
+    pub(super) media: Box<dyn CallMedia>,
+    pub(super) weather: Arc<Weather>,
     generation: u64,
 }
 
 /// Where the worker finds the devices of its calls, a desktop being there.
-fn desks(server: &Server) -> CallDesk {
+pub(super) fn desks(server: &Server) -> CallDesk {
     let desks = server.command("1", |command| {
         matches!(command, Command::CallDesk(CallDesk::Desktops(Some(_))))
     });
@@ -292,7 +375,7 @@ fn desks(server: &Server) -> CallDesk {
 }
 
 /// The desktop's threads, apart from the server's.
-fn desktop_runtime() -> tokio::runtime::Runtime {
+pub(super) fn desktop_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("desk")
@@ -301,21 +384,35 @@ fn desktop_runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// Brings up a call that the desktop placed, through weather `set` made.
+/// Brings up a voice call that the desktop placed, through weather `set`
+/// made.
 fn sounding(
     server: &Server,
     runtime: &tokio::runtime::Runtime,
     set: impl FnOnce(&Weather),
 ) -> Sounding {
+    placed(server, runtime, None, set)
+}
+
+/// Brings up a call that the desktop placed, one with video where it has a
+/// `camera`.
+pub(super) fn placed(
+    server: &Server,
+    runtime: &tokio::runtime::Runtime,
+    camera: Option<&str>,
+    set: impl FnOnce(&Weather),
+) -> Sounding {
+    let video = camera.is_some();
     let (desk, weather) = runtime.block_on(async {
         let relay = Relay::to(server.listening.local_addr()).await;
         set(&relay.weather);
-        (Desk::connect(server, &relay).await, relay.weather)
+        let desk = Desk::connect(server, &relay, camera.map(str::to_owned)).await;
+        (desk, relay.weather)
     });
     let desks = desks(server);
     let action = Action::StartCall {
         chat: CHAT.into(),
-        video: false,
+        video,
         generation: 1,
     };
     let request = Request {
@@ -329,12 +426,18 @@ fn sounding(
         unreachable!()
     };
     let mut media = desks.devices(generation);
-    let opened = runtime.block_on(media.prepare(MediaOpen::default()));
-    assert!(opened.expect("the desktop's devices").is_none(), "no video");
+    let open = MediaOpen {
+        video,
+        ..MediaOpen::default()
+    };
+    let opened = runtime.block_on(media.prepare(open));
+    let pictures = opened.expect("the desktop's devices");
+    assert_eq!(pictures.is_some(), video);
     let ports = media.open_audio(None, None);
     Sounding {
         desk,
         ports,
+        pictures,
         media,
         weather,
         generation,
@@ -343,7 +446,7 @@ fn sounding(
 
 /// `count` samples of a voice-like tone that is on for the first 100 ms of
 /// every `period` samples and silent otherwise, from sample `from`.
-fn knocks(from: usize, count: usize, period: usize) -> Vec<i16> {
+pub(super) fn knocks(from: usize, count: usize, period: usize) -> Vec<i16> {
     (from..from + count)
         .map(|at| {
             if at % period >= 100 * MS {
@@ -403,9 +506,9 @@ fn delays(said: &Knocks, heard: &Knocks) -> Vec<(Instant, Duration)> {
 /// engine). A frame counts as said once it is whole, as it can go no
 /// earlier, and as heard when it is taken: what is measured is what the way
 /// adds to one queue between the two.
-struct Spoken {
-    down: Vec<(Instant, Duration)>,
-    up: Vec<(Instant, Duration)>,
+pub(super) struct Spoken {
+    pub(super) down: Vec<(Instant, Duration)>,
+    pub(super) up: Vec<(Instant, Duration)>,
     down_frames: (usize, usize),
     up_frames: (usize, usize),
 }
@@ -413,7 +516,7 @@ struct Spoken {
 /// Speaks both ways for `length`. With `paced` both listeners take a frame
 /// as often as one lasts, as a speaker and the engine do; without, each as
 /// it comes.
-fn speak(
+pub(super) fn speak(
     call: &Sounding,
     runtime: &tokio::runtime::Runtime,
     length: Duration,
@@ -487,7 +590,7 @@ fn speak(
 
 /// The middle of the delays of what was said after `from`.
 #[track_caller]
-fn median(delays: &[(Instant, Duration)], from: Instant) -> Duration {
+pub(super) fn median(delays: &[(Instant, Duration)], from: Instant) -> Duration {
     let mut delays: Vec<Duration> = delays
         .iter()
         .filter(|(said, _)| *said >= from)
@@ -500,7 +603,7 @@ fn median(delays: &[(Instant, Duration)], from: Instant) -> Duration {
 
 /// The delay a call may have on a quiet network, with room for a busy
 /// computer that runs the other tests.
-const SOON: Duration = Duration::from_millis(250);
+pub(super) const SOON: Duration = Duration::from_millis(250);
 
 fn both_ways(set: impl FnOnce(&Weather)) {
     let server = server(true);
@@ -587,6 +690,83 @@ fn a_call_moves_to_the_connection_when_udp_stops() {
     let after = began + Duration::from_millis(3500);
     assert!(median(&spoken.down, after) < SOON);
     assert!(median(&spoken.up, after) < SOON);
+}
+
+/// UDP stops one way only, which only the end that hears nothing can tell:
+/// the call goes on over the connection, both ways.
+fn one_way(set: impl FnOnce(&Weather)) {
+    let server = server(true);
+    let runtime = desktop_runtime();
+    let mut call = sounding(&server, &runtime, |_| {});
+    speak(&call, &runtime, Duration::from_secs(1), true);
+    assert!(call.desk.told.try_recv().is_err());
+    set(&call.weather);
+    let began = Instant::now();
+    let spoken = speak(&call, &runtime, Duration::from_secs(7), true);
+    let after = began + Duration::from_millis(4000);
+    assert!(median(&spoken.down, after) < SOON);
+    assert!(median(&spoken.up, after) < SOON);
+    // The next call is told not to try UDP.
+    assert!(matches!(
+        call.desk.told.try_recv(),
+        Ok(Told::NoUdp { server }) if server.ip().is_loopback()
+    ));
+    assert!(call.desk.ended.try_recv().is_err(), "it goes on");
+    let commands = server.commands("1");
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::OnCall { .. }))
+    );
+}
+
+#[test]
+fn a_call_moves_when_udp_stops_reaching_the_desktop() {
+    one_way(|weather| weather.no_down.store(true, Ordering::SeqCst));
+}
+
+#[test]
+fn a_call_moves_when_udp_stops_reaching_the_server() {
+    one_way(|weather| weather.no_up.store(true, Ordering::SeqCst));
+}
+
+/// Large files go both ways on the connection the call is on, over a
+/// network they fill: the sound is as prompt as without them, and they still
+/// get through. How much of the network they get on a machine that has time
+/// is `pace::tests`' to say: on a busy one marks come late, and a file waits.
+#[test]
+fn a_large_file_leaves_the_sound_alone() {
+    let server = server(true);
+    let runtime = desktop_runtime();
+    let mut call = sounding(&server, &runtime, |weather| {
+        weather.no_udp.store(true, Ordering::SeqCst);
+        // 8 Mbit/s.
+        weather.carries.store(1000, Ordering::SeqCst);
+    });
+    let path = server_dirs(&server, "1").media_cache_dir().join("m1.mp4");
+    fixture(&path, 24 << 20);
+    server.emit("1", media_event("m1", &path));
+    let blob =
+        runtime.block_on(async { tokio::time::timeout(PATIENCE, call.desk.files.recv()).await });
+    let request = Request {
+        id: RequestId(9),
+        account: Some(RemoteAccountId("1".into())),
+        body: RequestBody::Blob(BlobRequest::Fetch {
+            blob: blob.unwrap().unwrap(),
+        }),
+    };
+    call.desk.frames.send(Frame::Request(request)).unwrap();
+    for chunk in chunks(77, &vec![7; 96 * BLOB_CHUNK]) {
+        call.desk.uploads.send(chunk).unwrap();
+    }
+    let began = Instant::now();
+    let spoken = speak(&call, &runtime, Duration::from_secs(8), true);
+    let after = began + Duration::from_secs(1);
+    let (down, up) = (median(&spoken.down, after), median(&spoken.up, after));
+    assert!(down < SOON && up < SOON, "{down:?} down, {up:?} up");
+    let fetched = call.desk.fetched.load(Ordering::SeqCst);
+    let could = 1000 * began.elapsed().as_millis() as u64;
+    assert!(fetched * 12 > could, "{fetched} of {could} bytes");
 }
 
 /// A desktop whose task is gone while its connection stands leaves the call
@@ -730,7 +910,7 @@ fn a_computer_without_devices_takes_no_call() {
 
 /// The processor time of the threads named `name`, in seconds.
 #[cfg(target_os = "linux")]
-fn processor_time(name: &str) -> f64 {
+pub(super) fn processor_time(name: &str) -> f64 {
     let mut ticks = 0;
     for thread in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
         let Ok(stat) = std::fs::read_to_string(thread.path().join("stat")) else {

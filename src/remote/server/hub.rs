@@ -57,7 +57,7 @@
 //! requests and events by their variant names; never a chat, a message, a
 //! number, a key, a QR code or a file's name (ADR-015).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -83,17 +83,17 @@ use crate::calls::bridge::{CallDesk, DeskCall};
 use crate::model::{AccountId, UploadGate};
 use crate::paths::AccountDirs;
 use crate::remote::classify::{EventClass, event_class, event_name};
-use crate::remote::codec::{Channel, Message};
+use crate::remote::codec::{BlobChunk, Channel, Message, split};
 use crate::remote::convert::{
     BlobResolver, ConvertError, Outbound, ServerFiles, Wiring, command_for, outbound,
 };
-use crate::remote::media::LOST_AFTER;
-use crate::remote::media::queue::MediaQueue;
+use crate::remote::media::queue::{CHUNK, MediaQueue};
+use crate::remote::media::{GRACE, LOST_AFTER};
 use crate::remote::transport::Transport;
 use crate::remote::wire::{
     AccountSummary, Action, BlobRef, BlobRequest, Broadcast, CallMedia, CallName, CallState,
-    ChangeSeq, DeviceId, Frame, FrameError, LinkState, Notice, Pong, RemoteAccountId, Reply,
-    ReplyBody, Request, RequestBody, RequestFailure, Unrequested,
+    ChangeSeq, DeviceId, Frame, FrameError, LinkState, Notice, Pong, Rejoin, RemoteAccountId,
+    Reply, ReplyBody, Request, RequestBody, RequestFailure, Unrequested,
 };
 
 mod replication;
@@ -188,6 +188,12 @@ enum Input {
     Removed {
         account: AccountId,
         result: Result<(), RemoveFailure>,
+    },
+    /// A call waited long enough for the desktop that was on `connection`.
+    GraceOver {
+        account: AccountId,
+        generation: u64,
+        connection: ConnectionId,
     },
     /// A call's desktop is there no more to be heard or to hear.
     SoundLost {
@@ -315,6 +321,8 @@ struct Link {
 /// waits.
 async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot::Receiver<()>) {
     let connection = link.connection;
+    // A chunk in smaller ones, while a call's sound shares the connection.
+    let mut pieces: VecDeque<BlobChunk> = VecDeque::new();
     if started.await.is_ok() {
         'serving: loop {
             tokio::select! {
@@ -331,7 +339,15 @@ async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot:
                         break;
                     }
                 }
-                chunk = link.chunks.recv() => {
+                () = link.media.chunk_room(), if !pieces.is_empty() => {
+                    if let Some(piece) = pieces.pop_front() {
+                        link.media.chunk_sent(piece.bytes.len());
+                        if transport.send(Message::Blob(piece)).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                chunk = link.chunks.recv(), if pieces.is_empty() => {
                     // Frames already waiting overtake the chunk.
                     while let Ok(message) = link.outgoing.try_recv() {
                         if transport.send(message).await.is_err() {
@@ -339,6 +355,9 @@ async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot:
                         }
                     }
                     match chunk {
+                        Some(Message::Blob(chunk)) if link.media.is_used() => {
+                            pieces.extend(split(chunk, CHUNK));
+                        }
                         Some(chunk) => {
                             if transport.send(chunk).await.is_err() {
                                 break;
@@ -353,7 +372,11 @@ async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot:
                             break;
                         }
                     }
-                    Ok(Message::Media(packet)) => link.desk.packet(connection, packet),
+                    Ok(Message::Media(packet)) => {
+                        if !link.media.heard(&packet) {
+                            link.desk.packet(connection, packet);
+                        }
+                    }
                     Ok(Message::Blob(chunk)) => match link.uploads.write(connection, chunk).await {
                         Written::More => {}
                         Written::Unknown => {
@@ -710,6 +733,9 @@ impl Hub {
                 let _ = answer.send(self.summaries());
             }
             Input::Revoked(devices) => {
+                // First of all their calls, also one that waits for its
+                // device.
+                self.media.revoke(&devices);
                 let revoked: Vec<ConnectionId> = self
                     .connections
                     .iter()
@@ -728,6 +754,19 @@ impl Hub {
                     Err(failure) => {
                         log::warn!("account {account} removed, but not all of it: {failure:?}");
                     }
+                }
+            }
+            Input::GraceOver {
+                account,
+                generation,
+                connection,
+            } => {
+                if let Some(slot) = self.accounts.get_mut(&account)
+                    && slot.calls.owner(generation) == Some(connection)
+                {
+                    log::info!("a call was hung up: its desktop did not come back");
+                    let commands = slot.calls.forget(connection, &[]);
+                    slot.tell(commands);
                 }
             }
             Input::SoundLost {
@@ -810,7 +849,8 @@ impl Hub {
                 link.device.0
             );
         }
-        self.media.forget(connection);
+        // A call whose media goes on waits for its device for a while.
+        let kept = self.media.forget(connection, true);
         self.routes.forget_connection(connection);
         let gone: Vec<Route> = self
             .cancels
@@ -841,7 +881,23 @@ impl Hub {
             slot.tell(commands);
             let command = slot.receipts.forget(connection);
             slot.tell(command);
-            let commands = slot.calls.forget(connection);
+            for generation in kept.iter().copied() {
+                if slot.calls.owner(generation) == Some(connection) {
+                    log::info!("a call goes on while its desktop's connection is gone");
+                    let inputs = self.inputs.clone();
+                    let account = slot.id.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(GRACE).await;
+                        let over = Input::GraceOver {
+                            account,
+                            generation,
+                            connection,
+                        };
+                        let _ = inputs.send(over).await;
+                    });
+                }
+            }
+            let commands = slot.calls.forget(connection, &kept);
             slot.tell(commands);
         }
         if self.connections.is_empty() {
@@ -878,7 +934,8 @@ impl Hub {
             return;
         };
         let queue = link.media.clone();
-        let Some(place) = self.media.seat(connection, link.device.clone()) else {
+        let device = link.device.clone();
+        let Some(place) = self.media.seat(connection, device, generation) else {
             log::warn!("no token for a call's sound: the system has no randomness");
             return;
         };
@@ -900,6 +957,35 @@ impl Hub {
             }
         });
         self.deliver(connection, frame);
+    }
+
+    /// A device whose connection was lost under a call is back on this one
+    /// and goes on with it.
+    fn rejoin(&mut self, route: Route, rejoin: Rejoin) {
+        let connection = route.connection;
+        let Some(link) = self.connections.get(&connection) else {
+            return;
+        };
+        let rejoined =
+            self.media
+                .rejoin(rejoin.stream, &link.device, connection, link.media.clone());
+        let state = rejoined.and_then(|(number, before)| {
+            self.accounts.values_mut().find_map(|slot| {
+                slot.calls
+                    .rejoin(number, before, connection)
+                    .then(|| (slot.id.clone(), slot.calls.state(number)))
+            })
+        });
+        let Some((account, state)) = state else {
+            log::debug!("connection {connection}: no call to go on with");
+            self.reply(route, ReplyBody::Failed(RequestFailure::CallNotYours));
+            return;
+        };
+        log::info!("connection {connection}: a call goes on");
+        self.reply(route, ReplyBody::Rejoined);
+        if let Some(state) = state {
+            self.tell_call(&account, Hears::Only(connection), state);
+        }
     }
 
     /// A request about a call: whose the call is decides, before the worker
@@ -1022,6 +1108,10 @@ impl Hub {
             }
             RequestBody::Replica(replica) => {
                 self.replica_request(route, account, replica);
+                return;
+            }
+            RequestBody::Rejoin(rejoin) => {
+                self.rejoin(route, rejoin);
                 return;
             }
             body => body,
@@ -1587,6 +1677,8 @@ impl Hub {
             }
             self.forget(connection);
         }
+        // Nobody comes back to a call here: the desktops hear it end.
+        self.media.close();
         let deadline = tokio::time::Instant::now() + CONNECTION_GOODBYE;
         while tasks.iter().any(|task| !task.is_finished()) && tokio::time::Instant::now() < deadline
         {

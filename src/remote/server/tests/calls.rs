@@ -263,13 +263,17 @@ async fn the_worker_knows_whether_a_desktop_is_there() {
     assert!(!hub.desk().await);
 }
 
-/// Voice calls are on and video calls are not: placing one, joining one or
+/// Both kinds of call are on. Where video is not, placing one, joining one or
 /// turning the camera on is refused here, whatever the window offers.
 #[tokio::test]
 async fn a_server_without_video_calls_refuses_every_way_to_one() {
     let usual = HubConfig::default();
-    assert!(usual.calls && !usual.video_calls);
-    let hub = Harness::with_config(&["1"], usual);
+    assert!(usual.calls && usual.video_calls);
+    let voice = HubConfig {
+        video_calls: false,
+        ..usual
+    };
+    let hub = Harness::with_config(&["1"], voice);
     let mut client = hub.client().await;
     assert!(hub.desk().await);
     let place = Action::StartCall {
