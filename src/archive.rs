@@ -22,6 +22,8 @@ pub mod chat_export;
 pub mod feed;
 #[cfg(feature = "remote")]
 pub mod replica;
+#[cfg(feature = "remote")]
+mod replica_schema;
 #[cfg(any(feature = "server", feature = "remote"))]
 pub mod replicated;
 pub use calls::CALL_LOG_LIMIT;

@@ -22,7 +22,11 @@
 //! and only then renamed over the replica, as the plaintext migration does
 //! (`encryption::open`). Until the rename the old replica is untouched and
 //! readable; an interruption leaves at most staging files, which the next
-//! [`clean_staging`] removes. Nothing here logs a row: counts and sizes
+//! [`clean_staging`] removes. A snapshot is another machine's database, so
+//! it is only taken if it holds the archive's own tables and triggers and
+//! nothing else ([`replica_schema`](super::replica_schema)), and the local
+//! tables are emptied of whatever it says of this computer's files. Nothing
+//! here logs a row: counts and sizes
 //! only.
 
 use std::path::{Path, PathBuf};
@@ -30,10 +34,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::session::{ConflictAction, ConflictType};
+use rusqlite::session::{ChangesetIter, ConflictAction, ConflictType};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::encryption::{key_literal, keyed, private_file};
+use super::replica_schema;
 use super::replicated::{REPLICATED, fail, remove_if_present, schema_epoch};
 
 /// The replica's own record of what it reflects; not a server table.
@@ -219,6 +224,22 @@ pub fn seed(
     Ok(())
 }
 
+/// Fails unless each row of `changeset` is of a table that replicates. Read
+/// before SQLite applies it: rusqlite panics on a table name that is no
+/// text where it asks the filter, and the release build stops on a panic.
+fn replicated_only(changeset: &[u8]) -> Result<(), ApplyError> {
+    use rusqlite::fallible_streaming_iterator::FallibleStreamingIterator;
+    let mut input: &[u8] = changeset;
+    let input: &mut dyn std::io::Read = &mut input;
+    let mut rows = ChangesetIter::start_strm(&input)?;
+    while let Some(row) = rows.next()? {
+        if !REPLICATED.contains(&row.op()?.table_name()) {
+            return Err(ApplyError::Conflict);
+        }
+    }
+    Ok(())
+}
+
 impl Replica {
     /// Opens the replica at `path` with `key`; `None` when there is none.
     /// One that cannot be read with `key`, or whose record does not match
@@ -230,6 +251,8 @@ impl Replica {
         }
         let connection = keyed(path, key)?;
         connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        replica_schema::distrust(&connection)?;
+        replica_schema::check(&connection, &[STATE_TABLE])?;
         ensure!(
             has_table(&connection, "main", STATE_TABLE)?,
             "the file is not a replica"
@@ -290,6 +313,7 @@ impl Replica {
         if epoch != self.epoch {
             return Err(ApplyError::Epoch);
         }
+        replicated_only(changeset)?;
         let diverged = Arc::new(AtomicBool::new(false));
         let transaction = self.archive.connection.transaction()?;
         let flag = diverged.clone();
@@ -374,7 +398,13 @@ impl Replica {
         expected: Expected<'_>,
         previous: Option<Replica>,
     ) -> Result<Replica> {
+        ensure!(
+            i64::try_from(expected.seq).is_ok(),
+            "the snapshot's change has no such number"
+        );
         let incoming = keyed(download, transport).context("the snapshot cannot be read")?;
+        replica_schema::distrust(&incoming)?;
+        replica_schema::check(&incoming, &[])?;
         integrity(&incoming)?;
         ensure!(
             schema_epoch(&incoming)? == expected.epoch,
@@ -384,6 +414,12 @@ impl Replica {
             !has_table(&incoming, "main", "change_log")?,
             "the snapshot carries the server's change log"
         );
+        // This computer's files are this computer's word alone.
+        for (table, _) in KEPT_LOCAL {
+            if has_table(&incoming, "main", table)? {
+                incoming.execute(&format!("DELETE FROM {table}"), [])?;
+            }
+        }
         fail::check("install checked")?;
 
         remove_if_present(installing)?;

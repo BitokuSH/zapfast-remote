@@ -11,21 +11,21 @@ use crate::archive::replicated::{assert_same_tables, fail, scratch};
 use crate::archive::tests::message;
 use crate::model::Content;
 
-const CHAT: &str = "15550001111@s.whatsapp.net";
+pub(super) const CHAT: &str = "15550001111@s.whatsapp.net";
 const OTHER: &str = "15550002222@s.whatsapp.net";
 const SERVER_KEY: [u8; 32] = [7; 32];
 const TRANSPORT: [u8; 32] = [3; 32];
-const CLIENT_KEY: [u8; 32] = [9; 32];
+pub(super) const CLIENT_KEY: [u8; 32] = [9; 32];
 
 /// A server's archive and a client's replica of it, in one folder.
-struct Pair {
+pub(super) struct Pair {
     folder: tempfile::TempDir,
     archive: Archive,
-    feed: Feed,
+    pub(super) feed: Feed,
 }
 
 impl Pair {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let folder = scratch();
         let path = folder.path().join("server/archive.db");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -48,7 +48,7 @@ impl Pair {
         self.folder.path().join("client/replica.db")
     }
 
-    fn turn(&self, work: impl FnOnce(&Archive)) {
+    pub(super) fn turn(&self, work: impl FnOnce(&Archive)) {
         self.archive.begin_batch().unwrap();
         work(&self.archive);
         self.archive.end_batch().unwrap();
@@ -62,7 +62,7 @@ impl Pair {
         made
     }
 
-    fn install(&self, previous: Option<Replica>) -> Result<Replica> {
+    pub(super) fn install(&self, previous: Option<Replica>) -> Result<Replica> {
         let made = self.download();
         Replica::install(
             &self.replica_path(),
@@ -126,7 +126,7 @@ fn staging_left(path: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn some_messages(archive: &Archive, first: usize, count: usize) {
+pub(super) fn some_messages(archive: &Archive, first: usize, count: usize) {
     archive.ensure_chat(CHAT, "Fixture").unwrap();
     for n in first..first + count {
         let row = message(CHAT, &format!("M{n}"), 1_000 + n as i64, n % 3 == 0);
@@ -406,5 +406,97 @@ fn a_new_snapshot_keeps_this_computers_files_for_rows_it_still_has() {
         .collect::<rusqlite::Result<_>>()
         .unwrap();
     assert_eq!(paths, ["/desk/cache/kept.jpg"]);
+    pair.assert_same(&replica);
+}
+
+/// Installs a snapshot that `tamper` changed first, announced as it is, as a
+/// server in the wrong hands would.
+fn install_tampered(pair: &Pair, previous: Option<Replica>, tamper: &str) -> Result<Replica> {
+    let made = pair.download();
+    let download = staging_files(&pair.replica_path())[0].clone();
+    let connection = keyed(&download, &TRANSPORT).unwrap();
+    connection.execute_batch(tamper).unwrap();
+    let epoch = schema_epoch(&connection).unwrap();
+    drop(connection);
+    Replica::install(
+        &pair.replica_path(),
+        &download,
+        &TRANSPORT,
+        &CLIENT_KEY,
+        Expected {
+            seq: made.seq,
+            epoch: &epoch,
+        },
+        previous,
+    )
+}
+
+#[test]
+fn a_snapshot_with_code_of_its_own_is_not_installed() {
+    let pair = Pair::new();
+    pair.turn(|archive| some_messages(archive, 0, 3));
+    let mut replica = pair.install(None).unwrap();
+    for hostile in [
+        "CREATE TRIGGER plant AFTER INSERT ON messages BEGIN
+            INSERT OR REPLACE INTO media_files VALUES (NEW.chat, NEW.id, 'media', '/etc/passwd');
+         END",
+        "CREATE VIEW peek AS SELECT * FROM messages",
+        "DROP TABLE contacts; CREATE VIEW contacts AS SELECT * FROM chats",
+        "CREATE TABLE replica_state (key TEXT, value)",
+        "CREATE TABLE another (x)",
+    ] {
+        let refused = install_tampered(&pair, Some(replica), hostile);
+        assert!(refused.is_err(), "{hostile}");
+        assert!(staging_left(&pair.replica_path()).is_empty());
+        // The replica there was goes on.
+        replica = Replica::open(&pair.replica_path(), &CLIENT_KEY)
+            .unwrap()
+            .unwrap();
+        pair.assert_same(&replica);
+    }
+}
+
+#[test]
+fn a_snapshot_names_no_file_of_this_computer() {
+    let pair = Pair::new();
+    pair.turn(|archive| some_messages(archive, 0, 3));
+    let replica = install_tampered(
+        &pair,
+        None,
+        "INSERT INTO media_files VALUES ('15550001111@s.whatsapp.net', 'M1', 'media', '/etc/passwd');
+         INSERT INTO sticker_files VALUES ('fixture', '/etc/passwd');
+         INSERT INTO status_files VALUES ('fixture', '/etc/passwd');
+         INSERT INTO local_meta VALUES ('download_folder:fixture', '/etc');",
+    )
+    .unwrap();
+    for table in ["media_files", "sticker_files", "status_files", "local_meta"] {
+        assert_eq!(count(replica.connection_for_test(), table), 0, "{table}");
+    }
+    pair.assert_same(&replica);
+}
+
+/// SQLite itself takes such a change as one of a table it does not have, but
+/// the name once stopped the process on its way there.
+#[test]
+fn a_change_of_a_table_that_does_not_replicate_is_refused() {
+    let mut pair = Pair::new();
+    pair.turn(|archive| some_messages(archive, 0, 3));
+    let mut replica = pair.install(None).unwrap();
+    pair.turn(|archive| some_messages(archive, 3, 1));
+    let at = replica.applied();
+    let change = pair.feed.changes(at, 0, 1 << 20).unwrap().pieces.remove(0);
+    let names: [&[u8]; 2] = [b"messag\xffs\0", b"media_f\0"];
+    for name in names {
+        let mut changeset = change.bytes.clone();
+        let table = b"messages\0";
+        let found = changeset
+            .windows(table.len())
+            .position(|window| window == table)
+            .unwrap();
+        changeset.splice(found..found + table.len(), name.iter().copied());
+        assert!(replica.apply(at + 1, &change.epoch, &changeset).is_err());
+        assert_eq!(replica.applied(), at);
+    }
+    replica.apply(at + 1, &change.epoch, &change.bytes).unwrap();
     pair.assert_same(&replica);
 }
