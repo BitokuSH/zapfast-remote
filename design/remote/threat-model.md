@@ -134,8 +134,8 @@ What it may not do:
 - Use another device's uploads, snapshots or call. A call belongs to the
   device that took it.
 - Take the server's memory or disk without a bound: frames are 1 MiB at most
-  and 64 levels deep, a connection has 256 messages, 4 file chunks and 5
-  sound packets waiting, a device 8 connections, the server 32 accounts, 8
+  and 64 levels deep, a connection has 32 MiB of messages (each up to
+  16 MiB), 4 file chunks and 5 sound packets waiting, a device 8 connections, the server 32 accounts, 8
   snapshots with one being made for a device and account, 2 GiB an upload and
   4 GiB of them in all, for an hour.
 

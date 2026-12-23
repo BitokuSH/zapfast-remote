@@ -23,6 +23,28 @@ async fn a_device_that_opens_connection_after_connection_loses_the_oldest() {
     other.sync().await;
 }
 
+/// A device that takes nothing, on a server with its usual limits: what
+/// waits for it is bounded by bytes, and then it goes.
+#[tokio::test]
+async fn a_client_that_reads_nothing_is_given_up_after_so_many_bytes() {
+    use crate::remote::server::outgoing::OUTGOING_BYTES;
+    let hub = Harness::new(&["1"]);
+    let mut reads = hub.client().await;
+    let (near, far) = crate::remote::transport::loopback_with_capacity(1);
+    let mut stuck = hub.attach(near, far).await;
+    const EACH: usize = 900 * 1024;
+    let mut told = 0;
+    // Half as much again as may wait.
+    while told * EACH < OUTGOING_BYTES * 3 / 2 {
+        hub.emit("1", Event::Error("x".repeat(EACH)));
+        assert!(matches!(reads.frame().await, Frame::Unrequested(_)));
+        told += 1;
+    }
+    // What the connection held is gone with it; two were on their way.
+    assert!(stuck.until_closed().await <= 3);
+    reads.sync().await;
+}
+
 #[tokio::test]
 async fn a_server_holds_a_bounded_number_of_accounts() {
     let ids: Vec<String> = (1..=32).map(|id| id.to_string()).collect();

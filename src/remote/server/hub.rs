@@ -53,6 +53,10 @@
 //! ([`uploads`](super::uploads)), the one thing here behind a lock. Both
 //! answer by request id, and a `Cancel` stops either.
 //!
+//! What waits for a connection is bounded by its bytes
+//! ([`outgoing`](super::outgoing)), not by how many frames it is: a burst of
+//! small events, as a first history sync is, drops nobody who reads.
+//!
 //! Logs name connections, devices and accounts by the hub's numbers, and
 //! requests and events by their variant names; never a chat, a message, a
 //! number, a key, a QR code or a file's name (ADR-015).
@@ -62,7 +66,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::AbortHandle;
 
@@ -73,6 +76,7 @@ use super::data::DataDir;
 use super::engine::Engine;
 use super::files::Published;
 use super::media::{self, Ending, MediaDesk};
+use super::outgoing::{self, Encoded, OUTGOING_BYTES, Outgoing, Refused, Taker};
 use super::presence::Presence;
 use super::receipts::ReceiptWatches;
 use super::routes::{Route, Routed, Routes};
@@ -83,7 +87,7 @@ use crate::calls::bridge::{CallDesk, DeskCall};
 use crate::model::{AccountId, UploadGate};
 use crate::paths::AccountDirs;
 use crate::remote::classify::{EventClass, event_class, event_name};
-use crate::remote::codec::{BlobChunk, Channel, Message, split};
+use crate::remote::codec::{BlobChunk, Message, split};
 use crate::remote::convert::{
     BlobResolver, ConvertError, Outbound, ServerFiles, Wiring, command_for, outbound,
 };
@@ -97,10 +101,6 @@ use crate::remote::wire::{
 };
 
 mod replication;
-
-/// How many messages wait for a connection before it counts as too slow
-/// and is disconnected.
-pub const OUTGOING_QUEUE: usize = 256;
 
 /// How many connections one device may have. A desktop has one; a few more
 /// are left of it for a while when its network comes and goes. Past it the
@@ -129,7 +129,7 @@ const POLL_WITHOUT_WAKER: Option<Duration> = None;
 /// How the hub is set up.
 #[derive(Clone, Copy, Debug)]
 pub struct HubConfig {
-    /// Each connection's outgoing queue, in messages, at least one.
+    /// How many bytes may wait for a connection.
     pub queue: usize,
     /// What the upload store holds.
     pub uploads: UploadLimits,
@@ -145,7 +145,7 @@ pub struct HubConfig {
 impl Default for HubConfig {
     fn default() -> Self {
         Self {
-            queue: OUTGOING_QUEUE,
+            queue: OUTGOING_BYTES,
             uploads: UploadLimits::default(),
             blob_stall: BLOB_STALL,
             calls: crate::calls::remote_calls_enabled(),
@@ -175,7 +175,7 @@ enum Input {
     Attached {
         connection: ConnectionId,
         device: DeviceId,
-        queue: mpsc::Sender<Message>,
+        queue: Outgoing,
         blobs: mpsc::Sender<Message>,
         media: Arc<MediaQueue>,
         task: AbortHandle,
@@ -248,7 +248,7 @@ impl HubHandle {
         T: Transport + Send + 'static,
     {
         let connection = ConnectionId(self.next_connection.fetch_add(1, Ordering::Relaxed));
-        let (queue, outgoing) = mpsc::channel(self.queue.max(1));
+        let (queue, outgoing) = outgoing::queue(self.queue);
         let (blobs, chunks) = mpsc::channel(BLOB_QUEUE);
         let media = Arc::new(MediaQueue::default());
         let (start, started) = oneshot::channel();
@@ -314,7 +314,7 @@ impl HubHandle {
 struct Link {
     connection: ConnectionId,
     /// Control and replication frames, from the hub.
-    outgoing: mpsc::Receiver<Message>,
+    outgoing: Taker,
     /// Chunks of the blobs the connection fetches.
     chunks: mpsc::Receiver<Message>,
     /// A call's sound, when QUIC does not carry it. The oldest goes when
@@ -335,9 +335,9 @@ async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot:
     if started.await.is_ok() {
         'serving: loop {
             tokio::select! {
-                message = link.outgoing.recv() => match message {
-                    Some(message) => {
-                        if transport.send(message).await.is_err() {
+                frame = link.outgoing.next() => match frame {
+                    Some(frame) => {
+                        if transport.send_encoded(frame.bytes().to_vec()).await.is_err() {
                             break;
                         }
                     }
@@ -384,8 +384,8 @@ async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot:
                 }
                 chunk = link.chunks.recv(), if pieces.is_empty() => {
                     // Frames already waiting overtake the chunk.
-                    while let Ok(message) = link.outgoing.try_recv() {
-                        if transport.send(message).await.is_err() {
+                    while let Some(frame) = link.outgoing.try_next() {
+                        if transport.send_encoded(frame.bytes().to_vec()).await.is_err() {
                             break 'serving;
                         }
                     }
@@ -411,7 +411,7 @@ async fn serve<T: Transport>(mut link: Link, mut transport: T, started: oneshot:
 /// A connection as the hub keeps it.
 struct Connection {
     device: DeviceId,
-    queue: mpsc::Sender<Message>,
+    queue: Outgoing,
     /// Its downloads' chunks, which the download tasks wait to queue.
     blobs: mpsc::Sender<Message>,
     /// Its calls' sound, when QUIC does not carry it.
@@ -623,10 +623,15 @@ fn without_secrets(state: &LinkState) -> LinkState {
     }
 }
 
-fn frame_message(frame: Frame) -> Message {
-    Message::Frame {
-        channel: Channel::of(&frame),
-        frame,
+/// `frame` as it goes on the wire. One too long for a client is what an
+/// account too large for this protocol has; the rest of it still works.
+fn encoded(frame: &Frame) -> Option<Encoded> {
+    match Encoded::new(frame) {
+        Ok(encoded) => Some(encoded),
+        Err(error) => {
+            log::warn!("a frame was not sent: {error}");
+            None
+        }
     }
 }
 
@@ -832,35 +837,60 @@ impl Hub {
     /// Queues `frame` for `connection`, disconnecting it if its queue is
     /// full. Never waits.
     fn deliver(&mut self, connection: ConnectionId, frame: Frame) {
+        if self.connections.contains_key(&connection)
+            && let Some(frame) = encoded(&frame)
+        {
+            self.queue(connection, frame);
+        }
+    }
+
+    fn queue(&mut self, connection: ConnectionId, frame: Encoded) {
         let Some(link) = self.connections.get(&connection) else {
             return;
         };
-        match link.queue.try_send(frame_message(frame)) {
+        match link.queue.push(frame) {
             Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                log::warn!("connection {connection} is too slow and was disconnected");
+            Err(Refused::Full { waiting }) => {
+                log::warn!(
+                    "connection {connection} is too slow and was disconnected: {} KiB waited",
+                    waiting / 1024
+                );
                 self.disconnect(connection);
             }
-            Err(TrySendError::Closed(_)) => self.disconnect(connection),
+            Err(Refused::Closed) => self.disconnect(connection),
+        }
+    }
+
+    /// Queues `frame` for every connection given, encoded once.
+    fn deliver_to(&mut self, connections: Vec<ConnectionId>, frame: &Frame) {
+        if connections.is_empty() {
+            return;
+        }
+        if let Some(frame) = encoded(frame) {
+            for connection in connections {
+                self.queue(connection, frame.clone());
+            }
         }
     }
 
     /// Queues `frame` for every connection.
     fn deliver_all(&mut self, frame: &Frame) {
-        let connections: Vec<ConnectionId> = self.connections.keys().copied().collect();
-        for connection in connections {
-            self.deliver(connection, frame.clone());
-        }
+        self.deliver_to(self.connections.keys().copied().collect(), frame);
     }
 
     fn reply(&mut self, route: Route, body: ReplyBody) {
-        self.deliver(
-            route.connection,
+        let answer = |body| {
             Frame::Reply(Reply {
                 id: route.request,
                 body,
-            }),
-        );
+            })
+        };
+        // One waits for this: an answer that cannot go is said to have failed.
+        let frame = encoded(&answer(body))
+            .or_else(|| encoded(&answer(ReplyBody::Failed(RequestFailure::Unsupported))));
+        if let Some(frame) = frame {
+            self.queue(route.connection, frame);
+        }
     }
 
     /// Drops a connection: its task stops and its transport closes.
@@ -1068,9 +1098,7 @@ impl Hub {
                 Hears::AllBut(but) => *connection != but,
             })
             .collect();
-        for connection in connections {
-            self.deliver(connection, frame.clone());
-        }
+        self.deliver_to(connections, &frame);
     }
 
     fn frame(&mut self, connection: ConnectionId, frame: Frame) {
@@ -1587,9 +1615,7 @@ impl Hub {
                     account: remote.clone(),
                     body: ReplyBody::Receipts(receipts),
                 });
-                for connection in watchers {
-                    self.deliver(connection, frame.clone());
-                }
+                self.deliver_to(watchers, &frame);
             }
             Outbound::Reply(mut body) => {
                 let ended = match &body {

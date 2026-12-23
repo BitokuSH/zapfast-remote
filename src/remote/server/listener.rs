@@ -36,7 +36,7 @@ use crate::remote::PROTOCOL_VERSION;
 use crate::remote::codec::{Channel, Message};
 use crate::remote::transport::{Transport, TransportError};
 use crate::remote::upgrade;
-use crate::remote::websocket::{IDLE_TIMEOUT, WebSocket};
+use crate::remote::websocket::{IDLE_TIMEOUT, Watched, WebSocket};
 use crate::remote::wire::{DeviceId, Frame, FrameError, Hello, Refusal, Welcome};
 
 /// The port the server listens on when `--listen` names none.
@@ -243,7 +243,7 @@ fn listen_quic(
     quinn::Endpoint::server(config, address).map_err(|error| error.kind())
 }
 
-type ServerLink<S> = WebSocket<Metered<S>>;
+type ServerLink<S> = WebSocket<Metered<Watched<S>>>;
 
 /// TLS, the upgrade and the `Hello`: the connection and its device once it
 /// is welcomed, `None` once it is refused or gone.
@@ -289,9 +289,12 @@ where
     let opened = tokio::time::timeout_at(deadline, async {
         let limits = tokio_websockets::Limits::default().max_payload_len(Some(MAX_HELLO));
         let builder = tokio_websockets::ServerBuilder::new().limits(limits);
+        let (stream, activity) = Watched::new(stream);
         let mut stream = Metered::new(stream, UNPROVEN_BYTES);
         match upgrade::accept(&mut stream).await {
-            Ok(()) => Some(WebSocket::new(builder.serve(stream), Some(config.idle))),
+            Ok(()) => {
+                Some(WebSocket::new(builder.serve(stream), Some(config.idle)).watching(activity))
+            }
             Err(_) => {
                 log::debug!("a connection failed the WebSocket upgrade");
                 None

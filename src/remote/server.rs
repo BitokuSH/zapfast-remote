@@ -20,6 +20,7 @@ pub mod hub;
 pub mod identity;
 pub mod listener;
 pub mod media;
+pub mod outgoing;
 pub mod presence;
 pub mod rate_limit;
 pub mod receipts;
@@ -37,7 +38,7 @@ pub use data::DataDir;
 pub use device_store::{DeviceStore, watch_revocations};
 pub use devices::{Admitted, DeviceVerifier, NoDevices};
 pub use engine::{Engine, WhatsApp};
-pub use hub::{Hub, HubConfig, HubHandle, OUTGOING_QUEUE, start};
+pub use hub::{Hub, HubConfig, HubHandle, start};
 pub use identity::Identity;
 pub use listener::{ListenerConfig, Listening, listen};
 

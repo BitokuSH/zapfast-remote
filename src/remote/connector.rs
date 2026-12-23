@@ -20,7 +20,7 @@ use super::codec::{Channel, Message};
 use super::tls::{self, Fingerprint};
 use super::transport::{Transport, TransportError};
 use super::upgrade;
-use super::websocket::{IDLE_TIMEOUT, WebSocket, limits};
+use super::websocket::{IDLE_TIMEOUT, Watched, WebSocket, desktop_limits};
 use super::wire::{Frame, Hello, Refusal, Welcome};
 
 /// How long dialing, TLS, the WebSocket upgrade and the handshake may take
@@ -28,7 +28,7 @@ use super::wire::{Frame, Hello, Refusal, Welcome};
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A connection to a server, after its `Welcome`.
-pub type Connection = WebSocket<tokio_rustls::client::TlsStream<TcpStream>>;
+pub type Connection = WebSocket<Watched<tokio_rustls::client::TlsStream<TcpStream>>>;
 
 /// Why a connection was not made.
 #[derive(Clone, Debug)]
@@ -102,10 +102,14 @@ async fn dial(
     upgrade::request(&mut stream)
         .await
         .map_err(|_| ConnectError::WebSocket)?;
+    let (stream, activity) = Watched::new(stream);
     let stream = tokio_websockets::ClientBuilder::new()
-        .limits(limits())
+        .limits(desktop_limits())
         .take_over(stream);
-    let mut link = WebSocket::new(stream, Some(IDLE_TIMEOUT)).reached_at(peer);
+    let mut link = WebSocket::new(stream, Some(IDLE_TIMEOUT))
+        .watching(activity)
+        .of_desktop()
+        .reached_at(peer);
     let frame = Frame::Hello(hello);
     link.send(Message::Frame {
         channel: Channel::of(&frame),

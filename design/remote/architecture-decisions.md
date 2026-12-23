@@ -371,8 +371,10 @@ Status: Proposed
 A new `remote::server::Hub` per account sits between connections and the
 worker:
 
-- Fans broadcasts out to every connection, each with a bounded queue. A client
-  too slow to keep up is disconnected and resyncs on reconnect.
+- Fans broadcasts out to every connection, each with a queue bounded by its
+  bytes (32 MiB), not by its messages: a first history sync brings thousands
+  of small events at once. A client too slow to keep up is disconnected and
+  resyncs on reconnect (step 7.2).
 - Routes replies by request id.
 - Aggregates presence and typing (ADR-006), owns call arbitration (ADR-010),
   the change log (ADR-007) and the blob store (ADR-008).

@@ -8,7 +8,9 @@
 //! packets as they are, a [`MediaPacket`] each, not MessagePack.
 //!
 //! Limits are checked on the length alone before anything is parsed:
-//! [`MAX_FRAME`] for a frame, [`BLOB_CHUNK`] of bytes for a chunk. [`encode`]
+//! [`MAX_FRAME`] for a frame, [`BLOB_CHUNK`] of bytes for a chunk. A server
+//! may send a desktop longer ones, [`MAX_SERVER_FRAME`], since an account's
+//! chat list with its groups' members is one frame. [`encode`]
 //! refuses what [`decode`] would refuse, so the sender splits blobs with
 //! [`chunks`] and a [`Reassembler`] puts them back. Neither function panics
 //! on any input.
@@ -31,6 +33,10 @@ use crate::remote::wire::Frame;
 
 /// The largest encoded control or replication message, tag included.
 pub const MAX_FRAME: usize = 1024 * 1024;
+
+/// The largest one a server sends and a desktop takes. An older desktop
+/// takes none over [`MAX_FRAME`], and an older server sends none.
+pub const MAX_SERVER_FRAME: usize = 16 * 1024 * 1024;
 
 /// The most bytes one blob chunk carries.
 pub const BLOB_CHUNK: usize = 256 * 1024;
@@ -81,9 +87,10 @@ impl Channel {
         }
     }
 
-    fn limit(self) -> usize {
+    /// The longest message on it, a frame being at most `max_frame`.
+    fn limit(self, max_frame: usize) -> usize {
         match self {
-            Self::Control | Self::Replication => MAX_FRAME,
+            Self::Control | Self::Replication => max_frame,
             Self::Blob => MAX_BLOB_MESSAGE,
             Self::Media => MAX_MEDIA_MESSAGE,
         }
@@ -206,7 +213,13 @@ impl std::error::Error for CodecError {}
 
 /// Encodes a frame on the channel [`Channel::of`] names.
 pub fn encode_frame(frame: &Frame) -> Result<Vec<u8>, CodecError> {
-    encode_on(Channel::of(frame), frame)
+    encode_on(Channel::of(frame), frame, MAX_FRAME)
+}
+
+/// [`encode_frame`] for a frame of the server's to a desktop.
+#[cfg(feature = "server")]
+pub fn encode_from_server(frame: &Frame) -> Result<Vec<u8>, CodecError> {
+    encode_on(Channel::of(frame), frame, MAX_SERVER_FRAME)
 }
 
 /// Encodes a blob chunk.
@@ -216,46 +229,51 @@ pub fn encode_blob(chunk: &BlobChunk) -> Result<Vec<u8>, CodecError> {
             len: chunk.bytes.len(),
         });
     }
-    finish(Channel::Blob, chunk)
+    finish(Channel::Blob, chunk, MAX_FRAME)
 }
 
 /// Encodes a message; refuses one [`decode`] would refuse for its size.
 pub fn encode(message: &Message) -> Result<Vec<u8>, CodecError> {
     match message {
-        Message::Frame { channel, frame } => encode_on(*channel, frame),
+        Message::Frame { channel, frame } => encode_on(*channel, frame, MAX_FRAME),
         Message::Blob(chunk) => encode_blob(chunk),
         Message::Media(media) => {
             let mut out = Vec::with_capacity(5 + media.packet.len());
             out.push(Channel::Media as u8);
             out.extend_from_slice(&media.stream.to_be_bytes());
             out.extend_from_slice(&media.packet);
-            within(Channel::Media, out)
+            within(Channel::Media, out, MAX_FRAME)
         }
     }
 }
 
-fn encode_on(channel: Channel, frame: &Frame) -> Result<Vec<u8>, CodecError> {
+fn encode_on(channel: Channel, frame: &Frame, max_frame: usize) -> Result<Vec<u8>, CodecError> {
     if matches!(channel, Channel::Blob | Channel::Media) {
         return Err(CodecError::WrongChannel);
     }
-    finish(channel, frame)
+    finish(channel, frame, max_frame)
 }
 
-fn finish<T: Serialize>(channel: Channel, value: &T) -> Result<Vec<u8>, CodecError> {
+fn finish<T: Serialize>(
+    channel: Channel,
+    value: &T,
+    max_frame: usize,
+) -> Result<Vec<u8>, CodecError> {
     let mut out = vec![channel as u8];
     let mut serializer = rmp_serde::Serializer::new(&mut out).with_struct_map();
     value
         .serialize(&mut serializer)
         .map_err(|_| CodecError::Unencodable)?;
-    within(channel, out)
+    within(channel, out, max_frame)
 }
 
 /// `out`, unless it is longer than `channel` allows.
-fn within(channel: Channel, out: Vec<u8>) -> Result<Vec<u8>, CodecError> {
-    if out.len() > channel.limit() {
+fn within(channel: Channel, out: Vec<u8>, max_frame: usize) -> Result<Vec<u8>, CodecError> {
+    let max = channel.limit(max_frame);
+    if out.len() > max {
         return Err(CodecError::TooLarge {
             len: out.len(),
-            max: channel.limit(),
+            max,
         });
     }
     Ok(out)
@@ -264,12 +282,18 @@ fn within(channel: Channel, out: Vec<u8>) -> Result<Vec<u8>, CodecError> {
 /// Decodes one WebSocket message. Checks the length and the tag before it
 /// parses, and the whole message must be consumed.
 pub fn decode(input: &[u8]) -> Result<Message, CodecError> {
+    decode_within(input, MAX_FRAME)
+}
+
+/// [`decode`] for an end that takes frames of up to `max_frame` bytes.
+pub fn decode_within(input: &[u8], max_frame: usize) -> Result<Message, CodecError> {
     let (&tag, body) = input.split_first().ok_or(CodecError::Empty)?;
     let channel = Channel::from_tag(tag).ok_or(CodecError::UnknownChannel(tag))?;
-    if input.len() > channel.limit() {
+    let max = channel.limit(max_frame);
+    if input.len() > max {
         return Err(CodecError::TooLarge {
             len: input.len(),
-            max: channel.limit(),
+            max,
         });
     }
     match channel {

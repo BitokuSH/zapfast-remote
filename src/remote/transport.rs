@@ -71,11 +71,23 @@ pub trait Transport {
     fn send(&mut self, message: Message)
     -> impl Future<Output = Result<(), TransportError>> + Send;
 
+    /// Sends one message that is encoded already, as the hub's are.
+    fn send_encoded(
+        &mut self,
+        message: Vec<u8>,
+    ) -> impl Future<Output = Result<(), TransportError>> + Send;
+
     /// Receives and decodes the next message. Fails with
     /// [`TransportError::Closed`] once the other end has closed and
     /// everything it sent has been received. A message that does not decode
     /// fails with [`TransportError::Codec`]; the caller then closes.
     fn receive(&mut self) -> impl Future<Output = Result<Message, TransportError>> + Send;
+
+    /// When anything last came from the other end, part of a message
+    /// included; `None` where only whole messages are seen.
+    fn heard(&self) -> Option<std::time::Instant> {
+        None
+    }
 
     /// The address of the other end, which a call's QUIC goes to as well
     /// (ADR-010); `None` where there is no network between.
@@ -145,17 +157,21 @@ impl Loopback {
 
 impl Transport for Loopback {
     async fn send(&mut self, message: Message) -> Result<(), TransportError> {
-        let bytes = codec::encode(&message)?;
+        self.send_encoded(codec::encode(&message)?).await
+    }
+
+    async fn send_encoded(&mut self, message: Vec<u8>) -> Result<(), TransportError> {
         let outgoing = self.outgoing.as_ref().ok_or(TransportError::Closed)?;
         outgoing
-            .send(bytes)
+            .send(message)
             .await
             .map_err(|_| TransportError::Closed)
     }
 
     async fn receive(&mut self) -> Result<Message, TransportError> {
         let bytes = self.incoming.recv().await.ok_or(TransportError::Closed)?;
-        Ok(codec::decode(&bytes)?)
+        // Either end may be a desktop's.
+        Ok(codec::decode_within(&bytes, codec::MAX_SERVER_FRAME)?)
     }
 
     async fn close(&mut self) {

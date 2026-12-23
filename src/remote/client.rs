@@ -1680,6 +1680,8 @@ impl<D: Dial> Connection<D> {
                     aside => self.aside(aside),
                 },
                 _ = heartbeat.tick() => {
+                    // A part of a long message is a sign of the server too.
+                    let heard = link.heard().map_or(heard, |part| part.max(heard));
                     if heard.elapsed() >= self.timing.idle {
                         log::info!("the server went silent");
                         return Ended::Lost;

@@ -465,7 +465,8 @@ async fn a_slow_client_is_disconnected_and_the_others_keep_receiving() {
     let hub = Harness::with_config(
         &["1"],
         HubConfig {
-            queue: 4,
+            // A few small frames.
+            queue: 1024,
             ..no_calls()
         },
     );
