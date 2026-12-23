@@ -1,0 +1,41 @@
+# The Windows desktop with remote mode, for this fork: upstream's release
+# workflow builds only the default features. Unsigned, and kept as an
+# artifact of the run, never a release. It runs when this file changes on the
+# working branch, or by hand.
+name: Windows desktop (remote)
+
+on:
+  push:
+    branches: ['push-to-main/**']
+    paths: [.github/workflows/windows-remote.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - run: rustup target add x86_64-pc-windows-msvc
+      - run: cargo build --locked --release --features remote --target x86_64-pc-windows-msvc
+        env:
+          # bindgen, for SQLite's session extension.
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      # Without the portable marker, which would let the app update itself to
+      # upstream's builds: those have no remote mode.
+      - name: Package
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/x86_64-pc-windows-msvc/release/zapfast.exe README.md LICENSE THIRD-PARTY-NOTICES.md dist/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zapfast-remote-windows-x64
+          path: dist
+          if-no-files-found: error
