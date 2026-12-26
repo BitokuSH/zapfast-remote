@@ -761,16 +761,16 @@ impl Dial for InProcess {
 
 /// A link to a server that is never reached, as with the network unplugged:
 /// every attempt fails and is retried. The demo's offline page.
-#[cfg(all(feature = "demo", feature = "server"))]
+#[cfg(all(feature = "gui", feature = "server", any(test, feature = "demo")))]
 pub(crate) fn unreachable(config: LinkConfig) -> RemoteLink {
     RemoteLink::start(Unreachable, config)
 }
 
 /// Dials nothing and fails, as a server out of reach does.
-#[cfg(all(feature = "demo", feature = "server"))]
+#[cfg(all(feature = "gui", feature = "server", any(test, feature = "demo")))]
 struct Unreachable;
 
-#[cfg(all(feature = "demo", feature = "server"))]
+#[cfg(all(feature = "gui", feature = "server", any(test, feature = "demo")))]
 impl Dial for Unreachable {
     type Link = super::transport::Loopback;
 
