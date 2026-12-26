@@ -287,6 +287,94 @@ Open, for the maintainer of the fork:
   call split, in the style of the existing ones.
 - Known limitations listed honestly.
 
+#### Step 7.4 outcome
+
+What was written:
+
+| Where | What |
+| --- | --- |
+| `docs/_guide/remote-server.md` | New: from nothing to a server with two desktops, by Docker or by the static program and systemd. Who can read the messages, the risk to the account, reaching the server from outside, pairing, revoking, backup, restore, update, offline, and what to do when a step fails |
+| `docs/_reference/zapfast-server.md` | New: commands, options, environment variables, ports, files, limits and the container image. Read from the code; the commands, options, files and ports were also tried, the proxy variables and the limits were not |
+| `docs/_reference/remote-mode.md` | How a server account behaves. The set-up moved to the guide; a list of known limitations is new |
+| `AGENTS.md` | Notes on the wire, the hub, the replica and the split of a call |
+| `README.md`, `how-it-links.md`, `settings-and-files.md` | Pointers |
+
+The limitations were collected from the outcomes of all phases and compared
+with the code: `remote::coverage`'s table for what a server account cannot do,
+the comments and tests for the rest. Two things the docs said were wrong: the
+download folder is not used for a server account, and a mismatch of versions is
+asked about again.
+
+The walk through the guide, on one computer (x86_64), with the server in a
+container and two desktops, each a real window with a home, a keyring and a
+network address of its own:
+
+| Step | Result |
+| --- | --- |
+| Clone, `docker compose up --build -d` | Works. 20 minutes with two compiler processes, 6.6 GB of memory at the worst, 7.4 GB of build files; the guide says so now |
+| `pair`, first start, **On my server**, **Pair** | The first desktop is paired and makes the account on the server |
+| Second desktop | Paired, offered the server's account, opens it and gets its copy |
+| Revoke | The window says so within two seconds. **Forget** and a new secret bring the computer back |
+| Server stopped | Both desktops read-only, and back by themselves |
+| Backup, all volumes deleted, restore | Same certificate, devices and account; the desktops reconnect and take a new copy |
+| Image saved, loaded, started from `compose.yaml` alone | Works, on the same computer and without SSH in between |
+| Static program and unit in a Debian 12 container with systemd | Built, starts, prints a pairing secret, lists devices, backs up |
+| Docker's backup restored under systemd, and systemd's under Docker | Works both ways: the keys are found though the folders have other paths, and a desktop paired with the one connects to the other |
+
+What the walk found, all fixed in the docs unless noted:
+
+- `pair --address https://...` printed a secret with which no desktop could
+  connect. **Fixed in the program**: an address with a slash is refused
+  (`pairing.rs`).
+- The old backup commands wrote into the source folder, from which the next
+  `docker compose up --build` would have copied the keys into the build. They
+  were also readable by every user of the computer.
+- Cloning the repository gives its default branch, which has no remote mode.
+- There was no command for a restore, nor any for systemd.
+- `zapfast-server pair` run as root under systemd leaves a device list that the
+  server cannot read. The guide warns and says how to mend it.
+- A desktop that meets another certificate stops for good, also when a server
+  was only empty for a moment before its backup was restored. It goes on once
+  ZapFast is started again; the guide says so.
+- `clippy` and the tests did not compile with `remote` and `server` but without
+  `demo`, a combination CI checks, since step 5.6. **Fixed**: one gate in
+  `client.rs`.
+- Pairing again after a revocation or a change of address, without **Forget**
+  first, lists the server twice.
+- `cargo build --all-features` makes a `zapfast-server` that looks for a
+  desktop's keyring. The reference names the features to use.
+
+This computer cannot reach WhatsApp, so the walk ends at **Connecting to
+WhatsApp…**: no QR code was shown or scanned, and no chat was seen. To get
+through this computer's proxy the Dockerfile was built with its certificate
+added; everything else ran as the guide has it. The desktop was not built for
+the walk: it was the one of step 7.3, with the same protocol.
+
+Checks: the site builds with Jekyll and all internal links and anchors
+resolve; dependency sources and review evidence pass; `fmt`; clippy with default
+features, `remote,server`, `gui,remote`, `server` and all features; the pairing
+tests with `server` and `gui,remote`; all remote tests with `server` (269) and,
+with the demo's server pages, with `remote,server` (438). The full test suites
+did not run, since two small places in remote mode changed.
+
+Not run: a real account; the port forwarding, DNS and VPN parts, which were
+only written; the commands under Update, since there was no newer version; IPv6, which this computer does not have; the server on ARM; the
+desktop's build on Windows and macOS by the guide.
+
+Open, for the maintainer:
+
+- The fork has no site of its own. The pages read well on GitHub, but links
+  between them (`/remote-mode/`) work only on a built site.
+- The words of remote mode are not in the translation template, so they are
+  English in every language.
+- Pairing with a server that is listed already could replace its entry rather
+  than add one.
+
+Of the exit criteria, the security review has no open finding of high severity
+(step 7.1). Setting up a server and pairing two desktops from the docs alone is
+shown up to the QR code, by the author of the docs; somebody else should try
+it, with a phone. The success criteria on a real server are the user's to show.
+
 ### 7.5 Release
 
 - Follow the release steps of `AGENTS.md` as they apply to the fork.
