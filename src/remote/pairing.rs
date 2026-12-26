@@ -239,6 +239,7 @@ impl fmt::Debug for PairingSecret {
 }
 
 /// `host:port`, with a host, a port, and no more than one length byte holds.
+/// A URL (`https://host:port`) is refused: nothing could be reached there.
 fn check_address(address: &str) -> Result<(), PairingSecretError> {
     if address.is_empty() || address.len() > usize::from(u8::MAX) {
         return Err(PairingSecretError::Address);
@@ -249,7 +250,7 @@ fn check_address(address: &str) -> Result<(), PairingSecretError> {
     let (host, port) = address
         .rsplit_once(':')
         .ok_or(PairingSecretError::Address)?;
-    if host.is_empty() || host == "[]" || port.parse::<u16>().is_err() {
+    if host.is_empty() || host == "[]" || host.contains('/') || port.parse::<u16>().is_err() {
         return Err(PairingSecretError::Address);
     }
     Ok(())
@@ -357,7 +358,17 @@ mod tests {
         for (text, error) in cases {
             assert_eq!(PairingSecret::parse(&text), Err(error), "{text}");
         }
-        for address in ["", "host", ":1", "host:", "host:port", "a b:1", "h:65536"] {
+        for address in [
+            "",
+            "host",
+            ":1",
+            "host:",
+            "host:port",
+            "a b:1",
+            "h:65536",
+            "https://host:1",
+            "host/path:1",
+        ] {
             assert_eq!(
                 PairingSecret::new(
                     address,
