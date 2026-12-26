@@ -39,7 +39,9 @@ changes take precedence, including removing a star or pin.
 ## What stays local
 
 The message archive, media, and session keys stay on your computer.
-[Settings & Files](/settings-and-files/) lists their paths. ZapFast connects
+[Settings & Files](/settings-and-files/) lists their paths. An account in
+[remote mode](/remote-mode/) is the exception: they are on your own server, and
+your computers keep copies. ZapFast connects
 to WhatsApp's servers, GIPHY for the GIF picker and search, and Signal's sticker
 CDN when you import a Signal sticker pack. While you write a link in a new text
 message, it also contacts that link's site, and whichever site the page names

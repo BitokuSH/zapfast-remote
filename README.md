@@ -46,6 +46,14 @@ https://github.com/user-attachments/assets/2bf86b54-45fc-4add-8de7-c426c3cdad9b
 
 [Features](#your-chats-on-your-desktop) · [Install](#install) · [Link your phone](#link-your-phone) · [Help](#guides-and-help)
 
+> **This fork adds remote mode:** the connection to WhatsApp can run on a
+> server of your own, shared by all your computers. Nothing of it is released
+> yet; you build it from this source. Start with
+> [Remote server](docs/_guide/remote-server.md). How it behaves is in
+> [Remote mode](docs/_reference/remote-mode.md), and what the server takes and
+> keeps in [The zapfast-server program](docs/_reference/zapfast-server.md).
+> The downloads and pages at zapfast.rocks are of ZapFast without it.
+
 ## Your chats, on your desktop
 
 | Feature | What you can do |

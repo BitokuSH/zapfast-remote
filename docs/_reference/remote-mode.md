@@ -11,10 +11,15 @@ desktop draws the chats and sends what you type. Nothing goes through a
 service run by the ZapFast project: message content travels only between
 your desktops and your own server.
 
-Remote mode is in development. It is built only with the `remote` Cargo
-feature (`cargo build --features remote`), and release packages do not
-include it yet. Some features of a local account are still missing on a
-server account.
+[Remote server](/remote-server/) shows how to set up a server, pair your
+computers with it, and back it up and update it. [The zapfast-server
+program](/zapfast-server/) lists its commands, files and ports. This page is
+about how a server account behaves on your desktops.
+
+Remote mode is in development. No release has it yet: you build the server and
+the desktop from the source, as the guide says. Some features of a local
+account are still missing on a server account, see [Known
+limitations](#known-limitations).
 
 The connection between a desktop and the server is private to ZapFast. It
 changes with each version, so the server and every desktop must run the
@@ -82,203 +87,30 @@ Shared through the server, so every desktop sees the same: drafts, starred
 messages, labels, muted, archived, pinned and locked chats, favourites, a
 chat's voice message speed and its disappearing messages timer. Kept on each
 desktop: the app lock, the window, theme and wallpaper, notification sounds,
-audio and video devices and the download folder. A chat's own notification
-sound, sticker packs you make, chat export, link previews and GIF search
-will also stay on each desktop, but are not available yet for an account
-on a server. **Keep chats archived** follows your phone's setting once the
-phone has shared it; until then any desktop changes it for the server, but
-each desktop's switch shows only what was last chosen on it.
+and audio and video devices. **Keep chats archived** follows your phone's
+setting once the phone has shared it; until then any desktop changes it for
+the server, but each desktop's switch shows only what was last chosen on it,
+and a server that restarts goes back to keeping them archived.
 
-## Running the server
+## Servers on this computer
 
-The server is `zapfast-server`, built from this repository with
-`Dockerfile.server`. The example in `contrib/server/compose.yaml` builds and
-starts it, keeping its data and its archive keys in two volumes:
+The first start of a ZapFast without an account asks where WhatsApp should run:
+**On my server** or **On this computer**. The QR code of this computer also has
+**Use a server instead**. After that, **Settings > Servers** pairs with a
+server.
 
-```sh
-docker compose -f contrib/server/compose.yaml up --build -d
-```
+The desktop keeps the server's address, its certificate's fingerprint and its
+own device key in the operating system's keyring (the Secret Service on Linux,
+the Keychain on macOS, the Credential Manager on Windows), never in a settings
+file. **Settings > Servers** lists each paired server with its connection
+state, and says why when the server refuses this computer, for instance after
+it was revoked.
 
-It listens on port 47130, over TCP and over UDP. Desktops must be able to
-reach that port over TCP. Open it for UDP as well, under the same number:
-calls send their sound and pictures that way. Without it calls still work,
-but the first one takes a moment longer to connect, and all of them suffer
-more from a poor network. The
-connection is encrypted with a certificate the server makes on its first
-start, which each desktop checks by its fingerprint, so no certificate
-authority or domain name is needed.
-
-The server holds your WhatsApp session, the archive and the archive's key,
-so whoever controls the server can read everything on it and act as your
-account. Run it on a machine you trust, with its disk encrypted. Every
-paired desktop may use every account on the server, of which there can be
-32.
-
-Back up the `data` and `keys` volumes separately: the archives in `data`
-cannot be opened without the keys. See
-[Backing up and restoring](#backing-up-and-restoring).
-
-Only one server may run on a data folder. A second one says so and stops.
-
-Each account's archive on the server also keeps a log of its recent
-changes, for the desktops that follow it: at most 30 days of changes and
-at most 1 GB. Allow for up to that much more disk per account. A desktop
-that first follows an account, or was away longer than the log reaches,
-gets a copy of the whole archive instead: the server writes it under its
-cache folder while the desktop downloads it, and deletes it once the
-desktop has it, after ten minutes unused, or when the server starts.
-
-Each desktop keeps that copy, encrypted with a key of its own in the
-system's keyring, and follows the log to keep it current. Once it has the
-copy, the desktop opens chats, scrolls back, searches and lists starred
-messages, calls and status updates from it without asking the server.
-Messages older than the copy holds still come from your phone, through the
-server, as they do for a local account.
-
-### Without Docker
-
-On Linux the server also runs as a single program. This builds it for the
-computer it runs on (x86_64 or aarch64) and writes `dist/zapfast-server`,
-which needs no library of the system it is copied to:
-
-```sh
-docker build -f Dockerfile.server --target binary --output dist .
-```
-
-`contrib/server/zapfast-server.service` is an example for systemd. Its
-first lines say how to install it. The data is then in `/var/lib/zapfast`
-and the keys in `/var/lib/zapfast-keys`, and the commands below run as the
-server's user:
-
-```sh
-sudo -u zapfast zapfast-server pair --address server.example.org \
-    --data-dir /var/lib/zapfast
-```
-
-### Commands
-
-The commands below run inside the container. With the compose example,
-start each with
-`docker compose -f contrib/server/compose.yaml exec zapfast-server`.
-
-| Command | What it does |
-| --- | --- |
-| `zapfast-server pair --address <host[:port]>` | Prints a pairing secret for one new desktop. `--address` is where desktops reach the server. |
-| `zapfast-server devices` | Lists the paired desktops. |
-| `zapfast-server devices revoke <id>` | Revokes a desktop and closes its connection within a few seconds. |
-| `zapfast-server status` | Prints the certificate's fingerprint and how many accounts and desktops there are. |
-
-A pairing secret works once, for ten minutes. Treat it like a password
-until then. Repeated wrong secrets from one address are held back for a
-while.
-
-## Backing up and restoring
-
-The backup is two folders: the data folder and the one with the key file.
-The two together are your server: whoever has both can read everything and
-act as your account, so encrypt the backup and keep the two apart.
-
-Stop the server first. A copy of a running server's files can be broken.
-With the compose example:
-
-```sh
-docker compose -f contrib/server/compose.yaml stop
-mkdir -p backup
-docker run --rm --volumes-from "$(docker compose \
-    -f contrib/server/compose.yaml ps -aq zapfast-server)" \
-    -v "$PWD/backup:/backup" debian:bookworm-slim \
-    sh -c 'tar -C /data -czpf /backup/data.tar.gz . &&
-           tar -C /run/zapfast -czpf /backup/keys.tar.gz .'
-docker compose -f contrib/server/compose.yaml start
-```
-
-`cache` in the data folder holds downloaded media and temporary copies. A
-backup without it is smaller; the server then downloads media from WhatsApp
-again when it is asked for, as far as WhatsApp still has it.
-
-To restore, unpack both into empty folders or volumes, keeping owners and
-modes (`tar -xzpf`; the container's user is 10001), and start the server.
-Another computer or another folder is fine: the server finds each archive's
-key even when the folder's path changed. The certificate and the paired
-desktops are in the backup, so nobody pairs again as long as the address
-stays the same. If the address changes, pair each desktop with a new secret.
-
-- **Never run the old and the restored server at the same time.** Both are
-  the same linked device to WhatsApp, which then closes one or both. Make
-  sure the old one is stopped for good first.
-- Restore the newest backup you have. The WhatsApp session goes on changing
-  after the backup, so after an old one some messages of the time between
-  may be missing or arrive late, and WhatsApp may unlink the server. Then
-  link again with the QR code; the archive stays.
-- Each desktop downloads its copy of the archive again after a restore, and
-  shows what the restored server has. Messages the backup lacks disappear
-  from the desktops too.
-- Restore by copying the files. If you roll back a disk or virtual machine
-  snapshot instead, the server cannot tell, and a desktop that was away
-  during the rollback may miss messages; remove the account from that desktop
-  and add it again.
-
-Without the key file the archives cannot be opened: the accounts then do not
-start, and nothing in them is changed.
-
-## Updating
-
-The server and the desktops run the same version, so update them together:
-
-1. Stop the server, replace it, start it. With the compose example, get the
-   new source and run `docker compose -f contrib/server/compose.yaml up
-   --build -d`, which does all three. Stopping takes up to 25 seconds, and a
-   call that is up ends.
-2. Update ZapFast on each desktop.
-
-A ZapFast with remote mode does not look for updates or install them itself,
-and **Settings > System** has no switches for it: the releases that other
-builds of ZapFast update to have no remote mode.
-
-Desktops reconnect by themselves, usually within seconds, and fetch what
-changed. Where the update changed the archive's layout they download their
-copy again, and show the old one until it is there.
-
-If the versions do not match, the desktop says which side to update and is
-read-only from its own copy. It asks again every minute, so once a server that was behind is
-updated the desktop goes on by itself.
-
-Make a backup before an update. Going back to an older version on the data
-of a newer one is not supported: restore that backup instead.
-
-## The first start
-
-A ZapFast with no account yet asks where WhatsApp should run, before any QR
-code shows:
-
-- **On my server**: paste the secret from `zapfast-server pair`. If the
-  server has no account yet, its QR code follows; scan it once with your
-  phone. If it has one already, its chats open straight away, with nothing
-  to scan. WhatsApp sees one linked device, however many computers you pair.
-- **On this computer**: this computer links to WhatsApp itself, with its own
-  QR code, as ZapFast does without a server.
-
-The QR code of this computer also has **Use a server instead**.
-
-## Pairing a desktop
-
-After the first start, pair from Settings:
-
-1. On the server, run `zapfast-server pair --address <host[:port]>`.
-2. In ZapFast, open **Settings > Servers** and paste the secret.
-3. Check the name this computer will have in the server's device list (it
-   starts as the computer's name), then choose **Pair**.
-
-The desktop keeps the server's address, its certificate's fingerprint and
-its own device key in the operating system's keyring (the Secret Service on
-Linux, the Keychain on macOS, the Credential Manager on Windows), never in a
-settings file. **Settings > Servers** lists each paired server with its
-connection state, and says why when the server refuses this computer, for
-instance after it was revoked.
-
-**Forget** removes the server from this computer: its key, and its accounts
-on this computer only. The accounts stay on the server, linked, for your
-other desktops. To use the server again, pair with a new secret.
+**Forget** removes the server from this computer: its key, and its accounts on
+this computer only. The accounts stay on the server, linked, for your other
+desktops. To use the server again, pair with a new secret. Do the same when the
+server's address changed or it revoked this computer: pairing without
+forgetting first lists the server a second time.
 
 ## Adding an account
 
@@ -291,7 +123,8 @@ this desktop does not, such as one another desktop linked. Pick one to use
 it here. **Link a new account** shows the same QR code and pairing code
 screen as for a local account; the codes reach only the desktop that asked.
 Choosing **Cancel** before the phone has linked removes the new account from
-the server again.
+the server again. If ZapFast is closed instead, the account stays on the server
+and is offered as **Not linked**; pick it to go on.
 
 Removing a server account from the account switcher or Settings forgets it
 on this computer only. **Settings > Account** also has **Unlink for all
@@ -325,11 +158,14 @@ An account whose copy was never made (a computer that has not reached its
 server since pairing) shows nothing until the server is back.
 
 Some refusals are not retried, because trying again cannot change them: the
-server revoked this computer, it does not know this computer's key, its
-certificate is not the one this computer paired with, or the server and
-ZapFast run versions that do not match. The banner says which. For the
-first three it offers **Pair again**, which opens **Settings > Servers**;
-for a version mismatch it says which side to update.
+server revoked this computer, it does not know this computer's key, or its
+certificate is not the one this computer paired with. The banner says which,
+and offers **Pair again**, which opens **Settings > Servers**: choose **Forget**
+there, then pair with a new secret.
+
+If the server and ZapFast run versions that do not match, the banner says which
+side to update. ZapFast asks again every minute, so once a server that was
+behind is updated the desktop goes on by itself.
 
 ## A copy on each desktop
 
@@ -351,8 +187,8 @@ is shown once this computer's copy has it, so the two never disagree.
 Older history that the copy does not have yet is asked of your phone
 through the server, as before.
 
-**Settings > Files > Storage used** counts the copy with the account's files; clearing
-the files leaves it. Removing a server account from this computer, or
+**Settings > Files > Storage used** counts the copy with the account's files;
+clearing the files leaves it. Removing a server account from this computer, or
 forgetting its server in **Settings > Servers**, deletes the copy, its
 files and its key in the keyring, and with the server this computer's key
 for it. The server keeps the account for other desktops.
@@ -366,14 +202,74 @@ With **Download files automatically** on, photos, videos and audio within the
 64 MiB limit come as soon as their message shows; documents and larger files
 come when you click them, also when another desktop had the server download
 them already or you sent them from this one. With it off only stickers and
-status updates come by themselves. A file already copied is not copied again. A file the server no longer has is downloaded from WhatsApp
-again. **Settings > Storage** measures and empties this desktop's copies
-only; the server keeps its own.
+status updates come by themselves. A file already copied is not copied again. A
+file the server no longer has is downloaded from WhatsApp again. **Settings >
+Files > Storage used** measures and empties this desktop's copies only; the
+server keeps its own.
 
 A file you send is first copied to the server, with its own progress strip
 that you can cancel, and then sent to WhatsApp by the server. A file larger
-than the server accepts (2 GiB) is not sent, and
-the window says so. A pasted picture and a voice message go the same way. A
+than the server accepts (2 GiB) is not sent, and the window says so. A pasted picture and a voice message go the same way. A
 send that does not get through, because the connection went or the server
-refused it, puts what you were sending back in the message field. Sending a whole sticker pack from a desktop is not
-available yet.
+refused it, puts what you were sending back in the message field.
+
+## Known limitations
+
+Not available on a server account yet, which ZapFast says for most of them:
+
+- Searching and sending GIFs.
+- Making, importing and sending sticker packs. Single stickers work, also ones
+  you make from a picture.
+- Choosing a new profile picture or group picture.
+- Exporting a chat.
+- Previews of the links you type. The link itself is sent.
+- A chat's own notification sound.
+- The download folder chosen in Settings: files of a server account go to its
+  cache. **Save as…** works.
+
+Setting up and updating:
+
+- An account that is linked on a computer cannot be moved to a server, nor the
+  other way round. It is linked anew, and brings the history the phone sends.
+- The proxy in Settings is not used to reach the server. A computer that gets
+  out only through a proxy cannot connect.
+- The server and all desktops must run the same version, and nothing updates
+  them or says that there is a new one.
+- The words of remote mode are English in every language, and so are the
+  server's own error messages.
+- The programs are not signed. The server was built and run on Linux, x86_64
+  and aarch64. The desktop with remote mode was developed on Linux and is also
+  built for Windows; on macOS it has not been tried.
+
+Security:
+
+- Every paired desktop can do everything with every account on the server.
+- Revoking a desktop does not delete the copy it has.
+- The server's disk holds the WhatsApp session and downloaded files
+  unencrypted.
+- A server behind something that hides the callers' addresses holds everybody
+  back for a minute when a stranger tries wrong secrets.
+
+Calls:
+
+- They are new, and have seen little use on real networks. Group calls are an
+  experiment, as on a local account.
+- Where UDP does not get through, a call uses the ordinary connection, where
+  lost packets hold up everything behind them. The window does not say so; the
+  log does.
+- A call ends when the server restarts, and after a few seconds when the
+  network is gone altogether.
+- A desktop that is in a call on another account declines a call to a server
+  account for all desktops.
+
+Data:
+
+- Nothing can be sent while the server is out of reach, and nothing waits to be
+  sent later.
+- A server put back by rolling back its disk or virtual machine cannot tell
+  its desktops, which may then miss messages. Restore from a
+  [backup](/remote-server/#restore) instead.
+- A desktop's first copy is the whole archive, however large, and the desktop
+  needs the room for it.
+- How much memory one busy account takes on the server over weeks has not been
+  measured.
