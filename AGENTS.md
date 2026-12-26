@@ -797,6 +797,48 @@ the product boundaries below where they differ, and only there.
   gesture, glide included, with the pane it began over (`ScrollRoute`, #274),
   asking `Scrolling::gliding`; the image preview pans with a touchpad and
   zooms with a wheel by `Scrolling::from_trackpad`.
+- Remote mode's wire (`src/remote/wire*`, `classify.rs`, `convert/`,
+  `codec.rs`): `classify` places every `Command` and `Event` in one class by a
+  `match` without a wildcard, so a variant from upstream does not compile until
+  it has one. An Action goes to the server, a Query to the replica, a Local
+  command stays in the desktop, an Internal one never leaves the worker. Paths,
+  cancel flags and channels never cross: they become blob references, upload
+  ids and request ids in `convert`. Renaming, removing or retyping a wire field
+  raises `remote::PROTOCOL_VERSION`; an optional new one does not. After a change of
+  classes or tests rewrite the generated tables with
+  `ZAPFAST_BLESS_CLASSIFICATION=1` and `ZAPFAST_BLESS_COVERAGE=1`; the coverage
+  table names what a server account cannot do yet.
+- The hub (`remote/server/hub.rs`) is one task that owns every account's
+  worker and every admitted connection, so nothing in it is locked, and it
+  waits for neither: a connection with 32 MiB unsent is dropped and catches up
+  when it reconnects. Broadcasts go to every connection, replies to the one
+  that asked (`routes.rs`), a QR code only to the one linking. Presence and
+  typing are the union of what the connections last said (`presence.rs`); the
+  hub never makes a read, a receipt or a presence of its own. The listener
+  admits a connection before the hub sees it, and what one may send or use
+  before that is bounded in `doorway.rs`. Give everything a connection can
+  make the server hold a bound of its own.
+- A server account's replica (`remote/replica.rs`,
+  `remote/client/replication.rs`): the server's worker is the only writer of
+  `archive.db`. `archive/capture.rs` files each turn's changes in `change_log`
+  in the same transaction; the desktop pulls them in order into its
+  `replica.db` and holds each notice until the change it names is applied.
+  Anything unusual (a gap, a conflict, another schema epoch, a restored server)
+  ends in a new snapshot, never in a repair, and `archive/replica_schema.rs`
+  decides what a snapshot may contain. A new archive table needs a primary key
+  and a place in `capture::REPLICATED` or `LOCAL`; a path on this computer
+  belongs in `archive/local_files.rs`, never in a replicated row.
+  `backend/queries.rs` answers a Query for the worker and the replica alike, so
+  put new reads there. While the server is away or the replica catches up the
+  account is read-only (`client/offline.rs`, `app/read_only.rs`) and nothing is
+  queued.
+- A server account's call is split at `calls::ports::CallMedia` (see the calls
+  note above): the server has signaling, keys, the relay and the phase machine,
+  the desktop the devices, the codecs of its picture, the tones and the call
+  screen. The desktop, not the server, decides when its microphone and camera
+  are open. `docs/_guide/remote-server.md` and `docs/_reference/zapfast-server.md`
+  are checked against the program: change them with its commands, files, ports
+  or limits.
 - Platform-specific code belongs behind `cfg` blocks; a change for one
   platform must keep the other two compiling.
 
