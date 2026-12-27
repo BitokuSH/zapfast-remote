@@ -333,7 +333,10 @@ fn a_window_shows_a_video_call_and_its_camera_goes_off_and_on() {
     wait_until("the other camera's come", || again.seen() > now + 10);
     media.shutdown();
     says(&server, number, |update| update.phase = CallPhase::Ended);
-    wait_until("the window hears", || !call(&backend).phase.is_live());
+    event(
+        &backend,
+        |event| matches!(event, Event::Call(call) if !call.phase.is_live()),
+    );
 }
 
 /// The camera comes on in a voice call; a computer that has none sees the

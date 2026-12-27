@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       tests:
-        description: Instead of building the app, run the library tests whose names contain this, ten times
+        description: Instead of building the app, run the library tests ten times with these arguments (part of a name, --nocapture)
         default: ''
 
 permissions:
@@ -37,7 +37,7 @@ jobs:
         run: |
           failed=0
           for _ in $(seq 10); do
-            cargo test --locked --all-features --lib -- "$TESTS" || failed=$((failed + 1))
+            cargo test --locked --all-features --lib -- $TESTS || failed=$((failed + 1))
           done
           echo "$failed of 10 rounds failed"
           test "$failed" = 0

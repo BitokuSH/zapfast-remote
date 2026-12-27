@@ -1220,7 +1220,11 @@ fn media_path(event: &Event) -> PathBuf {
 
 /// A connected desktop with account 1 of `server`, its folders in `root`.
 fn desktop(server: &Server, root: &Path) -> (RemoteLink, Backend) {
-    desktop_with(server.config(), root)
+    let desktop = desktop_with(server.config(), root);
+    // The hub knows the connection a moment after the desktop is welcomed;
+    // what a worker says in between reaches nobody.
+    server.command("1", |command| matches!(command, Command::ReplayState));
+    desktop
 }
 
 fn desktop_with(config: LinkConfig, root: &Path) -> (RemoteLink, Backend) {

@@ -15,12 +15,22 @@ use crate::remote::media::video::{MAX_ENCODED, MAX_UNIT, Unit};
 /// A server that lets anyone in, and a desktop connected to it through a
 /// relay.
 async fn link() -> (Relay, quinn::Endpoint, quic::Link, quic::Link) {
+    link_through(true).await
+}
+
+/// The same, or with the desktop connected to the server directly.
+async fn link_through(relayed: bool) -> (Relay, quinn::Endpoint, quic::Link, quic::Link) {
     let folder = scratch();
     let (identity, _) = Identity::load_or_create(folder.path()).unwrap();
     let config = quic::server_config(&identity.server_config().unwrap(), 8).unwrap();
     let endpoint =
         quinn::Endpoint::server(config, (std::net::Ipv4Addr::LOCALHOST, 0).into()).unwrap();
     let relay = Relay::to(endpoint.local_addr().unwrap()).await;
+    let address = if relayed {
+        relay.address
+    } else {
+        endpoint.local_addr().unwrap()
+    };
     let ticket = quic::Ticket {
         device: DeviceId(DEVICE.into()),
         token: Secret::new("fixture-token"),
@@ -32,7 +42,7 @@ async fn link() -> (Relay, quinn::Endpoint, quic::Link, quic::Link) {
         asking.take().await.unwrap()
     };
     let desktop = async {
-        quic::dial(relay.address, identity.fingerprint(), &ticket)
+        quic::dial(address, identity.fingerprint(), &ticket)
             .await
             .unwrap()
     };
@@ -295,4 +305,24 @@ async fn on_the_connection_a_picture_waits_its_turn_and_a_stale_one_goes() {
         );
     }
     assert!(far.counts.oversized > refused);
+}
+
+/// How long pictures take, one at a time, through the relay and without it.
+/// It measures and asserts nothing: run it with `--ignored --nocapture`.
+#[ignore = "a measurement"]
+#[tokio::test(flavor = "multi_thread")]
+async fn how_long_a_picture_takes() {
+    for relayed in [true, false] {
+        let (_relay, _endpoint, server, desktop) = link_through(relayed).await;
+        for size in [9_000, 60_000, 200_000, MAX_UNIT] {
+            let mut took = Vec::new();
+            for _ in 0..5 {
+                let began = Instant::now();
+                let through = desktop.picture(vec![1; size], Duration::from_secs(5)).await;
+                took.push(through.then(|| began.elapsed().as_millis()));
+            }
+            println!("relayed={relayed} size={size} ms={took:?}");
+        }
+        drop(server);
+    }
 }
