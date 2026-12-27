@@ -235,7 +235,7 @@ async fn oversized_pictures_are_refused_and_the_next_arrives() {
     });
     is_intact(&unit);
     while let Ok(heard) = tokio::time::timeout(Duration::from_millis(100), near.next()).await {
-        assert!(!matches!(heard, Heard::Gone));
+        assert!(!matches!(heard, Heard::Gone { .. }));
     }
     assert_eq!(near.counts.oversized, 3);
 }
@@ -305,6 +305,30 @@ async fn on_the_connection_a_picture_waits_its_turn_and_a_stale_one_goes() {
         );
     }
     assert!(far.counts.oversized > refused);
+}
+
+/// An end that leaves QUIC for the connection says so by how it closes it,
+/// and one that is done with the call does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_end_that_moves_says_so() {
+    for moves in [true, false] {
+        let (_relay, _endpoint, mut near, mut far) = ends().await;
+        if moves {
+            far.use_connection();
+        } else {
+            far.end();
+        }
+        let gone = async {
+            loop {
+                match near.next().await {
+                    Heard::Gone { moved } => break moved,
+                    Heard::End => break false,
+                    _ => {}
+                }
+            }
+        };
+        assert_eq!(tokio::time::timeout(PATIENCE, gone).await, Ok(moves));
+    }
 }
 
 /// How long pictures take, one at a time, through the relay and without it.

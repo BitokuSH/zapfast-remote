@@ -240,6 +240,23 @@ fn replicated_only(changeset: &[u8]) -> Result<(), ApplyError> {
     Ok(())
 }
 
+/// Does `change` to a file, again for up to a second where another program
+/// holds it: Windows refuses to replace an open file, and a virus scanner
+/// opens new ones for a moment. A failed install downloads a whole snapshot
+/// again.
+fn patiently(mut change: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut left = if cfg!(windows) { 50 } else { 0 };
+    loop {
+        match change() {
+            Err(_) if left > 0 => {
+                left -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            done => return done,
+        }
+    }
+}
+
 impl Replica {
     /// Opens the replica at `path` with `key`; `None` when there is none.
     /// One that cannot be read with `key`, or whose record does not match
@@ -480,9 +497,10 @@ impl Replica {
         for suffix in ["-wal", "-shm"] {
             let mut side = path.as_os_str().to_owned();
             side.push(suffix);
-            remove_if_present(Path::new(&side))?;
+            patiently(|| remove_if_present(Path::new(&side)))?;
         }
-        std::fs::rename(installing, path).context("the replica could not be replaced")?;
+        patiently(|| std::fs::rename(installing, path))
+            .context("the replica could not be replaced")?;
         #[cfg(unix)]
         if let Some(parent) = path.parent() {
             std::fs::File::open(parent)?.sync_all()?;

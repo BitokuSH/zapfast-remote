@@ -143,6 +143,12 @@ impl Listening {
         self.address
     }
 
+    /// Whether UDP could be bound too.
+    #[cfg(test)]
+    pub(crate) fn has_udp(&self) -> bool {
+        self.quic.is_some()
+    }
+
     /// Stops accepting connections. Those already attached stay with the
     /// hub.
     pub fn stop(&self) {

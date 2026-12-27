@@ -1004,11 +1004,21 @@ pub(super) async fn carry(mut line: Line) -> Ending {
                 continue;
             }
             heard = hop.next() => {
-                if matches!(heard, Heard::Gone) {
-                    log::info!("a call's QUIC connection was lost; its media moves");
-                    hop.use_connection();
-                    hop.tick();
-                    continue;
+                match heard {
+                    // Said here or by the first packet on the connection,
+                    // whichever comes first.
+                    Heard::Gone { moved: true } => {
+                        log::info!("the server hears nothing over a call's QUIC; its media moves");
+                        moved(&mut hop, server, &line.told);
+                        continue;
+                    }
+                    Heard::Gone { moved: false } => {
+                        log::info!("a call's QUIC connection was lost; its media moves");
+                        hop.use_connection();
+                        hop.tick();
+                        continue;
+                    }
+                    _ => {}
                 }
                 heard
             }
@@ -1077,7 +1087,7 @@ pub(super) async fn carry(mut line: Line) -> Ending {
                 Message(Control::Have(_) | Control::Seen(_) | Control::Undecodable) => {}
             },
             Heard::End => break Ending::Over,
-            Heard::Nothing | Heard::Gone => {}
+            Heard::Nothing | Heard::Gone { .. } => {}
         }
     };
     line.flowing.store(false, Ordering::SeqCst);

@@ -380,6 +380,15 @@ impl Link {
         SEND_BUFFER.saturating_sub(self.connection.datagram_send_buffer_space())
     }
 
+    /// Whether the other side closed it because the media goes over the
+    /// connection now.
+    pub fn was_moved(&self) -> bool {
+        matches!(
+            self.connection.close_reason(),
+            Some(quinn::ConnectionError::ApplicationClosed(closed)) if closed.error_code == MOVED
+        )
+    }
+
     /// Closes it, saying why.
     pub fn close(&self, code: VarInt) {
         self.connection.close(code, &[]);

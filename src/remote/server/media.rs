@@ -628,7 +628,7 @@ pub async fn carry(
                 }
             },
             heard = hop.next() => match heard {
-                Heard::Gone => {
+                Heard::Gone { .. } => {
                     // The desktop may still come back on its connection.
                     log::info!("a call's QUIC connection was lost");
                     place.flows(None);
@@ -694,7 +694,7 @@ pub async fn carry(
                 Message(Control::Want(_) | Control::Signal(_)) => {}
             },
             Heard::End => break Ending::Lost,
-            Heard::Nothing | Heard::Gone => {}
+            Heard::Nothing | Heard::Gone { .. } => {}
         }
     };
     let numbers = describe(&hop, &uplink, &standing, &camera);

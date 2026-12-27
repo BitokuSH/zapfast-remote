@@ -199,15 +199,22 @@ impl Server {
         let (hub, listening, fingerprint) = runtime.block_on(async {
             let (hub, _task) = crate::remote::server::start(data.clone(), engine, config).unwrap();
             let (identity, _) = Identity::load_or_create(&data.identity_dir()).unwrap();
-            let listening = listen(
-                address,
-                &identity,
-                hub.clone(),
-                devices.clone(),
-                ListenerConfig::default(),
-            )
-            .await
-            .unwrap();
+            let listening = loop {
+                let listening = listen(
+                    address,
+                    &identity,
+                    hub.clone(),
+                    devices.clone(),
+                    ListenerConfig::default(),
+                )
+                .await
+                .unwrap();
+                // Another test may have the UDP port of the number picked.
+                if listening.has_udp() || !address.ends_with(":0") {
+                    break listening;
+                }
+                listening.stop();
+            };
             (hub, listening, identity.fingerprint())
         });
         Self {

@@ -60,8 +60,11 @@ pub enum Heard {
     End,
     /// Something this end needs to do nothing about.
     Nothing,
-    /// QUIC is gone.
-    Gone,
+    /// QUIC is gone; `moved` when the other side left it for the
+    /// connection, since it heard nothing over it.
+    Gone {
+        moved: bool,
+    },
 }
 
 /// A message, which shows nothing of itself.
@@ -373,8 +376,9 @@ impl Hop {
             arrived = arrived => match arrived {
                 Some(arrived) => self.take(arrived),
                 None => {
+                    let moved = matches!(&self.way, Way::Quic(link) if link.was_moved());
                     self.change(Way::Nowhere);
-                    Heard::Gone
+                    Heard::Gone { moved }
                 }
             },
             Some(done) = self.ended.recv() => {
