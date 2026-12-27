@@ -9,11 +9,12 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize};
 use whatsapp_rust::voip::{TimedVideoFrame, VideoSink as _, VideoSource as _};
 
 use super::calls::{asked, call, server, worker_says};
-use super::sound::{
-    SOON, Sounding, Weather, desks, desktop_runtime, median, placed, processor_time, speak,
-};
+#[cfg(target_os = "linux")]
+use super::sound::processor_time;
+use super::sound::{SOON, Sounding, Weather, desks, desktop_runtime, median, placed, speak};
 use super::*;
 use crate::call_audio::fake;
+#[cfg(target_os = "linux")]
 use crate::calls::bridge::CallDesk;
 use crate::calls::ports::{EngineSignal, MediaOpen, Pictures, VideoPorts};
 use crate::calls::{CallPhase, CallRequest, VideoTick, frames, next_generation};

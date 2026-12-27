@@ -45,8 +45,9 @@ jobs:
   quality:
     name: quality
     runs-on: ubuntu-latest
-    # The server build without gui is a build of its own.
-    timeout-minutes: 45
+    # The server build without gui and the remote-only client are builds of
+    # their own: a cold run was cut off after 45 minutes in the last of them.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
