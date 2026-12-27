@@ -131,6 +131,7 @@ fn another_desktops_click_brings_the_file_to_the_server_only() {
     let mut config = server.config();
     config.credentials.device_id = DeviceId(OTHER.into());
     let (_two, other) = desktop_with(config, &folders.path().join("two"));
+    server.attached("1");
     for backend in [&asking, &other] {
         backend.copy_by_itself(true);
     }

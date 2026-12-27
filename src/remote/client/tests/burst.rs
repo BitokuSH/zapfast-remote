@@ -36,10 +36,10 @@ fn two(server: &Server, folders: &tempfile::TempDir) -> [(RemoteLink, Backend); 
     let root = |name: &str| folders.path().join(name);
     let mut other = server.config();
     other.credentials.device_id = DeviceId(OTHER.into());
-    [
-        desktop(server, &root("one")),
-        desktop_with(other, &root("two")),
-    ]
+    let one = desktop(server, &root("one"));
+    let two = desktop_with(other, &root("two"));
+    server.attached("1");
+    [one, two]
 }
 
 fn handshakes(server: &Server) -> usize {

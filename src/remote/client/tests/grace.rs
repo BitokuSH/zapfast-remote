@@ -43,6 +43,7 @@ fn in_call(udp: bool) -> InCall {
         ..server.config()
     };
     let (link, backend) = desktop_with(config, folder.path());
+    server.attached("1");
     let desks = desks(&server);
     let number = next_generation();
     worker_says(

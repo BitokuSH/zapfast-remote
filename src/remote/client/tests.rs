@@ -1077,10 +1077,12 @@ fn unlinking_on_the_server_reaches_every_desktop() {
     let folders = tempfile::tempdir().unwrap();
     let here_link = RemoteLink::connect(server.config());
     let here = Backend::remote(&here_link, account("1", folders.path()), Waker::default());
+    connected(&here_link);
+    server.attached("1");
     let there_link = second_desktop(&server);
     let there = Backend::remote(&there_link, account("1", folders.path()), Waker::default());
-    connected(&here_link);
     connected(&there_link);
+    server.attached("1");
 
     here.send(Command::RemoveAccount);
     server.command("1", |command| matches!(command, Command::RemoveAccount));
