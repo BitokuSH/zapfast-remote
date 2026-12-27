@@ -144,7 +144,7 @@ impl Listening {
     }
 
     /// Whether UDP could be bound too.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "remote"))]
     pub(crate) fn has_udp(&self) -> bool {
         self.quic.is_some()
     }

@@ -159,6 +159,12 @@ fn the_owner_comes_back_to_its_call() {
     std::thread::sleep(GRACE + Duration::from_secs(1));
     call.sounds("after the grace");
     call.is_up();
+    // On a computer that stood still for too long the media has moved to the
+    // connection, and rightly goes with it.
+    let sent = call.relay.weather.up.load(Ordering::SeqCst);
+    wait_until("the media is still on UDP", || {
+        call.relay.weather.up.load(Ordering::SeqCst) > sent
+    });
     // Once more, at once: the server has not yet missed the last one.
     call.link.reconnect_now();
     std::thread::sleep(Duration::from_millis(500));
