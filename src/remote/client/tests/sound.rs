@@ -170,6 +170,14 @@ async fn pass(
     }
 }
 
+/// Waits `delay`, and not at all for none: the shortest wait of a timer is
+/// 15 ms on Windows.
+async fn later(delay: Duration) {
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
+}
+
 async fn datagrams(near: Arc<UdpSocket>, server: SocketAddr, weather: Arc<Weather>) {
     let mut ways: HashMap<SocketAddr, Arc<UdpSocket>> = HashMap::new();
     let mut buffer = vec![0; 2048];
@@ -191,7 +199,7 @@ async fn datagrams(near: Arc<UdpSocket>, server: SocketAddr, weather: Arc<Weathe
                         if let Some(after) = weather.datagram(false) {
                             let (near, bytes) = (near.clone(), buffer[..read].to_vec());
                             tokio::spawn(async move {
-                                tokio::time::sleep(after).await;
+                                later(after).await;
                                 let _ = near.send_to(&bytes, from).await;
                             });
                         }
@@ -204,7 +212,7 @@ async fn datagrams(near: Arc<UdpSocket>, server: SocketAddr, weather: Arc<Weathe
         if let Some(after) = weather.datagram(true) {
             let bytes = buffer[..read].to_vec();
             tokio::spawn(async move {
-                tokio::time::sleep(after).await;
+                later(after).await;
                 let _ = far.send(&bytes).await;
             });
         }
@@ -617,7 +625,9 @@ pub(super) fn median(delays: &[(Instant, Duration)], from: Instant) -> Duration 
 
 /// The delay a call may have on a quiet network, with room for a busy
 /// computer that runs the other tests.
-pub(super) const SOON: Duration = Duration::from_millis(250);
+/// Windows' timers wake up to 15 ms late at each step of the relay, which on
+/// a narrow network adds up; without the pacing it would be seconds.
+pub(super) const SOON: Duration = Duration::from_millis(if cfg!(windows) { 400 } else { 250 });
 
 fn both_ways(set: impl FnOnce(&Weather)) {
     let server = server(true);

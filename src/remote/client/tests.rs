@@ -4,7 +4,7 @@
 //! folders in temporary directories, and every chat, text, device id and
 //! key is a fixture.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::AtomicUsize;
@@ -49,7 +49,15 @@ const CHAT: &str = "100000000001@s.whatsapp.net";
 /// One account's stand-in worker.
 struct Worker {
     inbox: UnboundedReceiver<Command>,
+    /// What came while a desktop attached, for the test to find.
+    held: VecDeque<Command>,
     events: std::sync::mpsc::Sender<Event>,
+}
+
+impl Worker {
+    fn next(&mut self) -> Option<Command> {
+        self.held.pop_front().or_else(|| self.inbox.try_recv().ok())
+    }
 }
 
 /// Recording workers, by account folder.
@@ -61,10 +69,15 @@ struct Fake {
 impl Engine for Fake {
     fn start(&self, dirs: &AccountDirs, _waker: Waker) -> Backend {
         let (backend, inbox, events) = Backend::recording_with_events();
+        let worker = Worker {
+            inbox,
+            held: VecDeque::new(),
+            events,
+        };
         self.workers
             .lock()
             .unwrap()
-            .insert(dirs.id.as_str().to_owned(), Worker { inbox, events });
+            .insert(dirs.id.as_str().to_owned(), worker);
         backend
     }
 
@@ -246,7 +259,7 @@ impl Server {
         let deadline = Instant::now() + PATIENCE;
         loop {
             if let Some(worker) = self.fake.workers.lock().unwrap().get_mut(account) {
-                while let Ok(command) = worker.inbox.try_recv() {
+                while let Some(command) = worker.next() {
                     if wanted(&command) {
                         return command;
                     }
@@ -257,11 +270,33 @@ impl Server {
         }
     }
 
+    /// Waits until the hub knows a desktop that just connected, which its
+    /// asking for the state tells. That is a moment after it is welcomed,
+    /// and what a worker says in between reaches nobody. Every command stays
+    /// for the test. A server without the fake engine is not asked.
+    #[track_caller]
+    fn attached(&self, account: &str) {
+        wait_until("the desktop asks for the state", || {
+            let mut workers = self.fake.workers.lock().unwrap();
+            let Some(worker) = workers.get_mut(account) else {
+                return true;
+            };
+            while let Ok(command) = worker.inbox.try_recv() {
+                let asked = matches!(command, Command::ReplayState);
+                worker.held.push_back(command);
+                if asked {
+                    return true;
+                }
+            }
+            false
+        });
+    }
+
     /// Every command account `account`'s worker got so far.
     fn commands(&self, account: &str) -> Vec<Command> {
         let mut workers = self.fake.workers.lock().unwrap();
         let worker = workers.get_mut(account).unwrap();
-        std::iter::from_fn(|| worker.inbox.try_recv().ok()).collect()
+        std::iter::from_fn(|| worker.next()).collect()
     }
 
     /// Drops every connection of the paired device, as revoking does.
@@ -723,11 +758,8 @@ fn two_accounts_on_one_link_hear_only_their_own() {
         unreachable!()
     };
     assert_eq!(accounts.len(), 2);
-    // The hub knows the connection a moment after the desktop is welcomed,
-    // and typing is in no state it asks for: nothing brings a missed one.
-    for account in ["1", "2"] {
-        server.command(account, |command| matches!(command, Command::ReplayState));
-    }
+    server.attached("1");
+    server.attached("2");
 
     server.emit("2", typing(CHAT));
     event(&second, is_typing);
@@ -1221,12 +1253,7 @@ fn media_path(event: &Event) -> PathBuf {
 /// A connected desktop with account 1 of `server`, its folders in `root`.
 fn desktop(server: &Server, root: &Path) -> (RemoteLink, Backend) {
     let desktop = desktop_with(server.config(), root);
-    // The hub knows the connection a moment after the desktop is welcomed;
-    // what a worker says in between reaches nobody. A server with another
-    // engine than the fake one is not asked.
-    if server.fake.workers.lock().unwrap().contains_key("1") {
-        server.command("1", |command| matches!(command, Command::ReplayState));
-    }
+    server.attached("1");
     desktop
 }
 
