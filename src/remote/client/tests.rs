@@ -1222,8 +1222,11 @@ fn media_path(event: &Event) -> PathBuf {
 fn desktop(server: &Server, root: &Path) -> (RemoteLink, Backend) {
     let desktop = desktop_with(server.config(), root);
     // The hub knows the connection a moment after the desktop is welcomed;
-    // what a worker says in between reaches nobody.
-    server.command("1", |command| matches!(command, Command::ReplayState));
+    // what a worker says in between reaches nobody. A server with another
+    // engine than the fake one is not asked.
+    if server.fake.workers.lock().unwrap().contains_key("1") {
+        server.command("1", |command| matches!(command, Command::ReplayState));
+    }
     desktop
 }
 
