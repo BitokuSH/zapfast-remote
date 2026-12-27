@@ -232,7 +232,13 @@ impl RowVisitor for Normalize {
 /// and every server path moved to where the client caches it.
 fn expected(mut event: Event, files: &Files) -> String {
     rows::visit(&mut event, &mut Normalize);
-    format!("{event:?}").replace(&files.server_root(), CLIENT_ROOT)
+    format!("{event:?}").replace(&as_debugged(&files.server_root()), CLIENT_ROOT)
+}
+
+/// `path` as `Debug` writes it inside a value: Windows' separators doubled.
+fn as_debugged(path: &str) -> String {
+    let quoted = format!("{path:?}");
+    quoted[1..quoted.len() - 1].to_owned()
 }
 
 fn sorted<K: Ord + Clone, V: Clone>(map: &HashMap<K, V>) -> Vec<(K, V)> {
@@ -1519,7 +1525,7 @@ fn expected_command(mut command: Command, files: &Files) -> String {
         gif.animated = None;
         gif.animated_source = None;
     }
-    format!("{command:?}").replace(CLIENT_ROOT, &files.server_root())
+    format!("{command:?}").replace(CLIENT_ROOT, &as_debugged(&files.server_root()))
 }
 
 #[test]

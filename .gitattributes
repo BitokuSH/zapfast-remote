@@ -1,1 +1,5 @@
 .github/workflows/*.lock.yml linguist-generated=true
+# Tests read these and compare them with what the code generates.
+design/remote/** text eol=lf
+src/remote/** text eol=lf
+src/demo/remote.rs text eol=lf

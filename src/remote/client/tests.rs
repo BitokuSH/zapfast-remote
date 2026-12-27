@@ -723,6 +723,11 @@ fn two_accounts_on_one_link_hear_only_their_own() {
         unreachable!()
     };
     assert_eq!(accounts.len(), 2);
+    // The hub knows the connection a moment after the desktop is welcomed,
+    // and typing is in no state it asks for: nothing brings a missed one.
+    for account in ["1", "2"] {
+        server.command(account, |command| matches!(command, Command::ReplayState));
+    }
 
     server.emit("2", typing(CHAT));
     event(&second, is_typing);

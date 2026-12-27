@@ -101,6 +101,14 @@ async fn pictures_arrive_whole_and_in_order_over_quic() {
             // Each datagram its own time, so streams overtake each other.
             let jitter = if number < 3 { 0 } else { 15 };
             relay.weather.jitter.store(jitter, Ordering::SeqCst);
+            // A slow computer takes longer over the largest.
+            tokio::time::timeout(PATIENCE, async {
+                while !near.room() {
+                    near.next().await;
+                }
+            })
+            .await
+            .unwrap();
             assert!(near.picture(picture(number, number < 3, senders[number as usize % 3])));
             tokio::time::timeout(
                 Duration::from_millis(if number < 3 { 400 } else { 20 }),

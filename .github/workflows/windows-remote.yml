@@ -9,16 +9,41 @@ on:
     branches: ['push-to-main/**']
     paths: [src/**, assets/**, build.rs, Cargo.toml, Cargo.lock, .github/workflows/windows-remote.yml]
   workflow_dispatch:
+    inputs:
+      tests:
+        description: Instead of building the app, run the library tests whose names contain this, ten times
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-remote-${{ github.ref }}
+  group: windows-remote-${{ github.ref }}-${{ inputs.tests }}
   cancel-in-progress: true
 
 jobs:
+  # For a test that fails on Windows only, or only now and then.
+  repeat:
+    if: inputs.tests != ''
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked --all-features --lib --no-run
+      - shell: bash
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: |
+          failed=0
+          for _ in $(seq 10); do
+            cargo test --locked --all-features --lib -- "$TESTS" || failed=$((failed + 1))
+          done
+          echo "$failed of 10 rounds failed"
+          test "$failed" = 0
+
   build:
+    if: inputs.tests == ''
     runs-on: windows-latest
     timeout-minutes: 90
     steps:

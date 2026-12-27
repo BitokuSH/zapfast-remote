@@ -108,9 +108,36 @@ fn a_file_being_sent_outlasts_a_burst() {
         at_once(&server, (0..2_000).map(contact));
         std::thread::sleep(Duration::from_millis(5));
     }
-    let sent = server.command("1", |command| matches!(command, Command::SendFiles { .. }));
-    let Command::SendFiles { paths, .. } = sent else {
-        unreachable!()
+    // Says how far it came if it does not arrive.
+    let began = Instant::now();
+    let (mut progress, mut refused) = (None, false);
+    let paths = loop {
+        for event in backend.poll() {
+            match event {
+                Event::UploadProgress { percent, .. } => {
+                    progress = Some((percent, began.elapsed()))
+                }
+                Event::SendRefused { .. } => refused = true,
+                _ => {}
+            }
+        }
+        let sent = server.commands("1").into_iter().find_map(|command| {
+            if let Command::SendFiles { paths, .. } = command {
+                Some(paths)
+            } else {
+                None
+            }
+        });
+        if let Some(paths) = sent {
+            break paths;
+        }
+        assert!(
+            began.elapsed() < PATIENCE && !refused,
+            "after {:?}: refused={refused} progress={progress:?} handshakes={} (before {before})",
+            began.elapsed(),
+            handshakes(&server)
+        );
+        std::thread::sleep(Duration::from_millis(5));
     };
     assert_eq!(std::fs::read(&paths[0]).unwrap(), bytes);
     assert_eq!(handshakes(&server), before);
